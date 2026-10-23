@@ -14,6 +14,8 @@ use crate::recent::{RecentProject, RecentStore};
 use crate::recovery::{RecoveryInfo, RecoveryStore};
 use crate::session::{ProjectSnapshot, Session};
 use crate::settings::{AppSettings, SettingsStore};
+use crate::timeline::ops::{OpOutcome, TimelineOp};
+use crate::timeline::{self, TimeBase};
 use crate::{AstraError, Result};
 use chrono::Utc;
 use parking_lot::Mutex;
@@ -62,6 +64,14 @@ pub struct OpenReport {
     pub relocated: Vec<Uuid>,
     /// Copia de recuperación más reciente que el archivo, si existe.
     pub recovery: Option<RecoveryInfo>,
+}
+
+/// Resultado de una edición de la línea de tiempo.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineEditResult {
+    pub outcome: OpOutcome,
+    pub snapshot: ProjectSnapshot,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -479,10 +489,32 @@ impl Editor {
         settings.validate()?;
         Ok(self
             .edit("Cambiar ajustes del proyecto", |p| {
+                // Al cambiar la frecuencia, los clips conservan su tiempo real.
+                let media = timeline::media_lookup(&p.media);
+                p.timeline.retime(TimeBase::new(p.settings.frame_rate), TimeBase::new(settings.frame_rate), &media);
                 p.settings = settings;
+                p.timeline.validate(&media, TimeBase::new(p.settings.frame_rate))?;
                 Ok(())
             })?
             .1)
+    }
+
+    /// Aplica una edición de la línea de tiempo (un paso de deshacer).
+    pub fn timeline_edit(&self, op: TimelineOp) -> Result<TimelineEditResult> {
+        let cache = self.0.cache.clone();
+        let (outcome, snapshot) = self.with_session(|s| {
+            let outcome = s.mutate_labeled(None, |p| {
+                let media = timeline::media_lookup(&p.media);
+                let ctx = timeline::ops::Ctx { media: &media, tb: TimeBase::new(p.settings.frame_rate) };
+                let out = timeline::ops::apply(&mut p.timeline, op, &ctx)?;
+                let label = out.label.clone();
+                Ok((out, label))
+            })?;
+            s.fill_missing_runtime(&cache);
+            Ok((outcome, s.snapshot()))
+        })?;
+        self.emit_changed(snapshot.revision);
+        Ok(TimelineEditResult { outcome, snapshot })
     }
 
     pub fn rename_project(&self, name: &str) -> Result<ProjectSnapshot> {
@@ -735,6 +767,9 @@ impl Editor {
         if item.info.audio.is_some() && item.kind != MediaKind::Image && runtime.waveform.is_none() {
             self.spawn_waveform(&item);
         }
+        if item.kind == MediaKind::Video && runtime.filmstrip.is_none() {
+            self.spawn_filmstrip(&item);
+        }
         if auto_proxy && runtime.preview == PreviewSupport::NeedsProxy && runtime.proxy.is_none() {
             self.spawn_proxy(&item);
         }
@@ -768,6 +803,19 @@ impl Editor {
         self.0.jobs.spawn(JobKind::Thumbnail, format!("Miniatura de {}", item.name), Some(item.id), move |ctx| {
             let dest = editor.0.cache.thumbnail_path(&item.fingerprint);
             assets::generate_thumbnail(editor.tools()?, &item.path, item.kind, &item.info, &dest, &ctx.cancel)?;
+            editor.asset_ready(item.id);
+            Ok(())
+        });
+    }
+
+    fn spawn_filmstrip(&self, item: &MediaItem) {
+        if self.0.jobs.is_active(JobKind::Filmstrip, item.id) {
+            return;
+        }
+        let (editor, item) = (self.clone(), item.clone());
+        self.0.jobs.spawn(JobKind::Filmstrip, format!("Fotogramas de {}", item.name), Some(item.id), move |ctx| {
+            let dest = editor.0.cache.filmstrip_path(&item.fingerprint);
+            assets::generate_filmstrip(editor.tools()?, &item.path, &item.info, &dest, &ctx.cancel)?;
             editor.asset_ready(item.id);
             Ok(())
         });
@@ -897,6 +945,11 @@ impl Editor {
                 for c in &mut p.collections {
                     c.media_ids.retain(|m| !ids.contains(m));
                 }
+                // Sus clips salen también de la línea de tiempo.
+                for t in &mut p.timeline.tracks {
+                    t.clips.retain(|c| !ids.contains(&c.media_id()));
+                }
+                p.timeline.normalize();
                 Ok(())
             })?
             .1)

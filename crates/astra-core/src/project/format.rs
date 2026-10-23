@@ -16,15 +16,25 @@ pub const FORMAT_ID: &str = "astra-project";
 pub const PROJECT_EXTENSION: &str = "astra";
 /// Versión actual del formato. Increméntala al cambiar la estructura de forma
 /// incompatible y añade la migración correspondiente en [`MIGRATIONS`].
-pub const CURRENT_FORMAT_VERSION: u32 = 1;
+pub const CURRENT_FORMAT_VERSION: u32 = 2;
 
 /// Migración de la versión N a la N+1, operando sobre el JSON sin tipar para
 /// poder leer estructuras que ya no existen en el modelo actual.
 type Migration = fn(Value) -> Result<Value>;
 
 /// `MIGRATIONS[i]` convierte la versión `i + 1` en la `i + 2`.
-/// La versión 1 es la primera publicada, así que todavía no hay ninguna.
-const MIGRATIONS: &[Migration] = &[];
+const MIGRATIONS: &[Migration] = &[v1_to_v2];
+
+/// Versión 2: añade la línea de tiempo. Un proyecto de la versión 1 no tenía
+/// clips, así que recibe la secuencia inicial (una pista de vídeo y una de audio).
+/// Subir la versión hace que una Astra antigua rechace el archivo en lugar de
+/// abrirlo, ignorar la línea de tiempo y perderla al guardar.
+fn v1_to_v2(mut v: Value) -> Result<Value> {
+    if v.get("timeline").is_none() {
+        v["timeline"] = serde_json::to_value(crate::timeline::Timeline::with_default_tracks())?;
+    }
+    Ok(v)
+}
 
 const _: () = assert!(MIGRATIONS.len() as u32 + 1 == CURRENT_FORMAT_VERSION);
 
@@ -190,6 +200,28 @@ mod tests {
         let loaded = from_bytes(&to_bytes(&p).unwrap()).unwrap();
         assert!(loaded.bins.iter().any(|b| b.parent_id.is_none()));
         assert!(loaded.collections[0].media_ids.is_empty());
+    }
+
+    #[test]
+    fn migrates_version_1_projects() {
+        // Proyecto tal y como lo guardaba Astra 0.1 (formato 1, sin línea de tiempo).
+        let v1 = br#"{
+            "format": "astra-project", "formatVersion": 1,
+            "id": "6a3f1f9e-2f0e-4d43-9f0c-1b2c3d4e5f60", "name": "Antiguo",
+            "createdAt": "2026-10-23T00:00:00Z", "modifiedAt": "2026-10-23T00:00:00Z",
+            "appVersion": "0.1.0",
+            "settings": {"width": 1920, "height": 1080, "frameRate": {"num": 30, "den": 1}, "sampleRate": 48000, "audioChannels": 2},
+            "media": [], "bins": [{"id": "6a3f1f9e-2f0e-4d43-9f0c-1b2c3d4e5f61", "name": "Planos", "parentId": null}], "collections": []
+        }"#;
+        let p = from_bytes(v1).unwrap();
+        assert_eq!(p.format_version, CURRENT_FORMAT_VERSION);
+        assert_eq!(p.name, "Antiguo");
+        assert_eq!(p.bins.len(), 1);
+        let kinds: Vec<_> = p.timeline.tracks.iter().map(|t| t.kind).collect();
+        assert_eq!(kinds, vec![crate::timeline::TrackKind::Video, crate::timeline::TrackKind::Audio]);
+        // Guardado de nuevo, ya es formato 2 y se lee igual.
+        let again = from_bytes(&to_bytes(&p).unwrap()).unwrap();
+        assert_eq!(again, p);
     }
 
     #[test]

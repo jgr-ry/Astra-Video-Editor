@@ -1,0 +1,442 @@
+//! Línea de tiempo multipista.
+//!
+//! Las posiciones en la línea de tiempo son fotogramas enteros del proyecto
+//! (`Frame`) y los puntos de entrada en el origen son microsegundos enteros.
+//! Toda la aritmética es entera y exacta: dividir o recortar nunca acumula
+//! errores de redondeo.
+//!
+//! Invariantes (comprobadas por [`Timeline::validate`] tras cada operación):
+//! - los clips de una pista están ordenados y no se solapan;
+//! - toda duración es positiva y ningún clip empieza antes del fotograma 0;
+//! - un clip nunca pide más material del que tiene su medio;
+//! - los clips de vídeo e imagen van en pistas de vídeo y los de audio en pistas de audio.
+
+pub mod ops;
+#[cfg(test)]
+mod tests;
+
+use crate::media::{MediaItem, MediaKind};
+use crate::rational::Rational;
+use crate::{AstraError, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use uuid::Uuid;
+
+pub type Frame = i64;
+
+/// Duración predeterminada de una imagen fija al colocarla (segundos).
+pub const DEFAULT_IMAGE_SECONDS: i64 = 5;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Timeline {
+    /// Pistas de vídeo y audio. Entre las de vídeo, el índice mayor se dibuja encima.
+    pub tracks: Vec<Track>,
+    #[serde(default)]
+    pub markers: Vec<Marker>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TrackKind {
+    Video,
+    Audio,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum TrackHeight {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Track {
+    pub id: Uuid,
+    pub kind: TrackKind,
+    pub name: String,
+    #[serde(default)]
+    pub locked: bool,
+    /// Pista de vídeo oculta (no se ve ni se exporta).
+    #[serde(default)]
+    pub hidden: bool,
+    /// Sin sonido (pistas de audio, y el audio de los clips de una pista de vídeo).
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub height: TrackHeight,
+    #[serde(default)]
+    pub clips: Vec<Clip>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "type")]
+pub enum ClipSource {
+    Media {
+        #[serde(rename = "mediaId")]
+        media_id: Uuid,
+    },
+}
+
+fn one() -> f64 {
+    1.0
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Clip {
+    pub id: Uuid,
+    pub source: ClipSource,
+    /// Primer fotograma en la línea de tiempo.
+    pub start: Frame,
+    /// Duración en fotogramas (> 0).
+    pub duration: Frame,
+    /// Punto de entrada en el medio de origen, en microsegundos.
+    #[serde(default)]
+    pub source_in_us: i64,
+    /// Velocidad de reproducción (1 = normal). Se editará en la fase 4.
+    #[serde(default = "one")]
+    pub speed: f64,
+    /// Clips vinculados (vídeo y su audio separado) comparten este identificador.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_id: Option<Uuid>,
+    /// Un clip desactivado sigue en la línea de tiempo pero no se ve ni se oye.
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// Sin sonido (el audio de un vídeo, o un clip de audio).
+    #[serde(default)]
+    pub muted: bool,
+    /// El audio de este vídeo se separó en un clip de audio vinculado.
+    #[serde(default)]
+    pub audio_detached: bool,
+    /// Ganancia lineal (1 = 0 dB).
+    #[serde(default = "one")]
+    pub volume: f64,
+}
+
+impl Clip {
+    pub fn end(&self) -> Frame {
+        self.start + self.duration
+    }
+
+    pub fn media_id(&self) -> Uuid {
+        match self.source {
+            ClipSource::Media { media_id } => media_id,
+        }
+    }
+
+    pub fn covers(&self, frame: Frame) -> bool {
+        frame >= self.start && frame < self.end()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Marker {
+    pub id: Uuid,
+    pub frame: Frame,
+    #[serde(default)]
+    pub name: String,
+    /// Color en formato `#rrggbb`.
+    #[serde(default = "default_marker_color")]
+    pub color: String,
+}
+
+fn default_marker_color() -> String {
+    "#f2b53d".into()
+}
+
+/// Lo que la línea de tiempo necesita saber de cada medio.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MediaLimits {
+    pub kind: MediaKind,
+    /// Duración en microsegundos (`None` en imágenes: se pueden alargar sin límite).
+    pub duration_us: Option<i64>,
+    pub has_audio: bool,
+}
+
+impl MediaLimits {
+    pub fn of(m: &MediaItem) -> Self {
+        Self {
+            kind: m.kind,
+            duration_us: if m.kind == MediaKind::Image { None } else { m.info.duration.map(|d| (d * 1_000_000.0).round() as i64) },
+            has_audio: m.info.audio.is_some(),
+        }
+    }
+
+    pub fn track_kind(&self) -> TrackKind {
+        if self.kind == MediaKind::Audio {
+            TrackKind::Audio
+        } else {
+            TrackKind::Video
+        }
+    }
+}
+
+pub type MediaLookup = HashMap<Uuid, MediaLimits>;
+
+pub fn media_lookup(media: &[MediaItem]) -> MediaLookup {
+    media.iter().map(|m| (m.id, MediaLimits::of(m))).collect()
+}
+
+/// Conversión entre fotogramas del proyecto y microsegundos.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TimeBase {
+    pub rate: Rational,
+}
+
+impl TimeBase {
+    pub fn new(rate: Rational) -> Self {
+        Self { rate }
+    }
+
+    /// Microsegundos que dura `frames` fotogramas (redondeado al microsegundo).
+    pub fn frames_to_us(&self, frames: Frame) -> i64 {
+        let num = frames as i128 * 1_000_000 * self.rate.den as i128;
+        let den = self.rate.num as i128;
+        ((num + den / 2).div_euclid(den)) as i64
+    }
+
+    /// Fotogramas completos que caben en `us` microsegundos.
+    pub fn us_to_frames_floor(&self, us: i64) -> Frame {
+        let num = us as i128 * self.rate.num as i128;
+        let den = 1_000_000i128 * self.rate.den as i128;
+        // Tolerancia de 1 µs para no perder un fotograma por redondeos previos.
+        ((num + self.rate.num as i128).div_euclid(den)) as i64
+    }
+
+    /// Fotograma más cercano a `us` microsegundos.
+    pub fn us_to_frames_round(&self, us: i64) -> Frame {
+        let num = us as i128 * self.rate.num as i128;
+        let den = 1_000_000i128 * self.rate.den as i128;
+        ((num + den / 2).div_euclid(den)) as i64
+    }
+
+    pub fn seconds_to_frames(&self, seconds: i64) -> Frame {
+        self.us_to_frames_floor(seconds * 1_000_000)
+    }
+
+    /// Material de origen (µs) que consume un clip de `frames` fotogramas a `speed`.
+    pub fn source_span_us(&self, frames: Frame, speed: f64) -> i64 {
+        (self.frames_to_us(frames) as f64 * speed).round() as i64
+    }
+}
+
+impl Timeline {
+    /// Línea de tiempo inicial: una pista de vídeo y una de audio, como en los
+    /// editores para principiantes. Se pueden añadir más en cualquier momento.
+    pub fn with_default_tracks() -> Self {
+        Self {
+            tracks: vec![
+                Track::new(TrackKind::Video, "Vídeo 1"),
+                Track::new(TrackKind::Audio, "Audio 1"),
+            ],
+            markers: Vec::new(),
+        }
+    }
+
+    pub fn track(&self, id: Uuid) -> Option<&Track> {
+        self.tracks.iter().find(|t| t.id == id)
+    }
+
+    pub fn track_mut(&mut self, id: Uuid) -> Option<&mut Track> {
+        self.tracks.iter_mut().find(|t| t.id == id)
+    }
+
+    /// Pistas de un tipo, de abajo arriba (V1, V2…) o de arriba abajo (A1, A2…).
+    pub fn tracks_of(&self, kind: TrackKind) -> impl Iterator<Item = &Track> {
+        self.tracks.iter().filter(move |t| t.kind == kind)
+    }
+
+    /// Pista y clip de un identificador de clip.
+    pub fn find_clip(&self, clip_id: Uuid) -> Option<(&Track, &Clip)> {
+        self.tracks
+            .iter()
+            .find_map(|t| t.clips.iter().find(|c| c.id == clip_id).map(|c| (t, c)))
+    }
+
+    pub fn find_clip_mut(&mut self, clip_id: Uuid) -> Option<&mut Clip> {
+        self.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()).find(|c| c.id == clip_id)
+    }
+
+    pub fn clips(&self) -> impl Iterator<Item = &Clip> {
+        self.tracks.iter().flat_map(|t| t.clips.iter())
+    }
+
+    /// Fotograma siguiente al último clip (la duración de la secuencia).
+    pub fn duration(&self) -> Frame {
+        self.clips().map(Clip::end).max().unwrap_or(0)
+    }
+
+    /// Clips vinculados con `clip_id` (incluido él mismo).
+    pub fn linked_ids(&self, clip_id: Uuid) -> Vec<Uuid> {
+        match self.find_clip(clip_id).and_then(|(_, c)| c.link_id) {
+            Some(link) => self.clips().filter(|c| c.link_id == Some(link)).map(|c| c.id).collect(),
+            None => vec![clip_id],
+        }
+    }
+
+    /// Amplía una lista de clips con sus vinculados, sin repetir.
+    pub fn with_linked(&self, ids: &[Uuid]) -> Vec<Uuid> {
+        let mut out: Vec<Uuid> = Vec::new();
+        for id in ids {
+            for l in self.linked_ids(*id) {
+                if !out.contains(&l) {
+                    out.push(l);
+                }
+            }
+        }
+        out
+    }
+
+    /// Medios que aparecen en la línea de tiempo y cuántas veces.
+    pub fn media_usage(&self) -> HashMap<Uuid, usize> {
+        let mut usage = HashMap::new();
+        for c in self.clips() {
+            *usage.entry(c.media_id()).or_insert(0) += 1;
+        }
+        usage
+    }
+
+    /// Ordena clips, retira vínculos huérfanos. Se llama tras cada operación.
+    pub fn normalize(&mut self) {
+        for t in &mut self.tracks {
+            t.clips.sort_by_key(|c| (c.start, c.id));
+        }
+        let mut counts: HashMap<Uuid, usize> = HashMap::new();
+        for c in self.clips() {
+            if let Some(l) = c.link_id {
+                *counts.entry(l).or_insert(0) += 1;
+            }
+        }
+        for c in self.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()) {
+            if c.link_id.is_some_and(|l| counts.get(&l).copied().unwrap_or(0) < 2) {
+                c.link_id = None;
+                if c.audio_detached {
+                    // El audio separado ya no existe: el vídeo recupera su sonido.
+                    c.audio_detached = false;
+                }
+            }
+        }
+        self.markers.sort_by_key(|m| (m.frame, m.id));
+    }
+
+    /// Convierte posiciones y duraciones al cambiar la frecuencia del proyecto,
+    /// conservando los tiempos reales (un clip en el segundo 10 sigue en el segundo 10).
+    pub fn retime(&mut self, from: TimeBase, to: TimeBase, media: &MediaLookup) {
+        if from.rate == to.rate {
+            return;
+        }
+        let conv = |f: Frame| to.us_to_frames_round(from.frames_to_us(f));
+        for c in self.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()) {
+            let (s, e) = (conv(c.start), conv(c.end()));
+            c.start = s;
+            c.duration = (e - s).max(1);
+            if let Some(total) = media.get(&c.media_id()).and_then(|l| l.duration_us) {
+                let max = to.us_to_frames_floor((((total - c.source_in_us).max(0)) as f64 / c.speed).floor() as i64).max(1);
+                c.duration = c.duration.min(max);
+            }
+        }
+        for m in &mut self.markers {
+            m.frame = conv(m.frame);
+        }
+        self.normalize();
+    }
+
+    /// Comprueba todas las invariantes. Las operaciones fallan (y se deshacen)
+    /// si dejarían la línea de tiempo en un estado inválido.
+    pub fn validate(&self, media: &MediaLookup, tb: TimeBase) -> Result<()> {
+        let bad = |m: String| Err(AstraError::InvalidInput(m));
+        if !self.tracks.iter().any(|t| t.kind == TrackKind::Video) {
+            return bad("La línea de tiempo necesita al menos una pista de vídeo.".into());
+        }
+        for t in &self.tracks {
+            let mut prev_end = 0;
+            for (i, c) in t.clips.iter().enumerate() {
+                if c.duration <= 0 {
+                    return bad(format!("Clip sin duración en «{}».", t.name));
+                }
+                if c.start < 0 {
+                    return bad("Un clip no puede empezar antes del inicio de la línea de tiempo.".into());
+                }
+                if i > 0 && c.start < prev_end {
+                    return bad(format!("Dos clips se solapan en «{}».", t.name));
+                }
+                prev_end = c.end();
+                if c.source_in_us < 0 || !(c.speed > 0.0 && c.speed.is_finite()) {
+                    return bad("Punto de entrada o velocidad no válidos.".into());
+                }
+                let Some(limits) = media.get(&c.media_id()) else {
+                    return bad("Un clip hace referencia a un medio que no está en el proyecto.".into());
+                };
+                // En pistas de audio vale cualquier medio con sonido (también el audio
+                // separado de un vídeo); en las de vídeo, vídeos e imágenes.
+                let fits = match t.kind {
+                    TrackKind::Audio => limits.has_audio,
+                    TrackKind::Video => limits.kind != MediaKind::Audio,
+                };
+                if !fits {
+                    return bad(format!("Este tipo de medio no puede ir en la pista «{}».", t.name));
+                }
+                if let Some(total) = limits.duration_us {
+                    // Margen de medio fotograma por la conversión fotogramas ↔ µs.
+                    let slack = tb.frames_to_us(1) / 2 + 1;
+                    if c.source_in_us + tb.source_span_us(c.duration, c.speed) > total + slack {
+                        return bad("El clip es más largo que su medio de origen.".into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Track {
+    pub fn new(kind: TrackKind, name: impl Into<String>) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            kind,
+            name: name.into(),
+            locked: false,
+            hidden: false,
+            muted: false,
+            height: TrackHeight::Medium,
+            clips: Vec::new(),
+        }
+    }
+
+    /// Clip que ocupa el fotograma indicado.
+    pub fn clip_at(&self, frame: Frame) -> Option<&Clip> {
+        self.clips.iter().find(|c| c.covers(frame))
+    }
+
+    /// `true` si el tramo `[start, end)` está libre.
+    pub fn is_free(&self, start: Frame, end: Frame, ignore: &[Uuid]) -> bool {
+        self.clips.iter().all(|c| ignore.contains(&c.id) || c.end() <= start || c.start >= end)
+    }
+}
+
+#[cfg(test)]
+mod timebase_tests {
+    use super::*;
+
+    #[test]
+    fn frame_microsecond_conversion_is_exact_for_common_rates() {
+        let ntsc = TimeBase::new(Rational::new(30000, 1001).unwrap());
+        assert_eq!(ntsc.frames_to_us(30), 1_001_000);
+        assert_eq!(ntsc.us_to_frames_floor(1_001_000), 30);
+        for f in [0, 1, 29, 1799, 107_892] {
+            assert_eq!(ntsc.us_to_frames_floor(ntsc.frames_to_us(f)), f, "ida y vuelta de {f}");
+        }
+        let pal = TimeBase::new(Rational::integer(25));
+        assert_eq!(pal.frames_to_us(25), 1_000_000);
+        assert_eq!(pal.seconds_to_frames(5), 125);
+    }
+}

@@ -161,3 +161,17 @@ fn proxy_generation_can_be_cancelled_without_leftovers() {
     assert_eq!(dirs.existing_proxy(&fp), None);
     assert_eq!(std::fs::read_dir(dirs.proxies()).unwrap().count(), 0, "sin archivos parciales");
 }
+
+#[test]
+fn filmstrip_is_one_image_with_evenly_spread_frames() {
+    let t = tools();
+    let dir = tempfile::tempdir().unwrap();
+    let src = fixtures().path("h264_720p30.mp4");
+    let r = probe(&t, &src, &CancelToken::new()).unwrap();
+    let dest = dir.path().join("strip.jpg");
+    let tiles = assets::generate_filmstrip(&t, &src, &r.info, &dest, &CancelToken::new()).unwrap();
+    assert_eq!(tiles, 4, "3 s de vídeo: el mínimo de 4 fotogramas");
+    let strip = probe(&t, &dest, &CancelToken::new()).unwrap().info.video.unwrap();
+    assert_eq!(strip.height, assets::FILMSTRIP_TILE_HEIGHT);
+    assert_eq!(strip.width, 128 * tiles, "fotogramas de 128×72 (16:9)");
+}

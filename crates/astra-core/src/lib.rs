@@ -20,6 +20,7 @@ pub mod recent;
 pub mod recovery;
 pub mod session;
 pub mod settings;
+pub mod timeline;
 
 pub use editor::{AppPaths, Editor};
 pub use error::{AstraError, ErrorPayload, Result};

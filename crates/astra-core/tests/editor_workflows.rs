@@ -317,3 +317,58 @@ fn rejects_invalid_project_settings() {
     assert!(env.editor.update_project_settings(bad_rate).is_err());
     assert!(!env.editor.snapshot().unwrap().dirty, "un cambio rechazado no ensucia el proyecto");
 }
+
+#[test]
+fn timeline_edits_are_undoable_saved_and_follow_media_changes() {
+    use astra_core::timeline::ops::{NewClip, PlaceMode, TimelineOp};
+    use astra_core::Rational;
+
+    let env = TestEnv::new();
+    env.editor.new_project("Montaje", ProjectSettings::default()).unwrap();
+    let media = copy_fixtures(&["h264_720p30.mp4", "tone_48k.wav"], &env.workdir("media"));
+    import_and_wait(&env, media);
+    let snap = env.editor.snapshot().unwrap();
+    let video = snap.project.media.iter().find(|m| m.kind == MediaKind::Video).unwrap().id;
+    let audio = snap.project.media.iter().find(|m| m.kind == MediaKind::Audio).unwrap().id;
+
+    let add = |media_id, start| TimelineOp::AddClips {
+        items: vec![NewClip { media_id, track_id: None, start: Some(start), source_in_us: None, duration: None }],
+        mode: PlaceMode::Overwrite,
+    };
+    let r = env.editor.timeline_edit(add(video, 0)).unwrap();
+    let clip = r.outcome.selection[0];
+    assert_eq!(r.snapshot.undo_label.as_deref(), Some("Añadir clip"));
+    env.editor.timeline_edit(add(audio, 0)).unwrap();
+    let split = env.editor.timeline_edit(TimelineOp::Split { frame: 45, clip_ids: Some(vec![clip]) }).unwrap();
+    assert_eq!(split.snapshot.undo_label.as_deref(), Some("Dividir"));
+    assert_eq!(split.snapshot.project.timeline.duration(), 90, "3 s a 30 fps");
+
+    // Una operación inválida no cambia nada.
+    let before = env.editor.snapshot().unwrap().project.timeline;
+    assert!(env.editor.timeline_edit(TimelineOp::Split { frame: 9999, clip_ids: None }).is_err());
+    assert_eq!(env.editor.snapshot().unwrap().project.timeline, before);
+
+    // Deshacer devuelve el clip entero.
+    let undone = env.editor.undo().unwrap();
+    assert_eq!(undone.project.timeline.tracks[0].clips.len(), 1);
+    env.editor.redo().unwrap();
+
+    // Guardar y reabrir conserva la línea de tiempo.
+    let path = env.workdir("p").join("montaje.astra");
+    env.editor.save_project_as(&path).unwrap();
+    let saved = env.editor.snapshot().unwrap().project.timeline;
+    env.editor.close_project(false).unwrap();
+    let reopened = env.editor.open_project(&path).unwrap().snapshot.project.timeline;
+    assert_eq!(reopened, saved);
+
+    // Cambiar a 25 fps conserva el tiempo real de los clips.
+    let s = ProjectSettings { frame_rate: Rational::integer(25), ..ProjectSettings::default() };
+    let retimed = env.editor.update_project_settings(s).unwrap();
+    assert_eq!(retimed.project.timeline.duration(), 75, "3 s a 25 fps");
+
+    // Quitar un medio de la biblioteca quita sus clips (y se puede deshacer).
+    let after = env.editor.remove_media(&[video]).unwrap();
+    assert!(after.project.timeline.clips().all(|c| c.media_id() != video));
+    let restored = env.editor.undo().unwrap();
+    assert!(restored.project.timeline.clips().any(|c| c.media_id() == video));
+}

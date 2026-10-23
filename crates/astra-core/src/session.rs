@@ -84,9 +84,16 @@ impl Session {
     /// Los cambios con el mismo `group` consecutivos forman un único paso de
     /// deshacer (por ejemplo, todos los archivos de una misma importación).
     pub fn mutate<T>(&mut self, label: &str, group: Option<&str>, f: impl FnOnce(&mut Project) -> Result<T>) -> Result<T> {
+        self.mutate_labeled(group, |p| f(p).map(|v| (v, label.to_string())))
+    }
+
+    /// Como [`Session::mutate`], pero el nombre del paso de deshacer lo decide
+    /// la propia operación (p. ej. «Dividir» o «Mover clips»).
+    pub fn mutate_labeled<T>(&mut self, group: Option<&str>, f: impl FnOnce(&mut Project) -> Result<(T, String)>) -> Result<T> {
         let before = self.project.clone();
         match f(&mut self.project) {
-            Ok(value) => {
+            Ok((value, label)) => {
+                let label = label.as_str();
                 let same_group = group.is_some()
                     && self.redo.is_empty()
                     && self.undo.last().is_some_and(|e| e.group.as_deref() == group);
@@ -205,6 +212,7 @@ pub fn compute_runtime(m: &crate::media::MediaItem, cache: &CacheDirs) -> MediaR
     let meta = std::fs::metadata(&m.path).ok().filter(|md| md.is_file());
     let thumb = cache.thumbnail_path(&m.fingerprint);
     let wave = cache.waveform_path(&m.fingerprint);
+    let strip = cache.filmstrip_path(&m.fingerprint);
     MediaRuntime {
         online: meta.is_some(),
         changed: meta.is_some_and(|md| md.len() != m.fingerprint.size),
@@ -212,6 +220,7 @@ pub fn compute_runtime(m: &crate::media::MediaItem, cache: &CacheDirs) -> MediaR
         thumbnail: thumb.is_file().then_some(thumb),
         waveform: wave.is_file().then_some(wave),
         proxy: cache.existing_proxy(&m.fingerprint),
+        filmstrip: strip.is_file().then_some(strip),
     }
 }
 

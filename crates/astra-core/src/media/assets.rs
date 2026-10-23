@@ -18,6 +18,10 @@ pub const THUMBNAIL_WIDTH: u32 = 480;
 pub const WAVEFORM_PEAKS_PER_SECOND: u32 = 100;
 const WAVEFORM_SAMPLE_RATE: u32 = 8000;
 const WAVEFORM_MAGIC: &[u8; 4] = b"AWF1";
+/// Altura de cada fotograma de la tira de la línea de tiempo.
+pub const FILMSTRIP_TILE_HEIGHT: u32 = 72;
+/// Máximo de fotogramas en la tira.
+pub const FILMSTRIP_MAX_TILES: u32 = 48;
 /// Altura máxima de los proxies de previsualización.
 pub const PROXY_MAX_HEIGHT: u32 = 720;
 
@@ -42,6 +46,14 @@ impl CacheDirs {
 
     pub fn proxies(&self) -> PathBuf {
         self.root.join("proxies")
+    }
+
+    pub fn filmstrips(&self) -> PathBuf {
+        self.root.join("filmstrips")
+    }
+
+    pub fn filmstrip_path(&self, fp: &Fingerprint) -> PathBuf {
+        self.filmstrips().join(format!("{}.jpg", fp.cache_key()))
     }
 
     pub fn thumbnail_path(&self, fp: &Fingerprint) -> PathBuf {
@@ -145,6 +157,53 @@ pub fn generate_thumbnail(
         return Err(e);
     }
     finish(&temp, dest)
+}
+
+// ---------------------------------------------------------------------------
+// Tira de fotogramas (línea de tiempo)
+// ---------------------------------------------------------------------------
+
+/// Genera una tira horizontal de fotogramas repartidos por todo el vídeo, en una
+/// sola imagen JPEG (cada fotograma mide `FILMSTRIP_TILE_HEIGHT` de alto). En
+/// vídeos largos solo decodifica fotogramas clave, así que siempre es rápida.
+/// Devuelve el número de fotogramas de la tira.
+pub fn generate_filmstrip(
+    tools: &FfmpegTools,
+    source: &Path,
+    info: &MediaInfo,
+    dest: &Path,
+    cancel: &CancelToken,
+) -> Result<u32> {
+    let duration = info.duration.filter(|d| *d > 0.0).ok_or_else(|| AstraError::InvalidInput("el vídeo no tiene duración".into()))?;
+    std::fs::create_dir_all(dest.parent().expect("ruta con carpeta"))?;
+    // Un fotograma cada ~2 s, entre 4 y el máximo.
+    let tiles = ((duration / 2.0).ceil() as u32).clamp(4, FILMSTRIP_MAX_TILES);
+    let fps = tiles as f64 / duration;
+    let temp = temp_sibling(dest).with_extension("jpg");
+    let mut cmd = tools.ffmpeg_cmd();
+    cmd.args(["-v", "error", "-y"]);
+    // En vídeos largos solo se decodifican fotogramas clave (mucho más rápido).
+    if duration > 120.0 {
+        cmd.args(["-skip_frame", "nokey"]);
+    }
+    // `tpad` repite el último fotograma para que la tira siempre se complete,
+    // aunque haya pocos fotogramas clave o el vídeo termine antes de lo previsto.
+    cmd.arg("-i")
+        .arg(source)
+        .args(["-map", "0:v:0", "-an", "-vf"])
+        .arg(format!(
+            "fps={fps:.6},tpad=stop_mode=clone:stop_duration={pad:.3},scale=-2:{h}:flags=bilinear,tile={tiles}x1:padding=0:margin=0",
+            pad = duration + 1.0,
+            h = FILMSTRIP_TILE_HEIGHT
+        ))
+        .args(["-frames:v", "1", "-q:v", "5", "-f", "image2"])
+        .arg(&temp);
+    if let Err(e) = ffmpeg::run(&mut cmd, cancel, Duration::from_secs(10 * 60)) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(e);
+    }
+    finish(&temp, dest)?;
+    Ok(tiles)
 }
 
 // ---------------------------------------------------------------------------

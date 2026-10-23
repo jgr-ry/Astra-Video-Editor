@@ -23,6 +23,7 @@ pub enum JobKind {
     Import,
     Thumbnail,
     Waveform,
+    Filmstrip,
     Proxy,
     Collect,
     Relink,
@@ -31,7 +32,7 @@ pub enum JobKind {
 impl JobKind {
     /// Los trabajos pesados esperan turno en el grupo limitado.
     fn is_heavy(self) -> bool {
-        matches!(self, JobKind::Thumbnail | JobKind::Waveform | JobKind::Proxy)
+        matches!(self, JobKind::Thumbnail | JobKind::Waveform | JobKind::Filmstrip | JobKind::Proxy)
     }
 }
 

@@ -129,4 +129,6 @@ pub struct MediaRuntime {
     pub thumbnail: Option<PathBuf>,
     pub waveform: Option<PathBuf>,
     pub proxy: Option<PathBuf>,
+    /// Tira de fotogramas para los clips de la línea de tiempo.
+    pub filmstrip: Option<PathBuf>,
 }

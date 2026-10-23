@@ -1,0 +1,366 @@
+//! Pruebas de las operaciones de la línea de tiempo.
+
+use super::ops::*;
+use super::*;
+use crate::media::MediaKind;
+use std::collections::HashSet;
+
+const FPS30: Rational = Rational { num: 30, den: 1 };
+
+struct Fx {
+    tl: Timeline,
+    media: MediaLookup,
+    video10: Uuid, // vídeo de 10 s con audio
+    video4: Uuid,  // vídeo de 4 s sin audio
+    audio20: Uuid, // audio de 20 s
+    image: Uuid,
+}
+
+impl Fx {
+    fn new() -> Self {
+        let (video10, video4, audio20, image) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let mut media = MediaLookup::new();
+        media.insert(video10, MediaLimits { kind: MediaKind::Video, duration_us: Some(10_000_000), has_audio: true });
+        media.insert(video4, MediaLimits { kind: MediaKind::Video, duration_us: Some(4_000_000), has_audio: false });
+        media.insert(audio20, MediaLimits { kind: MediaKind::Audio, duration_us: Some(20_000_000), has_audio: true });
+        media.insert(image, MediaLimits { kind: MediaKind::Image, duration_us: None, has_audio: false });
+        Self { tl: Timeline::with_default_tracks(), media, video10, video4, audio20, image }
+    }
+
+    fn run(&mut self, op: TimelineOp) -> Result<OpOutcome> {
+        let ctx = Ctx { media: &self.media, tb: TimeBase::new(FPS30) };
+        let mut copy = self.tl.clone();
+        let r = apply(&mut copy, op, &ctx);
+        if r.is_ok() {
+            self.tl = copy; // igual que Session::mutate: solo se aplica si todo fue bien
+        }
+        r
+    }
+
+    fn ok(&mut self, op: TimelineOp) -> OpOutcome {
+        self.run(op).unwrap_or_else(|e| panic!("operación fallida: {e}"))
+    }
+
+    fn v1(&self) -> Uuid {
+        self.tl.tracks_of(TrackKind::Video).next().unwrap().id
+    }
+
+    fn a1(&self) -> Uuid {
+        self.tl.tracks_of(TrackKind::Audio).next().unwrap().id
+    }
+
+    fn add(&mut self, media: Uuid, start: Frame, mode: PlaceMode) -> Uuid {
+        self.ok(TimelineOp::AddClips { items: vec![NewClip { media_id: media, track_id: None, start: Some(start), source_in_us: None, duration: None }], mode }).selection[0]
+    }
+
+    fn add_trimmed(&mut self, media: Uuid, start: Frame, duration: Frame, source_in_us: i64) -> Uuid {
+        self.ok(TimelineOp::AddClips {
+            items: vec![NewClip { media_id: media, track_id: None, start: Some(start), source_in_us: Some(source_in_us), duration: Some(duration) }],
+            mode: PlaceMode::Overwrite,
+        })
+        .selection[0]
+    }
+
+    /// (inicio, duración, punto de entrada en ms) de los clips de una pista.
+    fn spans(&self, track: Uuid) -> Vec<(Frame, Frame, i64)> {
+        self.tl.track(track).unwrap().clips.iter().map(|c| (c.start, c.duration, c.source_in_us / 1000)).collect()
+    }
+
+    fn clip(&self, id: Uuid) -> Clip {
+        self.tl.find_clip(id).unwrap().1.clone()
+    }
+}
+
+#[test]
+fn adds_clips_with_natural_durations_on_matching_tracks() {
+    let mut f = Fx::new();
+    let v = f.add(f.video10, 0, PlaceMode::Overwrite);
+    let a = f.add(f.audio20, 0, PlaceMode::Overwrite);
+    let i = f.add(f.image, 300, PlaceMode::Overwrite);
+    assert_eq!(f.clip(v).duration, 300);
+    assert_eq!(f.clip(a).duration, 600);
+    assert_eq!(f.clip(i).duration, 150, "imagen: 5 s");
+    assert_eq!(f.tl.find_clip(a).unwrap().0.kind, TrackKind::Audio);
+    assert_eq!(f.tl.duration(), 600);
+
+    // Sin posición: van una detrás de otra al final de la pista.
+    let out = f.ok(TimelineOp::AddClips {
+        items: vec![
+            NewClip { media_id: f.video4, track_id: None, start: None, source_in_us: None, duration: None },
+            NewClip { media_id: f.video4, track_id: None, start: None, source_in_us: None, duration: None },
+        ],
+        mode: PlaceMode::Overwrite,
+    });
+    assert_eq!(f.clip(out.selection[0]).start, 450);
+    assert_eq!(f.clip(out.selection[1]).start, 570);
+}
+
+#[test]
+fn rejects_media_on_the_wrong_kind_of_track() {
+    let mut f = Fx::new();
+    let a1 = f.a1();
+    let e = f.run(TimelineOp::AddClips { items: vec![NewClip { media_id: f.video10, track_id: Some(a1), start: Some(0), source_in_us: None, duration: None }], mode: PlaceMode::Overwrite });
+    assert!(e.is_err());
+    assert!(f.tl.clips().next().is_none(), "nada cambia si falla");
+}
+
+#[test]
+fn overwrite_trims_splits_and_removes_what_is_underneath() {
+    let mut f = Fx::new();
+    let v1 = f.v1();
+    let base = f.add(f.video10, 0, PlaceMode::Overwrite); // 0–300
+    // Encima, en medio: parte el clip en dos y ajusta el punto de entrada de la derecha.
+    f.add_trimmed(f.video4, 100, 50, 0);
+    assert_eq!(f.spans(v1), vec![(0, 100, 0), (100, 50, 0), (150, 150, 5000)]);
+    assert_eq!(f.clip(base).duration, 100);
+    // Tapa el final de uno y el principio de otro.
+    f.add_trimmed(f.video4, 80, 90, 0);
+    assert_eq!(f.spans(v1), vec![(0, 80, 0), (80, 90, 0), (170, 130, 5666)]);
+    // Cubre por completo: desaparecen.
+    f.add_trimmed(f.video10, 0, 300, 0);
+    assert_eq!(f.spans(v1), vec![(0, 300, 0)]);
+}
+
+#[test]
+fn insert_pushes_later_clips_and_splits_the_one_under_the_point() {
+    let mut f = Fx::new();
+    let v1 = f.v1();
+    f.add(f.video10, 0, PlaceMode::Overwrite); // 0–300
+    f.add(f.video4, 300, PlaceMode::Overwrite); // 300–420
+    f.add(f.video4, 150, PlaceMode::Insert); // 120 fotogramas en 150
+    assert_eq!(f.spans(v1), vec![(0, 150, 0), (150, 120, 0), (270, 150, 5000), (420, 120, 0)]);
+}
+
+#[test]
+fn move_respects_zero_overwrites_destination_and_creates_tracks() {
+    let mut f = Fx::new();
+    let v1 = f.v1();
+    let a = f.add(f.video10, 0, PlaceMode::Overwrite);
+    let b = f.add(f.video4, 300, PlaceMode::Overwrite);
+    // No se puede ir antes del fotograma 0: se limita.
+    f.ok(TimelineOp::MoveClips { clip_ids: vec![b], delta: -1000, track_shift: 0, shift_kind: TrackKind::Video });
+    assert_eq!(f.clip(b).start, 0);
+    assert_eq!(f.spans(v1), vec![(0, 120, 0), (120, 180, 4000)], "sobrescribe el comienzo de «a»");
+    assert_eq!(f.clip(a).source_in_us, 4_000_000);
+
+    // Subir de pista crea V2 automáticamente.
+    f.ok(TimelineOp::MoveClips { clip_ids: vec![b], delta: 30, track_shift: 1, shift_kind: TrackKind::Video });
+    let v2 = f.tl.tracks_of(TrackKind::Video).nth(1).unwrap().id;
+    assert_eq!(f.tl.track(v2).unwrap().name, "Vídeo 2");
+    assert_eq!(f.spans(v2), vec![(30, 120, 0)]);
+}
+
+#[test]
+fn trim_clamps_to_material_and_neighbours() {
+    let mut f = Fx::new();
+    let v1 = f.v1();
+    let a = f.add_trimmed(f.video10, 0, 150, 2_000_000); // usa 2–7 s
+    let b = f.add(f.video4, 200, PlaceMode::Overwrite); // 200–320
+    // Alargar el final de «a» se detiene en «b».
+    f.ok(TimelineOp::TrimClip { clip_id: a, edge: Edge::End, frame: 1000, ripple: false });
+    assert_eq!(f.clip(a).duration, 200);
+    // Alargar el principio: solo hay 2 s de material antes (60 fotogramas), y no antes de 0.
+    f.ok(TimelineOp::MoveClips { clip_ids: vec![a], delta: 0, track_shift: 0, shift_kind: TrackKind::Video });
+    f.ok(TimelineOp::TrimClip { clip_id: b, edge: Edge::Start, frame: 0, ripple: false });
+    assert_eq!(f.clip(b).start, 200, "«b» no puede invadir «a» ni tiene material previo");
+    // Acortar el principio ajusta el punto de entrada.
+    f.ok(TimelineOp::TrimClip { clip_id: b, edge: Edge::Start, frame: 230, ripple: false });
+    assert_eq!((f.clip(b).start, f.clip(b).duration, f.clip(b).source_in_us), (230, 90, 1_000_000));
+    // El final de «b» no puede pasar de su material (4 s).
+    f.ok(TimelineOp::TrimClip { clip_id: b, edge: Edge::End, frame: 10_000, ripple: false });
+    assert_eq!(f.clip(b).end(), 230 + 90);
+    assert_eq!(f.spans(v1).len(), 2);
+}
+
+#[test]
+fn ripple_trim_moves_everything_after() {
+    let mut f = Fx::new();
+    let v1 = f.v1();
+    let a = f.add_trimmed(f.video10, 0, 100, 0);
+    f.add(f.video4, 100, PlaceMode::Overwrite);
+    f.ok(TimelineOp::TrimClip { clip_id: a, edge: Edge::End, frame: 160, ripple: true });
+    assert_eq!(f.spans(v1), vec![(0, 160, 0), (160, 120, 0)]);
+    f.ok(TimelineOp::TrimClip { clip_id: a, edge: Edge::End, frame: 40, ripple: true });
+    assert_eq!(f.spans(v1), vec![(0, 40, 0), (40, 120, 0)]);
+    // Ripple en el inicio: el clip queda en su sitio y cambia su contenido.
+    f.ok(TimelineOp::TrimClip { clip_id: a, edge: Edge::Start, frame: 10, ripple: true });
+    assert_eq!(f.spans(v1), vec![(0, 30, 333), (30, 120, 0)]);
+}
+
+#[test]
+fn split_keeps_source_continuity_and_links() {
+    let mut f = Fx::new();
+    let v = f.add(f.video10, 0, PlaceMode::Overwrite);
+    let audio = f.ok(TimelineOp::SeparateAudio { clip_ids: vec![v] }).selection[0];
+    assert!(f.clip(v).audio_detached);
+    assert_eq!(f.clip(v).link_id, f.clip(audio).link_id);
+
+    let right = f.ok(TimelineOp::Split { frame: 90, clip_ids: Some(vec![v]) }).selection;
+    assert_eq!(right.len(), 2, "se divide también el audio vinculado");
+    let rv = right.iter().map(|id| f.clip(*id)).find(|c| c.audio_detached).unwrap();
+    let ra = right.iter().map(|id| f.clip(*id)).find(|c| !c.audio_detached).unwrap();
+    assert_eq!((rv.start, rv.duration, rv.source_in_us), (90, 210, 3_000_000));
+    assert_eq!(ra.link_id, rv.link_id, "las mitades derechas siguen vinculadas entre sí");
+    assert_ne!(ra.link_id, f.clip(v).link_id, "pero no con las izquierdas");
+    // Sin clips indicados: divide todo lo que hay bajo el cabezal.
+    let all = f.ok(TimelineOp::Split { frame: 30, clip_ids: None }).selection;
+    assert_eq!(all.len(), 2);
+    assert!(f.run(TimelineOp::Split { frame: 5000, clip_ids: None }).is_err());
+}
+
+#[test]
+fn delete_and_ripple_delete_keep_linked_clips_in_sync() {
+    let mut f = Fx::new();
+    let (v1, a1) = (f.v1(), f.a1());
+    let first = f.add_trimmed(f.video10, 0, 60, 0);
+    let second = f.add_trimmed(f.video10, 60, 90, 2_000_000);
+    f.ok(TimelineOp::SeparateAudio { clip_ids: vec![first, second] });
+    f.ok(TimelineOp::DeleteClips { clip_ids: vec![first], ripple: true });
+    assert_eq!(f.spans(v1), vec![(0, 90, 2000)]);
+    assert_eq!(f.spans(a1), vec![(0, 90, 2000)], "el audio vinculado también se cierra");
+    f.ok(TimelineOp::DeleteClips { clip_ids: vec![second], ripple: false });
+    assert!(f.tl.clips().next().is_none(), "borra también el audio vinculado");
+}
+
+#[test]
+fn close_gap_and_slip_and_roll() {
+    let mut f = Fx::new();
+    let v1 = f.v1();
+    let a = f.add_trimmed(f.video10, 0, 60, 1_000_000);
+    let b = f.add_trimmed(f.video10, 100, 60, 5_000_000);
+    f.ok(TimelineOp::CloseGap { track_id: v1, frame: 80 });
+    assert_eq!(f.spans(v1), vec![(0, 60, 1000), (60, 60, 5000)]);
+    assert!(f.run(TimelineOp::CloseGap { track_id: v1, frame: 10 }).is_err(), "no es un hueco");
+
+    // Slip: mueve el contenido sin mover el clip, dentro del material (10 s - 2 s visibles).
+    f.ok(TimelineOp::Slip { clip_id: a, delta_us: -5_000_000 });
+    assert_eq!(f.clip(a).source_in_us, 0);
+    f.ok(TimelineOp::Slip { clip_id: a, delta_us: 50_000_000 });
+    assert_eq!(f.clip(a).source_in_us, 8_000_000);
+
+    // Roll: el punto de edición se mueve; la suma de duraciones se mantiene.
+    f.ok(TimelineOp::Slip { clip_id: a, delta_us: -8_000_000 });
+    f.ok(TimelineOp::Roll { left_clip_id: a, right_clip_id: b, frame: 90 });
+    assert_eq!(f.spans(v1), vec![(0, 90, 0), (90, 30, 6000)]);
+}
+
+#[test]
+fn duplicate_and_paste_recreate_links() {
+    let mut f = Fx::new();
+    let (v1, a1) = (f.v1(), f.a1());
+    let v = f.add_trimmed(f.video10, 0, 60, 0);
+    f.ok(TimelineOp::SeparateAudio { clip_ids: vec![v] });
+    let dup = f.ok(TimelineOp::DuplicateClips { clip_ids: vec![v] }).selection;
+    assert_eq!(dup.len(), 2);
+    assert_eq!(f.spans(v1), vec![(0, 60, 0), (60, 60, 0)]);
+    assert_eq!(f.spans(a1), vec![(0, 60, 0), (60, 60, 0)]);
+    let links: HashSet<_> = dup.iter().map(|id| f.clip(*id).link_id).collect();
+    assert_eq!(links.len(), 1, "la copia queda vinculada entre sí");
+    assert_ne!(links.into_iter().next().unwrap(), f.clip(v).link_id);
+
+    // Pegar en una pista que ya no existe usa la primera del mismo tipo.
+    let ghost = PasteClip { track_id: Uuid::new_v4(), track_kind: TrackKind::Video, offset: 0, clip: f.clip(v) };
+    let pasted = f.ok(TimelineOp::PasteClips { clips: vec![ghost], at: 500 }).selection;
+    assert_eq!(f.tl.find_clip(pasted[0]).unwrap().0.id, v1);
+    assert_eq!(f.clip(pasted[0]).start, 500);
+}
+
+#[test]
+fn separate_audio_uses_a_free_track_or_creates_one() {
+    let mut f = Fx::new();
+    let v = f.add(f.video10, 0, PlaceMode::Overwrite);
+    f.add(f.audio20, 0, PlaceMode::Overwrite); // A1 ocupada
+    let audio = f.ok(TimelineOp::SeparateAudio { clip_ids: vec![v] }).selection[0];
+    assert_eq!(f.tl.find_clip(audio).unwrap().0.name, "Audio 2");
+    // Un vídeo sin audio no se puede separar.
+    let silent = f.add(f.video4, 400, PlaceMode::Overwrite);
+    assert!(f.run(TimelineOp::SeparateAudio { clip_ids: vec![silent] }).is_err());
+    // Borrar el audio separado no devuelve el sonido al vídeo (como en los editores habituales)…
+    f.ok(TimelineOp::DeleteClips { clip_ids: vec![audio], ripple: false });
+    assert!(f.tl.find_clip(v).is_none(), "estaban vinculados: se borran juntos");
+}
+
+#[test]
+fn locked_tracks_cannot_be_edited() {
+    let mut f = Fx::new();
+    let v1 = f.v1();
+    let v = f.add(f.video10, 0, PlaceMode::Overwrite);
+    f.ok(TimelineOp::UpdateTrack { track_id: v1, name: None, locked: Some(true), hidden: None, muted: None, height: None });
+    assert!(f.run(TimelineOp::DeleteClips { clip_ids: vec![v], ripple: false }).is_err());
+    assert!(f.run(TimelineOp::MoveClips { clip_ids: vec![v], delta: 10, track_shift: 0, shift_kind: TrackKind::Video }).is_err());
+    // Dividir todo ignora las pistas bloqueadas.
+    assert!(f.run(TimelineOp::Split { frame: 50, clip_ids: None }).is_err());
+    // Añadir sin pista indicada crea otra pista si la única está bloqueada.
+    let n = f.add(f.video4, 0, PlaceMode::Overwrite);
+    assert_ne!(f.tl.find_clip(n).unwrap().0.id, v1);
+}
+
+#[test]
+fn tracks_add_remove_reorder() {
+    let mut f = Fx::new();
+    f.ok(TimelineOp::AddTrack { kind: TrackKind::Video, index: None });
+    f.ok(TimelineOp::AddTrack { kind: TrackKind::Audio, index: None });
+    f.ok(TimelineOp::AddTrack { kind: TrackKind::Video, index: Some(0) });
+    let names: Vec<_> = f.tl.tracks.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, vec!["Vídeo 3", "Vídeo 1", "Vídeo 2", "Audio 1", "Audio 2"]);
+    let v3 = f.tl.tracks[0].id;
+    f.ok(TimelineOp::MoveTrack { track_id: v3, index: 9 });
+    assert_eq!(f.tl.tracks[2].name, "Vídeo 3");
+    for id in [f.tl.tracks[0].id, f.tl.tracks[1].id] {
+        f.ok(TimelineOp::RemoveTrack { track_id: id });
+    }
+    let last_video = f.tl.tracks_of(TrackKind::Video).next().unwrap().id;
+    assert!(f.run(TimelineOp::RemoveTrack { track_id: last_video }).is_err(), "queda una de vídeo");
+}
+
+#[test]
+fn markers() {
+    let mut f = Fx::new();
+    f.ok(TimelineOp::AddMarker { frame: 90, name: Some("Cambio de plano".into()), color: Some("#ff0000".into()) });
+    f.ok(TimelineOp::AddMarker { frame: -5, name: None, color: Some("rojo".into()) });
+    assert_eq!(f.tl.markers[0].frame, 0);
+    assert_eq!(f.tl.markers[0].color, "#f2b53d", "color no válido → predeterminado");
+    let id = f.tl.markers[1].id;
+    f.ok(TimelineOp::UpdateMarker { marker_id: id, frame: Some(10), name: None, color: None });
+    assert_eq!(f.tl.markers[1].frame, 10);
+    f.ok(TimelineOp::RemoveMarker { marker_id: id });
+    assert_eq!(f.tl.markers.len(), 1);
+}
+
+#[test]
+fn retime_preserves_real_time() {
+    let mut f = Fx::new();
+    let v = f.add_trimmed(f.video10, 300, 150, 0); // 10 s → 15 s a 30 fps
+    f.ok(TimelineOp::AddMarker { frame: 60, name: None, color: None });
+    f.tl.retime(TimeBase::new(FPS30), TimeBase::new(Rational::integer(25)), &f.media);
+    assert_eq!((f.clip(v).start, f.clip(v).duration), (250, 125));
+    assert_eq!(f.tl.markers[0].frame, 50);
+    f.tl.validate(&f.media, TimeBase::new(Rational::integer(25))).unwrap();
+}
+
+#[test]
+fn validation_catches_corruption() {
+    let mut f = Fx::new();
+    let v = f.add(f.video10, 0, PlaceMode::Overwrite);
+    let tb = TimeBase::new(FPS30);
+    let mut broken = f.tl.clone();
+    broken.find_clip_mut(v).unwrap().duration = 400; // más que los 10 s de material
+    assert!(broken.validate(&f.media, tb).is_err());
+    let mut overlap = f.tl.clone();
+    let mut c = overlap.find_clip(v).unwrap().1.clone();
+    c.id = Uuid::new_v4();
+    c.start = 100;
+    overlap.tracks[0].clips.push(c);
+    overlap.normalize();
+    assert!(overlap.validate(&f.media, tb).is_err());
+}
+
+#[test]
+fn ops_roundtrip_through_json_as_the_interface_sends_them() {
+    let id = Uuid::new_v4();
+    let json = format!(r#"{{"op":"trimClip","clipId":"{id}","edge":"end","frame":120,"ripple":true}}"#);
+    let op: TimelineOp = serde_json::from_str(&json).unwrap();
+    assert_eq!(op, TimelineOp::TrimClip { clip_id: id, edge: Edge::End, frame: 120, ripple: true });
+    let add = r#"{"op":"addClips","items":[{"mediaId":"6a3f1f9e-2f0e-4d43-9f0c-1b2c3d4e5f60"}]}"#;
+    assert!(matches!(serde_json::from_str::<TimelineOp>(add).unwrap(), TimelineOp::AddClips { mode: PlaceMode::Overwrite, .. }));
+}

@@ -5,6 +5,7 @@ pub mod templates;
 
 use crate::media::MediaItem;
 use crate::rational::Rational;
+use crate::timeline::Timeline;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -32,6 +33,9 @@ pub struct Project {
     pub bins: Vec<Bin>,
     #[serde(default)]
     pub collections: Vec<Collection>,
+    /// Secuencia de edición (formato 2 en adelante).
+    #[serde(default = "Timeline::with_default_tracks")]
+    pub timeline: Timeline,
 }
 
 /// Configuración de la secuencia del proyecto.
@@ -116,6 +120,7 @@ impl Project {
             media: Vec::new(),
             bins: Vec::new(),
             collections: Vec::new(),
+            timeline: Timeline::with_default_tracks(),
         }
     }
 
@@ -170,6 +175,18 @@ impl Project {
             }
         }
         let media_ids: std::collections::HashSet<Uuid> = self.media.iter().map(|m| m.id).collect();
+        for t in &mut self.timeline.tracks {
+            let before = t.clips.len();
+            t.clips.retain(|c| media_ids.contains(&c.media_id()));
+            if t.clips.len() != before {
+                notes.push(format!("La pista «{}» tenía clips de medios que ya no están en el proyecto.", t.name));
+            }
+        }
+        if !self.timeline.tracks.iter().any(|t| t.kind == crate::timeline::TrackKind::Video) {
+            self.timeline.tracks.insert(0, crate::timeline::Track::new(crate::timeline::TrackKind::Video, "Vídeo 1"));
+            notes.push("Faltaba la pista de vídeo principal.".into());
+        }
+        self.timeline.normalize();
         for c in &mut self.collections {
             let before = c.media_ids.len();
             c.media_ids.retain(|id| media_ids.contains(id));
