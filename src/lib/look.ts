@@ -1,0 +1,364 @@
+// Aspecto de los clips en la vista previa. Las fórmulas son las mismas que usa
+// la exportación (crates/astra-core/src/timeline/style.rs y render/layer.rs);
+// las pruebas de ambos lados comparten valores de referencia.
+
+import type { Animation, AnimKind, ColorAdjust, Fit, Look, LookData, TextSpec, Transform, TransitionKind } from "./types";
+
+export const NEUTRAL_TRANSFORM: Transform = { x: 0, y: 0, scale: 1, rotation: 0, flipH: false, flipV: false };
+export const NEUTRAL_COLOR: ColorAdjust = { brightness: 1, contrast: 1, saturation: 1, temperature: 0, tint: 0, hue: 0, sepia: 0, blur: 0, vignette: 0 };
+const NO_ANIM: Animation = { kind: "none", frames: 0 };
+
+/** Fusiona un parche de aspecto (los objetos anidados se combinan). */
+export function mergeLook(base: LookData | undefined, patch: LookData): LookData {
+  const out: LookData = { ...base };
+  for (const [k, v] of Object.entries(patch) as Array<[keyof LookData, unknown]>) {
+    const cur = out[k];
+    (out as Record<string, unknown>)[k] = v && typeof v === "object" && cur && typeof cur === "object" ? { ...cur, ...v } : v;
+  }
+  return out;
+}
+
+/** Aspecto completo a partir de lo que guarda el proyecto (que omite lo neutro). */
+export function lookOf(d: LookData | undefined): Look {
+  return {
+    fit: d?.fit ?? "contain",
+    transform: { ...NEUTRAL_TRANSFORM, ...d?.transform },
+    opacity: d?.opacity ?? 1,
+    fadeIn: d?.fadeIn ?? 0,
+    fadeOut: d?.fadeOut ?? 0,
+    color: { ...NEUTRAL_COLOR, ...d?.color },
+    animIn: { ...NO_ANIM, ...d?.animIn },
+    animOut: { ...NO_ANIM, ...d?.animOut },
+  };
+}
+
+export function hasColor(c: ColorAdjust): boolean {
+  return (["brightness", "contrast", "saturation", "temperature", "tint", "hue", "sepia"] as const).some((k) => c[k] !== NEUTRAL_COLOR[k]);
+}
+
+/** Matriz 4×5 por filas, como `feColorMatrix`. */
+export type ColorMatrix = number[][];
+
+function mul(b: ColorMatrix, a: ColorMatrix): ColorMatrix {
+  const out: ColorMatrix = [0, 1, 2, 3].map(() => [0, 0, 0, 0, 0]);
+  for (let i = 0; i < 4; i++) {
+    for (let j = 0; j < 5; j++) {
+      let v = 0;
+      for (let k = 0; k < 4; k++) v += b[i]![k]! * a[k]![j]!;
+      if (j === 4) v += b[i]![4]!;
+      out[i]![j] = v;
+    }
+  }
+  return out;
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/** Balance de blancos → luminosidad → contraste → saturación → tono → sepia. */
+export function colorMatrix(c: ColorAdjust): ColorMatrix {
+  const t = clamp(c.temperature, -1, 1);
+  const g = clamp(c.tint, -1, 1);
+  const wb = [
+    [1 + 0.2 * t, 0, 0, 0, 0],
+    [0, 1 - 0.2 * g, 0, 0, 0],
+    [0, 0, 1 - 0.2 * t, 0, 0],
+    [0, 0, 0, 1, 0],
+  ];
+  const b = Math.max(0, c.brightness);
+  const bright = [
+    [b, 0, 0, 0, 0],
+    [0, b, 0, 0, 0],
+    [0, 0, b, 0, 0],
+    [0, 0, 0, 1, 0],
+  ];
+  const k = Math.max(0, c.contrast);
+  const o = 0.5 * (1 - k);
+  const contrast = [
+    [k, 0, 0, 0, o],
+    [0, k, 0, 0, o],
+    [0, 0, k, 0, o],
+    [0, 0, 0, 1, 0],
+  ];
+  const s = Math.max(0, c.saturation);
+  const sat = [
+    [0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s, 0, 0],
+    [0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s, 0, 0],
+    [0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s, 0, 0],
+    [0, 0, 0, 1, 0],
+  ];
+  const rad = (c.hue * Math.PI) / 180;
+  const [sin, cos] = [Math.sin(rad), Math.cos(rad)];
+  const hue = [
+    [0.213 + cos * 0.787 - sin * 0.213, 0.715 - cos * 0.715 - sin * 0.715, 0.072 - cos * 0.072 + sin * 0.928, 0, 0],
+    [0.213 - cos * 0.213 + sin * 0.143, 0.715 + cos * 0.285 + sin * 0.14, 0.072 - cos * 0.072 - sin * 0.283, 0, 0],
+    [0.213 - cos * 0.213 - sin * 0.787, 0.715 - cos * 0.715 + sin * 0.715, 0.072 + cos * 0.928 + sin * 0.072, 0, 0],
+    [0, 0, 0, 1, 0],
+  ];
+  const a = 1 - clamp(c.sepia, 0, 1);
+  const sepia = [
+    [0.393 + 0.607 * a, 0.769 - 0.769 * a, 0.189 - 0.189 * a, 0, 0],
+    [0.349 - 0.349 * a, 0.686 + 0.314 * a, 0.168 - 0.168 * a, 0, 0],
+    [0.272 - 0.272 * a, 0.534 - 0.534 * a, 0.131 + 0.869 * a, 0, 0],
+    [0, 0, 0, 1, 0],
+  ];
+  let m: ColorMatrix = [
+    [1, 0, 0, 0, 0],
+    [0, 1, 0, 0, 0],
+    [0, 0, 1, 0, 0],
+    [0, 0, 0, 1, 0],
+  ];
+  for (const step of [wb, bright, contrast, sat, hue, sepia]) m = mul(step, m);
+  return m;
+}
+
+/** Valores para el atributo `values` de `feColorMatrix`. */
+export const matrixValues = (m: ColorMatrix): string => m.flat().map((v) => +v.toFixed(5)).join(" ");
+
+/** Encuadre de un medio en el cuadro, en las mismas unidades que `canvas`. */
+export function fitSize(src: [number, number], canvas: [number, number], fit: Fit): [number, number] {
+  const [sw, sh] = [Math.max(1, src[0]), Math.max(1, src[1])];
+  const [cw, ch] = canvas;
+  if (fit === "stretch") return [cw, ch];
+  const s = fit === "cover" ? Math.max(cw / sw, ch / sh) : Math.min(cw / sw, ch / sh);
+  return [sw * s, sh * s];
+}
+
+const easeOut = (t: number) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+
+export interface AnimatedState {
+  opacity: number;
+  dx: number;
+  dy: number;
+  scale: number;
+}
+
+/** Fundidos y animaciones de un clip en el fotograma `local` (0 = primero). */
+export function animate(local: number, duration: number, look: Look): AnimatedState {
+  const st: AnimatedState = { opacity: 1, dx: 0, dy: 0, scale: 1 };
+  const pos = local + 0.5;
+  if (look.fadeIn > 0 && pos < look.fadeIn) st.opacity *= clamp(pos / look.fadeIn, 0, 1);
+  if (look.fadeOut > 0 && pos > duration - look.fadeOut) st.opacity *= clamp((duration - pos) / look.fadeOut, 0, 1);
+  const apply = (kind: AnimKind, p: number) => {
+    const e = easeOut(p);
+    switch (kind) {
+      case "fade":
+        st.opacity *= e;
+        break;
+      case "slideLeft":
+        st.dx -= 1 - e;
+        break;
+      case "slideRight":
+        st.dx += 1 - e;
+        break;
+      case "slideUp":
+        st.dy -= 1 - e;
+        break;
+      case "slideDown":
+        st.dy += 1 - e;
+        break;
+      case "zoom":
+        st.scale *= 0.6 + 0.4 * e;
+        st.opacity *= e;
+        break;
+      default:
+        break;
+    }
+  };
+  const { animIn, animOut } = look;
+  if (animIn.kind !== "none" && animIn.frames > 0 && pos < animIn.frames) apply(animIn.kind, pos / animIn.frames);
+  if (animOut.kind !== "none" && animOut.frames > 0 && pos > duration - animOut.frames) apply(animOut.kind, (duration - pos) / animOut.frames);
+  if (animIn.kind === "kenBurns" || animOut.kind === "kenBurns") st.scale *= 1 + 0.12 * clamp(pos / Math.max(1, duration), 0, 1);
+  return st;
+}
+
+export interface TransitionFrame {
+  outOpacity: number;
+  inOpacity: number;
+  outOffset: [number, number];
+  inOffset: [number, number];
+  inScale: number;
+  inRect: [number, number, number, number];
+  inIris: number | null;
+  dip: [number, number] | null;
+}
+
+export function transitionFrame(kind: TransitionKind, progress: number): TransitionFrame {
+  const p = clamp(progress, 0, 1);
+  const f: TransitionFrame = { outOpacity: 1, inOpacity: 1, outOffset: [0, 0], inOffset: [0, 0], inScale: 1, inRect: [0, 0, 1, 1], inIris: null, dip: null };
+  const e = easeOut(p);
+  switch (kind) {
+    case "dissolve":
+      f.inOpacity = p;
+      break;
+    case "dipToBlack":
+    case "dipToWhite": {
+      const c = kind === "dipToWhite" ? 1 : 0;
+      if (p < 0.5) {
+        f.inOpacity = 0;
+        f.dip = [c, p * 2];
+      } else {
+        f.outOpacity = 0;
+        f.dip = [c, 1];
+        f.inOpacity = (p - 0.5) * 2;
+      }
+      break;
+    }
+    case "wipeRight":
+      f.inRect = [0, 0, p, 1];
+      break;
+    case "wipeLeft":
+      f.inRect = [1 - p, 0, 1, 1];
+      break;
+    case "wipeDown":
+      f.inRect = [0, 0, 1, p];
+      break;
+    case "wipeUp":
+      f.inRect = [0, 1 - p, 1, 1];
+      break;
+    case "pushLeft":
+      f.outOffset = [-e, 0];
+      f.inOffset = [1 - e, 0];
+      break;
+    case "pushRight":
+      f.outOffset = [e, 0];
+      f.inOffset = [e - 1, 0];
+      break;
+    case "slideLeft":
+      f.inOffset = [1 - e, 0];
+      break;
+    case "slideRight":
+      f.inOffset = [e - 1, 0];
+      break;
+    case "zoomIn":
+      f.inScale = 0.3 + 0.7 * e;
+      f.inOpacity = e;
+      break;
+    case "iris":
+      f.inIris = p;
+      break;
+  }
+  return f;
+}
+
+// --- Catálogos para la interfaz ---------------------------------------------------
+
+export const TRANSITIONS: Array<{ kind: TransitionKind; label: string; group: string }> = [
+  { kind: "dissolve", label: "Fundido encadenado", group: "Fundidos" },
+  { kind: "dipToBlack", label: "Fundido a negro", group: "Fundidos" },
+  { kind: "dipToWhite", label: "Fundido a blanco", group: "Fundidos" },
+  { kind: "wipeRight", label: "Cortinilla a la derecha", group: "Cortinillas" },
+  { kind: "wipeLeft", label: "Cortinilla a la izquierda", group: "Cortinillas" },
+  { kind: "wipeDown", label: "Cortinilla hacia abajo", group: "Cortinillas" },
+  { kind: "wipeUp", label: "Cortinilla hacia arriba", group: "Cortinillas" },
+  { kind: "iris", label: "Iris", group: "Cortinillas" },
+  { kind: "pushLeft", label: "Empujar a la izquierda", group: "Movimiento" },
+  { kind: "pushRight", label: "Empujar a la derecha", group: "Movimiento" },
+  { kind: "slideLeft", label: "Deslizar desde la derecha", group: "Movimiento" },
+  { kind: "slideRight", label: "Deslizar desde la izquierda", group: "Movimiento" },
+  { kind: "zoomIn", label: "Zoom", group: "Movimiento" },
+];
+
+export const transitionLabel = (k: TransitionKind) => TRANSITIONS.find((t) => t.kind === k)?.label ?? k;
+
+export const ANIMATIONS: Array<{ kind: AnimKind; label: string }> = [
+  { kind: "none", label: "Ninguna" },
+  { kind: "fade", label: "Aparecer" },
+  { kind: "slideLeft", label: "Deslizar desde la izquierda" },
+  { kind: "slideRight", label: "Deslizar desde la derecha" },
+  { kind: "slideUp", label: "Deslizar desde arriba" },
+  { kind: "slideDown", label: "Deslizar desde abajo" },
+  { kind: "zoom", label: "Zoom" },
+  { kind: "kenBurns", label: "Acercamiento lento (Ken Burns)" },
+];
+
+/** Filtros: combinaciones de ajustes de color con nombre (se pueden retocar después). */
+export const FILTERS: Array<{ id: string; label: string; color: Partial<ColorAdjust> }> = [
+  { id: "none", label: "Original", color: {} },
+  { id: "vivid", label: "Intenso", color: { saturation: 1.4, contrast: 1.15 } },
+  { id: "warm", label: "Cálido", color: { temperature: 0.5, saturation: 1.1 } },
+  { id: "cool", label: "Frío", color: { temperature: -0.5, saturation: 0.95 } },
+  { id: "bw", label: "Blanco y negro", color: { saturation: 0, contrast: 1.1 } },
+  { id: "noir", label: "Noir", color: { saturation: 0, contrast: 1.45, brightness: 0.95, vignette: 0.5 } },
+  { id: "sepia", label: "Sepia", color: { sepia: 0.85, contrast: 1.05 } },
+  { id: "vintage", label: "Vintage", color: { sepia: 0.35, saturation: 0.8, contrast: 0.9, brightness: 1.05, vignette: 0.45 } },
+  { id: "faded", label: "Desvaído", color: { contrast: 0.78, saturation: 0.75, brightness: 1.06 } },
+  { id: "cinema", label: "Cine", color: { contrast: 1.2, saturation: 0.85, temperature: -0.15, tint: 0.1, vignette: 0.35 } },
+  { id: "sunset", label: "Atardecer", color: { temperature: 0.8, tint: 0.25, saturation: 1.2, contrast: 1.05 } },
+  { id: "dream", label: "Sueño", color: { brightness: 1.1, contrast: 0.85, saturation: 1.15, blur: 0.002 } },
+];
+
+/** Efectos sencillos que se aplican con un clic. */
+export const EFFECTS: Array<{ id: string; label: string; color: Partial<ColorAdjust> }> = [
+  { id: "blur-soft", label: "Desenfoque suave", color: { blur: 0.004 } },
+  { id: "blur-strong", label: "Desenfoque fuerte", color: { blur: 0.012 } },
+  { id: "vignette", label: "Viñeta", color: { vignette: 0.6 } },
+  { id: "invert-hue", label: "Colores invertidos", color: { hue: 180 } },
+];
+
+export const DEFAULT_TEXT: TextSpec = {
+  content: "Tu título",
+  font: "Inter",
+  bold: true,
+  italic: false,
+  size: 0.09,
+  color: "#ffffff",
+  align: "center",
+  lineHeight: 1.15,
+  letterSpacing: 0,
+  outline: 0,
+  outlineColor: "#000000",
+  shadow: true,
+  shadowColor: "#000000",
+  background: false,
+  backgroundColor: "#000000",
+  backgroundOpacity: 0.6,
+};
+
+export const FONTS = ["Inter", "Montserrat", "Playfair Display", "Oswald", "Bebas Neue", "Caveat"];
+
+/** Plantillas de título: texto, estilo y posición. */
+export const TITLE_PRESETS: Array<{ id: string; label: string; text: Partial<TextSpec>; look: LookData }> = [
+  { id: "title", label: "Título", text: { content: "Tu título", size: 0.11 }, look: { animIn: { kind: "fade", frames: 15 }, animOut: { kind: "fade", frames: 15 } } },
+  {
+    id: "elegant",
+    label: "Elegante",
+    text: { content: "Un día en Lisboa", font: "Playfair Display", bold: false, italic: true, size: 0.1 },
+    look: { animIn: { kind: "fade", frames: 20 }, animOut: { kind: "fade", frames: 20 } },
+  },
+  {
+    id: "impact",
+    label: "Impacto",
+    text: { content: "IMPRESIONANTE", font: "Bebas Neue", size: 0.16, outline: 0.03 },
+    look: { animIn: { kind: "zoom", frames: 12 }, animOut: { kind: "fade", frames: 10 } },
+  },
+  {
+    id: "lower-third",
+    label: "Rótulo inferior",
+    text: { content: "Nombre Apellido\nCargo o descripción", font: "Montserrat", size: 0.045, align: "left", background: true, backgroundOpacity: 0.7, shadow: false },
+    look: { transform: { x: -0.28, y: 0.32 }, animIn: { kind: "slideLeft", frames: 15 }, animOut: { kind: "fade", frames: 12 } },
+  },
+  {
+    id: "subtitle",
+    label: "Subtítulo",
+    text: { content: "Escribe aquí el subtítulo", bold: false, size: 0.05, background: true, backgroundOpacity: 0.55, shadow: false },
+    look: { transform: { y: 0.38 } },
+  },
+  {
+    id: "handwritten",
+    label: "Manuscrito",
+    text: { content: "Recuerdos", font: "Caveat", size: 0.13, color: "#ffe9b0" },
+    look: { animIn: { kind: "slideUp", frames: 18 }, animOut: { kind: "fade", frames: 15 } },
+  },
+  {
+    id: "chapter",
+    label: "Capítulo",
+    text: { content: "CAPÍTULO 1", font: "Oswald", size: 0.08, letterSpacing: 0.15, background: true, backgroundOpacity: 0.85, color: "#ffd166", shadow: false },
+    look: { animIn: { kind: "fade", frames: 12 }, animOut: { kind: "fade", frames: 12 } },
+  },
+  {
+    id: "end",
+    label: "Créditos finales",
+    text: { content: "Gracias por ver\n\nDirección\nTu nombre", font: "Inter", bold: false, size: 0.055 },
+    look: { animIn: { kind: "slideDown", frames: 20 } },
+  },
+];

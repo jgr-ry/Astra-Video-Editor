@@ -71,7 +71,7 @@ test("el programa se reproduce con el reloj maestro y se detiene", async ({ page
 
   await page.locator(".transport .play").click();
   await page.waitForTimeout(1500);
-  const playing = page.locator(".program video.layer.shown");
+  const playing = page.locator(".program .clipbox.shown video");
   await expect(playing).toHaveCount(1);
   expect(await playing.evaluate((v: HTMLVideoElement) => !v.paused && v.currentTime > 0.5)).toBe(true);
   await page.locator(".transport .play").click();
@@ -82,8 +82,8 @@ test("el programa se reproduce con el reloj maestro y se detiene", async ({ page
   // Pasado el corte, se muestra el segundo clip en su punto de entrada.
   await page.locator(".transport button[aria-label='Ir al final']").click();
   await page.keyboard.press("ArrowLeft");
-  await expect(page.locator(".program video.layer.shown")).toHaveCount(1);
-  const src = await page.locator(".program video.layer.shown").getAttribute("src");
+  await expect(page.locator(".program .clipbox.shown video")).toHaveCount(1);
+  const src = await page.locator(".program .clipbox.shown video").getAttribute("src");
   expect(src).toContain("Vertical");
 });
 

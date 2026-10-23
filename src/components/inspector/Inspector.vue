@@ -7,6 +7,7 @@ import { formatDuration } from "@/lib/timecode";
 import MediaInspector from "./MediaInspector.vue";
 import ProjectInspector from "./ProjectInspector.vue";
 import ClipInspector from "./ClipInspector.vue";
+import TransitionInspector from "./TransitionInspector.vue";
 import PropList from "./PropList.vue";
 
 const project = useProject();
@@ -48,11 +49,13 @@ const allFav = computed(() => sel.value.every((m) => m.favorite));
 <template>
   <aside class="inspector" aria-label="Inspector">
     <header class="head">
-      <h2 v-if="clips.length">{{ clips.length === 1 ? "Clip" : `${clips.length} clips seleccionados` }}</h2>
+      <h2 v-if="tl.selectedTransition">Transición</h2>
+      <h2 v-else-if="clips.length">{{ clips.length === 1 ? "Clip" : `${clips.length} clips seleccionados` }}</h2>
       <h2 v-else>{{ sel.length === 0 ? "Proyecto" : sel.length === 1 ? "Medio" : `${sel.length} medios seleccionados` }}</h2>
     </header>
     <div class="scroll">
-      <ClipInspector v-if="clips.length" :items="clips" />
+      <TransitionInspector v-if="tl.selectedTransition" />
+      <ClipInspector v-else-if="clips.length" :items="clips" />
       <MediaInspector v-else-if="sel.length === 1" :key="sel[0]!.id" :item="sel[0]!" />
       <div v-else-if="sel.length > 1">
         <PropList title="Selección" :rows="summary" />

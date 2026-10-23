@@ -12,6 +12,9 @@ import {
   trimBounds,
   usToFramesFloor,
   videoLayersAt,
+  visualItems,
+  windowProgress,
+  audioFadeGain,
 } from "./timeline";
 import type { Clip, MediaItem, Timeline, Track } from "./types";
 
@@ -99,5 +102,28 @@ describe("timeline math", () => {
     expect(nextEditPoint(tl, 50, -1)).toBe(30);
     expect(nextEditPoint(tl, 60, 1)).toBe(60);
     expect(linkedIds(tl, ["a"]).sort()).toEqual(["a", "s"]);
+  });
+
+  it("amplía los clips de una transición como el núcleo", () => {
+    const a = clip("a", 0, 60);
+    const b = clip("b", 60, 60);
+    const t: Timeline = {
+      tracks: [track("v1", "video", [a, b], { transitions: [{ id: "t", left: "a", right: "b", kind: "dissolve", frames: 20 }] })],
+      markers: [],
+    };
+    const items = visualItems(t);
+    const ia = items.find((i) => i.clip.id === "a")!;
+    const ib = items.find((i) => i.clip.id === "b")!;
+    expect([ia.from, ia.to]).toEqual([0, 70]);
+    expect([ib.from, ib.to]).toEqual([50, 120]);
+    expect(windowProgress(ib.trIn, 50)).toBeCloseTo(0.025, 9);
+    expect(windowProgress(ib.trIn, 70)).toBeNull();
+  });
+
+  it("fundidos de audio", () => {
+    const c = clip("a", 10, 30, { audioFadeIn: 10, audioFadeOut: 10 });
+    expect(audioFadeGain(c, 10)).toBeCloseTo(0.05, 9);
+    expect(audioFadeGain(c, 25)).toBe(1);
+    expect(audioFadeGain(c, 39)).toBeCloseTo(0.05, 9);
   });
 });

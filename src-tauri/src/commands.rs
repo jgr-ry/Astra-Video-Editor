@@ -2,7 +2,8 @@
 //! la lógica vive en el núcleo, donde está probada.
 
 use crate::AppState;
-use astra_core::editor::{CacheInfo, Capabilities, ExportStarted, OpenReport, TimelineEditResult};
+use astra_core::editor::{CacheInfo, Capabilities, ExportStarted, OpenReport, TextPreview, TimelineEditResult};
+use astra_core::timeline::style::TextSpec;
 use astra_core::render::presets::ExportOption;
 use astra_core::render::{ExportCheck, ExportSettings};
 use astra_core::timeline::ops::TimelineOp;
@@ -252,6 +253,13 @@ pub fn timeline_edit(app: AppHandle, state: State<AppState>, op: TimelineOp) -> 
             r
         })
         .map_err(err)
+}
+
+// --- Textos -----------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn text_preview(state: State<'_, AppState>, text: TextSpec, frame_height: u32) -> CmdResult<TextPreview> {
+    state.editor.text_preview(&text, frame_height).map_err(err)
 }
 
 // --- Exportación ---------------------------------------------------------------

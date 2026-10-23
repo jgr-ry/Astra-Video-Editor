@@ -368,7 +368,7 @@ fn timeline_edits_are_undoable_saved_and_follow_media_changes() {
 
     // Quitar un medio de la biblioteca quita sus clips (y se puede deshacer).
     let after = env.editor.remove_media(&[video]).unwrap();
-    assert!(after.project.timeline.clips().all(|c| c.media_id() != video));
+    assert!(after.project.timeline.clips().all(|c| c.media_id() != Some(video)));
     let restored = env.editor.undo().unwrap();
-    assert!(restored.project.timeline.clips().any(|c| c.media_id() == video));
+    assert!(restored.project.timeline.clips().any(|c| c.media_id() == Some(video)));
 }

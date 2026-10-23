@@ -42,7 +42,7 @@ fn montage() -> Montage {
     let wav = add(vec![clip(id("tone_48k.wav"), None, 0, None)]);
     let wav_clip = wav.outcome.selection[0];
     env.editor
-        .timeline_edit(TimelineOp::SetClipProps { clip_ids: vec![wav_clip], enabled: None, muted: None, volume: Some(2.0), audio_detached: None })
+        .timeline_edit(TimelineOp::SetClipProps { clip_ids: vec![wav_clip], enabled: None, muted: None, volume: Some(2.0), audio_detached: None, audio_fade_in: None, audio_fade_out: None })
         .unwrap();
     assert_eq!(env.editor.snapshot().unwrap().project.timeline.duration(), 150);
     let out = env.workdir("salida");

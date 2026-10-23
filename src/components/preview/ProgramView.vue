@@ -5,17 +5,24 @@ import { useTimeline } from "@/stores/timeline";
 import { useProject } from "@/stores/project";
 import { usePlayback } from "@/stores/playback";
 import { useJobs } from "@/stores/jobs";
-import { audibleClipsAt, clipEnd, sourceSecondsAt, upcomingClips, videoLayersAt } from "@/lib/timeline";
+import { audibleClipsAt, audioFadeGain, clipEnd, mediaIdOf, sourceSecondsAt, textOf, visualItems, windowProgress, type VisualItem } from "@/lib/timeline";
+import { animate, colorMatrix, fitSize, hasColor, lookOf, matrixValues, mergeLook, transitionFrame } from "@/lib/look";
+import { displaySize } from "@/lib/format";
+import { textPreview } from "@/lib/textPreviews";
 import { mediaErrorReason, pickSource } from "@/lib/mediaSource";
-import { logError } from "@/lib/log";
 import { resumeAudio, setElementGain } from "@/lib/audioGraph";
+import { logError } from "@/lib/log";
 import * as flows from "@/lib/workflows";
 import type { Clip, MediaItem, Uuid } from "@/lib/types";
+import TransformOverlay from "./TransformOverlay.vue";
+import type { LayerView, Slot } from "./programTypes";
 
 // Reproduce la línea de tiempo. Cada clip visible (o que suena) tiene su propio
-// elemento multimedia; los próximos se precargan ya colocados en su punto de
-// entrada para que los cortes no den saltos. Un reloj maestro avanza el cabezal
-// y corrige la deriva de cada elemento.
+// elemento; los próximos se precargan ya colocados en su punto de entrada para
+// que los cortes no den saltos. Un reloj maestro avanza el cabezal y corrige la
+// deriva de cada elemento. El aspecto de cada capa (encuadre, transformación,
+// color, animaciones, transiciones) se calcula con las mismas fórmulas que la
+// exportación (lib/look.ts ↔ render/layer.rs).
 
 const props = defineProps<{ zoom: "fit" | "fill" | "actual"; safeAreas: boolean }>();
 
@@ -44,36 +51,31 @@ const frame = computed(() => {
 });
 defineExpose({ frame });
 
-interface Slot {
-  clip: Clip;
-  mediaId: Uuid;
-  kind: "video" | "image" | "audio";
-  z: number;
-  active: boolean;
-  /** El elemento aporta sonido. */
-  audible: boolean;
-  src: string | null;
-  proxy: boolean;
-  offline: boolean;
-  preparing: boolean;
-}
+/** Altura con la que se rasterizan los textos (la del proyecto, para que se vean nítidos). */
+const textHeight = computed(() => Math.min(2160, settings.value.height));
+
+const visuals = computed(() => visualItems(tl.timeline));
 
 /** Elementos necesarios en el fotograma actual (activos y precargados). */
 const slots = computed<Slot[]>(() => {
   const t = tl.timeline;
   const f = tl.playhead;
+  const ahead = Math.round(LOOKAHEAD_S * tl.fps);
   const out = new Map<Uuid, Slot>();
-  const make = (clip: Clip, z: number, active: boolean, isAudioTrack: boolean): Slot | null => {
-    const m = media.value.get(clip.source.mediaId);
+  const make = (clip: Clip, visual: VisualItem | null, audioOnly: boolean): Slot | null => {
+    if (textOf(clip)) {
+      return { clip, mediaId: "", kind: "text", visual, visible: false, audible: false, src: null, proxy: false, offline: false, preparing: false };
+    }
+    const m = media.value.get(mediaIdOf(clip));
     if (!m) return null;
     const rt = project.runtime[m.id];
     const src = pickSource(m, rt, { preferProxy: playback.preferProxy, nativeFailed: playback.nativeFailed });
     return {
       clip,
       mediaId: m.id,
-      kind: isAudioTrack ? "audio" : m.kind === "image" ? "image" : "video",
-      z,
-      active,
+      kind: audioOnly ? "audio" : m.kind === "image" ? "image" : "video",
+      visual,
+      visible: false,
       audible: false,
       src: src?.url ?? null,
       proxy: src?.proxy ?? false,
@@ -81,39 +83,125 @@ const slots = computed<Slot[]>(() => {
       preparing: !src && !!rt?.online && !!jobs.forMedia(m.id, "proxy"),
     };
   };
-  for (const layer of videoLayersAt(t, f)) {
-    const s = make(layer.clip, layer.z, true, false);
-    if (s) out.set(layer.clip.id, s);
+  for (const v of visuals.value) {
+    const active = f >= v.from && f < v.to;
+    if (!active && !(v.from > f && v.from <= f + ahead)) continue;
+    const s = make(v.clip, v, false);
+    if (!s) continue;
+    s.visible = active;
+    out.set(v.clip.id, s);
   }
   for (const a of audibleClipsAt(t, f, media.value)) {
     const existing = out.get(a.clip.id);
     if (existing) existing.audible = true;
     else {
-      const s = make(a.clip, a.z, true, a.track.kind === "audio");
+      const s = make(a.clip, null, true);
       if (s) {
         s.audible = true;
         out.set(a.clip.id, s);
       }
     }
   }
-  // Precarga de los clips que empiezan pronto.
-  for (const c of upcomingClips(t, f, Math.round(LOOKAHEAD_S * tl.fps))) {
-    if (out.has(c.id)) continue;
-    const track = t.tracks.find((tr) => tr.clips.some((x) => x.id === c.id))!;
-    if (track.kind === "video" && track.hidden && media.value.get(c.source.mediaId)?.kind !== "video") continue;
-    const s = make(c, t.tracks.indexOf(track) + 1, false, track.kind === "audio");
-    if (s) out.set(c.id, s);
+  // Precarga del audio que empieza pronto.
+  for (const tr of t.tracks) {
+    if (tr.kind !== "audio") continue;
+    for (const c of tr.clips) {
+      if (c.enabled && c.start > f && c.start <= f + ahead && !out.has(c.id)) {
+        const s = make(c, null, true);
+        if (s) out.set(c.id, s);
+      }
+    }
   }
-  return [...out.values()].sort((a, b) => a.z - b.z);
+  return [...out.values()];
 });
 
-const visibleLayers = computed(() => slots.value.filter((s) => s.active && s.kind !== "audio" && videoLayersAt(tl.timeline, tl.playhead).some((l) => l.clip.id === s.clip.id)));
-const missingLayer = computed(() => visibleLayers.value.find((s) => s.offline || (!s.src && !s.preparing)));
+const visibleLayers = computed(() => slots.value.filter((s) => s.visible && s.kind !== "audio"));
+const missingLayer = computed(() => visibleLayers.value.find((s) => s.kind !== "text" && (s.offline || (!s.src && !s.preparing))));
 const preparingLayer = computed(() => visibleLayers.value.find((s) => s.preparing));
 
 function bind(id: Uuid, el: unknown) {
   if (el instanceof HTMLMediaElement) elements.set(id, el);
   else elements.delete(id);
+}
+
+// --- Aspecto de cada capa ---
+
+function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | null {
+  const v = slot.visual!;
+  const clip = slot.clip;
+  const preview = tl.lookPreview;
+  const look = lookOf(preview?.clipIds.includes(clip.id) ? mergeLook(clip.look, preview.patch) : clip.look);
+  let base: [number, number];
+  let textUrl: string | null = null;
+  if (slot.kind === "text") {
+    const t = textPreview(textOf(clip)!, textHeight.value, clip.id);
+    if (!t) return null;
+    textUrl = t.url;
+    base = [(t.width / t.frameHeight) * fh, (t.height / t.frameHeight) * fh];
+  } else {
+    const vi = media.value.get(slot.mediaId)?.info.video;
+    if (!vi) return null;
+    base = fitSize(displaySize(vi), [fw, fh], look.fit);
+  }
+  const st = animate(f - clip.start, clip.duration, look);
+  let opacity = look.opacity * st.opacity;
+  let { dx, dy, scale: k } = st;
+  let clipPath: string | undefined;
+  let dip: LayerView["dip"] = null;
+  const pOut = windowProgress(v.trOut, f);
+  if (pOut != null) {
+    const t = transitionFrame(v.trOut!.kind, pOut);
+    opacity *= t.outOpacity;
+    dx += t.outOffset[0];
+    dy += t.outOffset[1];
+    if (t.dip) dip = { color: t.dip[0], alpha: t.dip[1] };
+  }
+  const pIn = windowProgress(v.trIn, f);
+  if (pIn != null) {
+    const t = transitionFrame(v.trIn!.kind, pIn);
+    opacity *= t.inOpacity;
+    dx += t.inOffset[0];
+    dy += t.inOffset[1];
+    k *= t.inScale;
+    const [x0, y0, x1, y1] = t.inRect;
+    if (x0 !== 0 || y0 !== 0 || x1 !== 1 || y1 !== 1) clipPath = `inset(${y0 * 100}% ${(1 - x1) * 100}% ${(1 - y1) * 100}% ${x0 * 100}%)`;
+    if (t.inIris != null) clipPath = `circle(${(t.inIris * Math.hypot(fw, fh)) / 2}px at 50% 50%)`;
+  }
+  const tr = look.transform;
+  const s = tr.scale * k;
+  const color = look.color;
+  const needsFilter = hasColor(color) || color.blur > 0;
+  const fid = `lk-${clip.id}`;
+  return {
+    slot,
+    look,
+    clipPath,
+    box: { left: fw / 2 - base[0] / 2, top: fh / 2 - base[1] / 2, width: base[0], height: base[1] },
+    center: [fw / 2 + (tr.x + dx) * fw, fh / 2 + (tr.y + dy) * fh],
+    scale: s,
+    transform: `translate(${(tr.x + dx) * fw}px, ${(tr.y + dy) * fh}px) rotate(${tr.rotation}deg) scale(${s * (tr.flipH ? -1 : 1)}, ${s * (tr.flipV ? -1 : 1)})`,
+    opacity: Math.max(0, Math.min(1, opacity)),
+    z: v.trackZ * 1000 + v.order * 2,
+    filter: needsFilter ? `url(#${fid})` : undefined,
+    filterDef: needsFilter ? { id: fid, matrix: hasColor(color) ? matrixValues(colorMatrix(color)) : null, blur: color.blur * fh } : null,
+    vignette: color.vignette,
+    dip,
+    textUrl,
+  };
+}
+
+const layers = computed<LayerView[]>(() => {
+  const fr = frame.value;
+  if (!fr) return [];
+  const f = tl.playhead;
+  return visibleLayers.value.map((s) => layerView(s, f, fr.width, fr.height)).filter((l): l is LayerView => !!l);
+});
+const layerById = computed(() => new Map(layers.value.map((l) => [l.slot.clip.id, l])));
+
+function layerStyle(id: Uuid) {
+  const l = layerById.value.get(id);
+  if (!l) return {};
+  return { left: `${l.box.left}px`, top: `${l.box.top}px`, width: `${l.box.width}px`, height: `${l.box.height}px`, transform: l.transform, opacity: l.opacity };
 }
 
 // --- Sincronización ---
@@ -122,25 +210,30 @@ function expectedTime(clip: Clip, f: number, center: boolean): number {
   return Math.max(0, sourceSecondsAt(clip, center ? f + 0.5 : f, tl.rate));
 }
 
-function applyAudio(el: HTMLMediaElement, slot: Slot) {
+function applyAudio(el: HTMLMediaElement, slot: Slot, f: number) {
   const silent = !slot.audible || playback.muted;
-  setElementGain(el, silent ? 0 : slot.clip.volume * playback.volume);
+  setElementGain(el, silent ? 0 : slot.clip.volume * audioFadeGain(slot.clip, f) * playback.volume);
 }
 
 function sync(f: number, playing: boolean) {
   for (const slot of slots.value) {
     const el = elements.get(slot.clip.id);
     if (!el || !slot.src) continue;
-    applyAudio(el, slot);
-    if (Math.abs(el.playbackRate - tl.playRate) > 0.001) el.playbackRate = tl.playRate;
-    const covers = f >= slot.clip.start && f < clipEnd(slot.clip);
+    applyAudio(el, slot, f);
+    const rate = slot.clip.speed * tl.playRate;
+    if (Math.abs(el.playbackRate - rate) > 0.001) el.playbackRate = rate;
+    const from = slot.visual?.from ?? slot.clip.start;
+    const to = slot.visual?.to ?? clipEnd(slot.clip);
+    const covers = f >= from && f < to;
     if (covers) {
       const want = expectedTime(slot.clip, f, !playing);
-      if (playing) {
+      // Antes del principio del medio (transición): se queda en el primer fotograma.
+      const holding = sourceSecondsAt(slot.clip, f, tl.rate) < 0;
+      if (playing && !holding) {
         if (el.paused) {
           if (Math.abs(el.currentTime - want) > 0.04) el.currentTime = want;
           void el.play().catch(() => {});
-        } else if (Math.abs(el.currentTime - want) > 0.15 * tl.playRate) {
+        } else if (Math.abs(el.currentTime - want) > 0.15 * rate) {
           el.currentTime = want;
         }
       } else {
@@ -150,7 +243,7 @@ function sync(f: number, playing: boolean) {
     } else {
       // Precargado: en pausa y en su punto de entrada.
       if (!el.paused) el.pause();
-      const start = expectedTime(slot.clip, slot.clip.start, false);
+      const start = expectedTime(slot.clip, from, false);
       if (Math.abs(el.currentTime - start) > 0.05) el.currentTime = start;
     }
   }
@@ -179,8 +272,8 @@ function start() {
     tl.playing = false;
     return;
   }
-  if (tl.playhead >= tl.duration - 1) tl.seek(tl.inPoint ?? 0);
   resumeAudio();
+  if (tl.playhead >= tl.duration - 1) tl.seek(tl.inPoint ?? 0);
   startFrame = tl.playhead;
   startTime = performance.now();
   cancelAnimationFrame(raf);
@@ -217,9 +310,8 @@ watch(
   },
 );
 
-function onLoaded(slot: Slot) {
-  requestAnimationFrame(() => sync(tl.playing ? tl.playhead : tl.playhead, tl.playing));
-  void slot;
+function onLoaded() {
+  requestAnimationFrame(() => sync(tl.playhead, tl.playing));
 }
 
 function onError(slot: Slot, e: Event) {
@@ -246,6 +338,9 @@ onBeforeUnmount(() => {
   tl.playing = false;
   cancelAnimationFrame(raf);
 });
+
+const vignetteBg = (v: number) => `radial-gradient(ellipse farthest-corner at center, rgba(0,0,0,0) 50%, rgba(0,0,0,${v}) 100%)`;
+const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length));
 </script>
 
 <template>
@@ -255,40 +350,86 @@ onBeforeUnmount(() => {
       class="frame"
       :style="{ left: `${frame.left}px`, top: `${frame.top}px`, width: `${frame.width}px`, height: `${frame.height}px` }"
     >
+      <svg class="defs" width="0" height="0" aria-hidden="true">
+        <defs>
+          <filter
+            v-for="l in layers.filter((x) => x.filterDef)"
+            :id="l.filterDef!.id"
+            :key="l.filterDef!.id"
+            color-interpolation-filters="sRGB"
+            x="-20%"
+            y="-20%"
+            width="140%"
+            height="140%"
+          >
+            <feGaussianBlur v-if="l.filterDef!.blur > 0" :stdDeviation="l.filterDef!.blur" />
+            <feColorMatrix v-if="l.filterDef!.matrix" type="matrix" :values="l.filterDef!.matrix" />
+          </filter>
+        </defs>
+      </svg>
+
       <template v-for="s in slots" :key="s.clip.id">
-        <video
-          v-if="s.kind === 'video' && s.src"
-          :ref="(el) => bind(s.clip.id, el)"
-          :src="s.src"
-          crossorigin="anonymous"
-          class="layer"
-          :class="{ shown: visibleLayers.includes(s) }"
-          :style="{ zIndex: s.z }"
-          preload="auto"
-          playsinline
-          disablepictureinpicture
-          @loadedmetadata="onLoaded(s)"
-          @error="onError(s, $event)"
-        />
-        <img
-          v-else-if="s.kind === 'image' && s.src"
-          :src="s.src"
-          alt=""
-          draggable="false"
-          class="layer"
-          :class="{ shown: visibleLayers.includes(s) }"
-          :style="{ zIndex: s.z }"
+        <div
+          v-if="s.kind !== 'audio'"
+          class="clipbox"
+          :class="{ shown: layerById.has(s.clip.id) }"
+          :data-clip="s.clip.id"
+          :style="{ zIndex: layerById.get(s.clip.id)?.z ?? 0, clipPath: layerById.get(s.clip.id)?.clipPath }"
+        >
+          <div class="layer" :style="layerStyle(s.clip.id)">
+            <video
+              v-if="s.kind === 'video' && s.src"
+              :ref="(el) => bind(s.clip.id, el)"
+              :src="s.src"
+              crossorigin="anonymous"
+              class="fill"
+              :style="{ filter: layerById.get(s.clip.id)?.filter }"
+              preload="auto"
+              playsinline
+              disablepictureinpicture
+              @loadedmetadata="onLoaded"
+              @error="onError(s, $event)"
+            />
+            <img
+              v-else-if="s.kind === 'image' && s.src"
+              :src="s.src"
+              alt=""
+              draggable="false"
+              class="fill"
+              :style="{ filter: layerById.get(s.clip.id)?.filter }"
+            />
+            <img
+              v-else-if="s.kind === 'text' && layerById.get(s.clip.id)?.textUrl"
+              :src="layerById.get(s.clip.id)!.textUrl!"
+              alt=""
+              draggable="false"
+              class="fill"
+              :style="{ filter: layerById.get(s.clip.id)?.filter }"
+            />
+            <div v-if="(layerById.get(s.clip.id)?.vignette ?? 0) > 0" class="fill vig" :style="{ background: vignetteBg(layerById.get(s.clip.id)!.vignette) }" />
+          </div>
+        </div>
+        <div
+          v-if="layerById.get(s.clip.id)?.dip"
+          class="dip"
+          :style="{
+            zIndex: layerById.get(s.clip.id)!.z + 1,
+            background: layerById.get(s.clip.id)!.dip!.color ? '#fff' : '#000',
+            opacity: layerById.get(s.clip.id)!.dip!.alpha,
+          }"
         />
         <audio
-          v-else-if="s.kind === 'audio' && s.src"
+          v-if="s.kind === 'audio' && s.src"
           :ref="(el) => bind(s.clip.id, el)"
           :src="s.src"
           crossorigin="anonymous"
           preload="auto"
-          @loadedmetadata="onLoaded(s)"
+          @loadedmetadata="onLoaded"
           @error="onError(s, $event)"
         />
       </template>
+
+      <TransformOverlay :frame="{ width: frame.width, height: frame.height }" :layers="layers" />
 
       <div v-if="missingLayer" class="notice bad">
         <Unlink :size="18" />
@@ -297,7 +438,7 @@ onBeforeUnmount(() => {
       <div v-else-if="preparingLayer" class="notice">
         <span>Preparando la previsualización de {{ media.get(preparingLayer.mediaId)?.name }}…</span>
       </div>
-      <div v-if="tl.timeline.tracks.every((t) => !t.clips.length)" class="empty-frame">
+      <div v-if="isEmpty" class="empty-frame">
         <span>La línea de tiempo está vacía</span>
       </div>
 
@@ -315,6 +456,8 @@ onBeforeUnmount(() => {
   position: absolute;
   inset: 0;
   overflow: hidden;
+  /* Las capas usan z-index altos: que no se salgan del monitor (p. ej. por encima de los diálogos). */
+  isolation: isolate;
 }
 
 .frame {
@@ -323,24 +466,48 @@ onBeforeUnmount(() => {
   background: #000;
 }
 
+.defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+.clipbox {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.clipbox.shown {
+  visibility: visible;
+}
+
 .layer {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 50%;
+}
+
+.fill {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: contain;
-  visibility: hidden;
+  object-fit: fill;
 }
 
-.layer.shown {
-  visibility: visible;
+.dip {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
 }
 
 .notice {
   position: absolute;
   left: 50%;
   bottom: 12px;
-  z-index: 50;
+  z-index: 100000;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
@@ -372,7 +539,7 @@ onBeforeUnmount(() => {
 .safe {
   position: absolute;
   inset: 0;
-  z-index: 60;
+  z-index: 100001;
   pointer-events: none;
 }
 

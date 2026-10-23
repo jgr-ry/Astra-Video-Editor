@@ -52,6 +52,11 @@ impl CacheDirs {
         self.root.join("filmstrips")
     }
 
+    /// Textos rasterizados para la vista previa.
+    pub fn texts(&self) -> PathBuf {
+        self.root.join("texts")
+    }
+
     pub fn filmstrip_path(&self, fp: &Fingerprint) -> PathBuf {
         self.filmstrips().join(format!("{}.jpg", fp.cache_key()))
     }

@@ -3,12 +3,12 @@
 Un proyecto es un archivo JSON UTF-8 con sangría, legible y comparable con `diff`.
 Las claves usan `camelCase`.
 
-## Estructura (versión 2)
+## Estructura (versión 3)
 
 ```jsonc
 {
   "format": "astra-project",        // identifica el archivo
-  "formatVersion": 2,               // versión de esta estructura
+  "formatVersion": 3,               // versión de esta estructura
   "id": "3f0c…",                    // UUID del proyecto (cambia al duplicar)
   "name": "Viaje a Lisboa",
   "createdAt": "2026-10-23T00:51:00Z",
@@ -49,8 +49,34 @@ Las claves usan `camelCase`.
             "linkId": "…",            // opcional: clips enlazados (vídeo + su audio separado)
             "enabled": true, "muted": false,
             "audioDetached": false,   // el audio del vídeo se ha separado a otra pista
-            "volume": 1.0             // ganancia lineal (0–4, es decir, hasta +12 dB)
+            "volume": 1.0,            // ganancia lineal (0–4, es decir, hasta +12 dB)
+            "audioFadeIn": 15,        // fundidos de sonido en fotogramas (opcionales)
+            "audioFadeOut": 15,
+            "look": {                 // aspecto (se omite todo lo que tenga su valor neutro)
+              "fit": "cover",         // contain | cover | stretch
+              "transform": { "x": 0.1, "y": 0, "scale": 1.2, "rotation": 5, "flipH": false, "flipV": false },
+              "opacity": 0.9,
+              "fadeIn": 10, "fadeOut": 10,
+              "color": { "brightness": 1.05, "contrast": 1.1, "saturation": 1.2, "temperature": 0.2,
+                         "tint": 0, "hue": 0, "sepia": 0, "blur": 0, "vignette": 0.3 },
+              "animIn": { "kind": "slideLeft", "frames": 15 },
+              "animOut": { "kind": "fade", "frames": 10 }
+            }
+          },
+          {
+            "id": "…",
+            "source": { "type": "text", "text": {
+              "content": "Un día en Lisboa", "font": "Playfair Display", "bold": false, "italic": true,
+              "size": 0.1,            // fracción de la altura del cuadro
+              "color": "#ffffff", "align": "center", "lineHeight": 1.15, "letterSpacing": 0,
+              "outline": 0, "outlineColor": "#000000", "shadow": true, "shadowColor": "#000000",
+              "background": false, "backgroundColor": "#000000", "backgroundOpacity": 0.6
+            } },
+            "start": 0, "duration": 150
           }
+        ],
+        "transitions": [            // entre dos clips seguidos de la pista, centradas en el corte
+          { "id": "…", "left": "…", "right": "…", "kind": "dissolve", "frames": 30 }
         ]
       }
     ],
@@ -66,7 +92,14 @@ de tiempo se reescala conservando los tiempos reales. Tras cada edición se comp
 invariantes (sin solapes en una pista, sin salirse del medio, tipos de pista correctos).
 
 La versión 1 no tenía `timeline`; la migración `v1 → v2` añade una línea de tiempo vacía
-con una pista de vídeo y una de audio.
+con una pista de vídeo y una de audio. La versión 3 añade el aspecto de los clips, los
+textos, las transiciones, la velocidad editable y los fundidos de sonido; todos tienen
+valores neutros por defecto, así que la migración `v2 → v3` no cambia nada (la subida de
+versión impide que una Astra antigua abra el proyecto y pierda esos datos al guardar).
+
+Los desplazamientos (`x`, `y`) son fracciones del ancho y del alto del cuadro, y los
+tamaños de texto y desenfoque, fracciones de su altura: un proyecto se ve igual al
+exportarlo a cualquier resolución.
 
 ## Garantías
 

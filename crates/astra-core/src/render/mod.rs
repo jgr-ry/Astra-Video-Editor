@@ -6,9 +6,11 @@
 //! - [`pipeline`]: la ejecución (decodificar, componer, codificar) con progreso y cancelación.
 
 pub mod compose;
+pub mod layer;
 pub mod pipeline;
 pub mod plan;
 pub mod presets;
+pub mod text;
 
 use crate::ffmpeg::EncoderCatalog;
 use crate::media::MediaItem;

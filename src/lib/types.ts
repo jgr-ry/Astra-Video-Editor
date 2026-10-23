@@ -106,9 +106,116 @@ export type Frame = number;
 export type TrackKind = "video" | "audio";
 export type TrackHeight = "small" | "medium" | "large";
 
+export type Fit = "contain" | "cover" | "stretch";
+
+export interface Transform {
+  x: number;
+  y: number;
+  scale: number;
+  rotation: number;
+  flipH: boolean;
+  flipV: boolean;
+}
+
+export interface ColorAdjust {
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  temperature: number;
+  tint: number;
+  hue: number;
+  sepia: number;
+  blur: number;
+  vignette: number;
+}
+
+export type AnimKind = "none" | "fade" | "slideLeft" | "slideRight" | "slideUp" | "slideDown" | "zoom" | "kenBurns";
+
+export interface Animation {
+  kind: AnimKind;
+  frames: Frame;
+}
+
+/** Aspecto de un clip tal y como llega del núcleo (los valores neutros se omiten). */
+export interface LookData {
+  fit?: Fit;
+  transform?: Partial<Transform>;
+  opacity?: number;
+  fadeIn?: Frame;
+  fadeOut?: Frame;
+  color?: Partial<ColorAdjust>;
+  animIn?: Partial<Animation>;
+  animOut?: Partial<Animation>;
+}
+
+/** Aspecto con todos los valores (ver `lookOf`). */
+export interface Look {
+  fit: Fit;
+  transform: Transform;
+  opacity: number;
+  fadeIn: Frame;
+  fadeOut: Frame;
+  color: ColorAdjust;
+  animIn: Animation;
+  animOut: Animation;
+}
+
+export type TextAlign = "left" | "center" | "right";
+
+export interface TextSpec {
+  content: string;
+  font: string;
+  bold: boolean;
+  italic: boolean;
+  size: number;
+  color: string;
+  align: TextAlign;
+  lineHeight: number;
+  letterSpacing: number;
+  outline: number;
+  outlineColor: string;
+  shadow: boolean;
+  shadowColor: string;
+  background: boolean;
+  backgroundColor: string;
+  backgroundOpacity: number;
+}
+
+export type TransitionKind =
+  | "dissolve"
+  | "dipToBlack"
+  | "dipToWhite"
+  | "wipeRight"
+  | "wipeLeft"
+  | "wipeUp"
+  | "wipeDown"
+  | "pushLeft"
+  | "pushRight"
+  | "slideLeft"
+  | "slideRight"
+  | "zoomIn"
+  | "iris";
+
+export interface Transition {
+  id: Uuid;
+  left: Uuid;
+  right: Uuid;
+  kind: TransitionKind;
+  frames: Frame;
+}
+
+export type ClipSource = { type: "media"; mediaId: Uuid } | { type: "text"; text: TextSpec };
+
+export interface TextPreview {
+  path: string;
+  width: number;
+  height: number;
+  frameHeight: number;
+}
+
 export interface Clip {
   id: Uuid;
-  source: { type: "media"; mediaId: Uuid };
+  source: ClipSource;
   start: Frame;
   duration: Frame;
   sourceInUs: number;
@@ -118,6 +225,9 @@ export interface Clip {
   muted: boolean;
   audioDetached: boolean;
   volume: number;
+  audioFadeIn?: Frame;
+  audioFadeOut?: Frame;
+  look?: LookData;
 }
 
 export interface Track {
@@ -129,6 +239,7 @@ export interface Track {
   muted: boolean;
   height: TrackHeight;
   clips: Clip[];
+  transitions?: Transition[];
 }
 
 export interface Marker {
@@ -171,7 +282,23 @@ export type TimelineOp =
   | { op: "roll"; leftClipId: Uuid; rightClipId: Uuid; frame: Frame }
   | { op: "duplicateClips"; clipIds: Uuid[] }
   | { op: "pasteClips"; clips: PasteClip[]; at: Frame }
-  | { op: "setClipProps"; clipIds: Uuid[]; enabled?: boolean; muted?: boolean; volume?: number; audioDetached?: boolean }
+  | {
+      op: "setClipProps";
+      clipIds: Uuid[];
+      enabled?: boolean;
+      muted?: boolean;
+      volume?: number;
+      audioDetached?: boolean;
+      audioFadeIn?: Frame;
+      audioFadeOut?: Frame;
+    }
+  | { op: "updateLook"; clipIds: Uuid[]; patch: unknown; label?: string }
+  | { op: "setSpeed"; clipIds: Uuid[]; speed: number }
+  | { op: "addText"; text: TextSpec; trackId?: Uuid | null; start: Frame; duration?: Frame | null; look?: LookData | null }
+  | { op: "updateText"; clipId: Uuid; patch: Partial<TextSpec> }
+  | { op: "addTransition"; leftClipId: Uuid; rightClipId: Uuid; kind: TransitionKind; frames: Frame }
+  | { op: "updateTransition"; transitionId: Uuid; kind?: TransitionKind; frames?: Frame }
+  | { op: "removeTransition"; transitionId: Uuid }
   | { op: "separateAudio"; clipIds: Uuid[] }
   | { op: "link"; clipIds: Uuid[] }
   | { op: "unlink"; clipIds: Uuid[] }

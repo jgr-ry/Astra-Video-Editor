@@ -19,6 +19,8 @@ import type {
   TimelineEditResult,
   TimelineOp,
   ExportCheck,
+  TextPreview,
+  TextSpec,
   ExportOption,
   ExportSettings,
   ExportStarted,
@@ -101,6 +103,9 @@ export const api = {
 
   // Línea de tiempo
   timelineEdit: (op: TimelineOp) => call<TimelineEditResult>("timeline_edit", { op }),
+
+  // Textos
+  textPreview: (text: TextSpec, frameHeight: number) => call<TextPreview>("text_preview", { text, frameHeight }),
 
   // Exportación
   exportOptions: () => call<ExportOption[]>("export_options"),

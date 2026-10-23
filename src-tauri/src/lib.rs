@@ -136,6 +136,7 @@ pub fn run() {
             commands::collect_media,
             commands::timeline_edit,
             commands::export_options,
+            commands::text_preview,
             commands::export_check,
             commands::start_export,
             commands::create_bin,

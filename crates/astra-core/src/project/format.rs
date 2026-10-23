@@ -16,14 +16,14 @@ pub const FORMAT_ID: &str = "astra-project";
 pub const PROJECT_EXTENSION: &str = "astra";
 /// Versión actual del formato. Increméntala al cambiar la estructura de forma
 /// incompatible y añade la migración correspondiente en [`MIGRATIONS`].
-pub const CURRENT_FORMAT_VERSION: u32 = 2;
+pub const CURRENT_FORMAT_VERSION: u32 = 3;
 
 /// Migración de la versión N a la N+1, operando sobre el JSON sin tipar para
 /// poder leer estructuras que ya no existen en el modelo actual.
 type Migration = fn(Value) -> Result<Value>;
 
 /// `MIGRATIONS[i]` convierte la versión `i + 1` en la `i + 2`.
-const MIGRATIONS: &[Migration] = &[v1_to_v2];
+const MIGRATIONS: &[Migration] = &[v1_to_v2, v2_to_v3];
 
 /// Versión 2: añade la línea de tiempo. Un proyecto de la versión 1 no tenía
 /// clips, así que recibe la secuencia inicial (una pista de vídeo y una de audio).
@@ -33,6 +33,14 @@ fn v1_to_v2(mut v: Value) -> Result<Value> {
     if v.get("timeline").is_none() {
         v["timeline"] = serde_json::to_value(crate::timeline::Timeline::with_default_tracks())?;
     }
+    Ok(v)
+}
+
+/// Versión 3: aspecto de los clips (encuadre, transformación, color, animaciones),
+/// textos, transiciones, velocidad y fundidos de audio. Todos los campos nuevos
+/// tienen valores neutros por defecto, así que no hay nada que convertir; subir
+/// la versión protege a los proyectos de abrirse en una Astra que los ignoraría.
+fn v2_to_v3(v: Value) -> Result<Value> {
     Ok(v)
 }
 

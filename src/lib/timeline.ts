@@ -2,7 +2,7 @@
 // Las reglas de límites reflejan las de crates/astra-core/src/timeline/ops.rs
 // para que lo que se ve al arrastrar coincida con lo que aplica el núcleo.
 
-import type { Clip, Frame, MediaItem, Rational, Timeline, Track, TrackHeight, TrackKind, Uuid } from "./types";
+import type { Clip, Frame, MediaItem, Rational, TextSpec, Timeline, Track, TrackHeight, TrackKind, TransitionKind, Uuid } from "./types";
 
 export const fpsOf = (r: Rational) => r.num / r.den;
 
@@ -20,6 +20,12 @@ export function sourceSecondsAt(clip: Clip, frame: number, r: Rational): number 
 }
 
 export const clipEnd = (c: Clip) => c.start + c.duration;
+
+/** Medio de origen de un clip ("" en los clips generados, como los textos). */
+export const mediaIdOf = (c: Clip): Uuid => (c.source.type === "media" ? c.source.mediaId : "");
+
+/** Texto de un clip de texto. */
+export const textOf = (c: Clip): TextSpec | null => (c.source.type === "text" ? c.source.text : null);
 
 /** Duración del material del medio en µs (`null` en imágenes). */
 export function mediaDurationUs(m: MediaItem | undefined): number | null {
@@ -159,7 +165,7 @@ export function trimBounds(
   let hi = Infinity;
   for (const id of group) {
     const { track, clip: c } = findClip(tl, id)!;
-    const m = media.get(c.source.mediaId);
+    const m = media.get(mediaIdOf(c));
     if (edge === "start") {
       hi = Math.min(hi, clipEnd(c) - 1);
       if (mediaDurationUs(m) != null) lo = Math.max(lo, c.start - usToFramesFloor(Math.floor(c.sourceInUs / c.speed), r));
@@ -214,7 +220,7 @@ export function audibleClipsAt(tl: Timeline, frame: Frame, media: Map<Uuid, Medi
     for (const clip of track.clips) {
       if (!clip.enabled || clip.muted || frame < clip.start || frame >= clipEnd(clip)) continue;
       if (track.kind === "video") {
-        const m = media.get(clip.source.mediaId);
+        const m = media.get(mediaIdOf(clip));
         if (clip.audioDetached || !m?.info.audio || m.kind !== "video") continue;
       }
       out.push({ clip, track, z });
@@ -228,4 +234,74 @@ export function upcomingClips(tl: Timeline, frame: Frame, lookahead: Frame): Cli
   const out: Clip[] = [];
   for (const t of tl.tracks) for (const c of t.clips) if (c.enabled && c.start > frame && c.start <= frame + lookahead) out.push(c);
   return out;
+}
+
+// --- Capas visuales con transiciones (igual que render/plan.rs) ------------------
+
+export interface TransitionWindow {
+  id: Uuid;
+  kind: TransitionKind;
+  start: Frame;
+  frames: Frame;
+}
+
+/** Avance (0–1) de una transición en el fotograma `f`, o `null` si no está activa. */
+export function windowProgress(w: TransitionWindow | null, f: number): number | null {
+  if (!w || f < w.start || f >= w.start + w.frames) return null;
+  return (f - w.start) / w.frames + 0.5 / w.frames;
+}
+
+export interface VisualItem {
+  clip: Clip;
+  track: Track;
+  /** Orden de apilado: pista (de abajo arriba) y, dentro de ella, orden de aparición. */
+  trackZ: number;
+  order: number;
+  /** Tramo visible, ampliado por las transiciones. */
+  from: Frame;
+  to: Frame;
+  trIn: TransitionWindow | null;
+  trOut: TransitionWindow | null;
+}
+
+/** Todos los clips visibles de la línea de tiempo con sus transiciones. */
+export function visualItems(tl: Timeline): VisualItem[] {
+  const out: VisualItem[] = [];
+  let z = 0;
+  for (const track of tl.tracks) {
+    if (track.kind !== "video") continue;
+    z++;
+    if (track.hidden) continue;
+    const ext = new Map<Uuid, { pre: number; post: number; trIn: TransitionWindow | null; trOut: TransitionWindow | null }>();
+    const get = (id: Uuid) => ext.get(id) ?? (ext.set(id, { pre: 0, post: 0, trIn: null, trOut: null }), ext.get(id)!);
+    for (const tr of track.transitions ?? []) {
+      const left = track.clips.find((c) => c.id === tr.left);
+      if (!left) continue;
+      const before = Math.floor(tr.frames / 2);
+      const w: TransitionWindow = { id: tr.id, kind: tr.kind, start: clipEnd(left) - before, frames: tr.frames };
+      const l = get(tr.left);
+      l.post = tr.frames - before;
+      l.trOut = w;
+      const r = get(tr.right);
+      r.pre = before;
+      r.trIn = w;
+    }
+    track.clips.forEach((clip, order) => {
+      if (!clip.enabled) return;
+      const e = ext.get(clip.id);
+      out.push({ clip, track, trackZ: z, order, from: clip.start - (e?.pre ?? 0), to: clipEnd(clip) + (e?.post ?? 0), trIn: e?.trIn ?? null, trOut: e?.trOut ?? null });
+    });
+  }
+  return out;
+}
+
+/** Ganancia de los fundidos de audio de un clip en el fotograma `f`. */
+export function audioFadeGain(clip: Clip, f: number): number {
+  const pos = f - clip.start + 0.5;
+  let g = 1;
+  const fi = clip.audioFadeIn ?? 0;
+  const fo = clip.audioFadeOut ?? 0;
+  if (fi > 0 && pos < fi) g *= Math.min(1, Math.max(0, pos / fi));
+  if (fo > 0 && pos > clip.duration - fo) g *= Math.min(1, Math.max(0, (clip.duration - pos) / fo));
+  return g;
 }

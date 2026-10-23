@@ -16,6 +16,7 @@ use crate::render::{self, presets::ExportOption, ExportCheck, ExportSettings};
 use crate::session::{ProjectSnapshot, Session};
 use crate::settings::{AppSettings, SettingsStore};
 use crate::timeline::ops::{OpOutcome, TimelineOp};
+use crate::timeline::style::TextSpec;
 use crate::timeline::{self, TimeBase};
 use crate::{AstraError, Result};
 use chrono::Utc;
@@ -73,6 +74,17 @@ pub struct OpenReport {
 pub struct TimelineEditResult {
     pub outcome: OpOutcome,
     pub snapshot: ProjectSnapshot,
+}
+
+/// Texto rasterizado para la vista previa.
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextPreview {
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+    /// Altura del cuadro para la que se rasterizó (el tamaño relativo es `height / frame_height`).
+    pub frame_height: u32,
 }
 
 /// Exportación en marcha.
@@ -902,6 +914,35 @@ impl Editor {
     }
 
     // -----------------------------------------------------------------------
+    // Textos
+    // -----------------------------------------------------------------------
+
+    /// Imagen PNG de un texto para la vista previa, rasterizada igual que en la
+    /// exportación. Se guarda en la caché (por contenido) y se reutiliza.
+    pub fn text_preview(&self, text: &TextSpec, frame_height: u32) -> Result<TextPreview> {
+        let frame_height = frame_height.clamp(16, 4320);
+        let key = {
+            use xxhash_rust::xxh3::xxh3_64;
+            let json = serde_json::to_vec(text).map_err(|e| AstraError::InvalidInput(e.to_string()))?;
+            format!("{:016x}-{frame_height}", xxh3_64(&json))
+        };
+        let dir = self.0.cache.texts();
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("{key}.png"));
+        let meta = dir.join(format!("{key}.json"));
+        if let (Ok(bytes), true) = (std::fs::read(&meta), path.is_file()) {
+            if let Ok(p) = serde_json::from_slice::<TextPreview>(&bytes) {
+                return Ok(p);
+            }
+        }
+        let img = render::text::render_text(text, frame_height);
+        std::fs::write(&path, render::text::encode_png(&img))?;
+        let preview = TextPreview { path, width: img.width, height: img.height, frame_height };
+        let _ = std::fs::write(&meta, serde_json::to_vec(&preview).unwrap_or_default());
+        Ok(preview)
+    }
+
+    // -----------------------------------------------------------------------
     // Exportación
     // -----------------------------------------------------------------------
 
@@ -1007,7 +1048,7 @@ impl Editor {
                 }
                 // Sus clips salen también de la línea de tiempo.
                 for t in &mut p.timeline.tracks {
-                    t.clips.retain(|c| !ids.contains(&c.media_id()));
+                    t.clips.retain(|c| c.media_id().is_none_or(|m| !ids.contains(&m)));
                 }
                 p.timeline.normalize();
                 Ok(())

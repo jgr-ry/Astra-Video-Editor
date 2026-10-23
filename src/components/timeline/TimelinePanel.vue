@@ -17,8 +17,9 @@ import { useProject } from "@/stores/project";
 import { useUi, type MenuItem } from "@/stores/ui";
 import { useDialogs } from "@/stores/dialogs";
 import { combo, isTyping, modalOpen } from "@/lib/keys";
-import { clipEnd, displayTracks, findClip, linkedIds, trackHeightPx } from "@/lib/timeline";
-import type { Clip, MediaItem, Track, Uuid } from "@/lib/types";
+import { clipEnd, displayTracks, findClip, linkedIds, trackHeightPx, mediaIdOf } from "@/lib/timeline";
+import type { Clip, MediaItem, Track, Transition, Uuid } from "@/lib/types";
+import { TRANSITIONS, transitionLabel } from "@/lib/look";
 import TimelineClip from "./TimelineClip.vue";
 import TrackHeader from "./TrackHeader.vue";
 import TimelineRuler from "./TimelineRuler.vue";
@@ -154,7 +155,7 @@ watch(
 const canSplit = computed(() => tl.timeline.tracks.some((t) => !t.locked && t.clips.some((c) => tl.playhead > c.start && tl.playhead < clipEnd(c))));
 const hasSelection = computed(() => tl.selection.length > 0);
 const canSeparate = computed(() =>
-  tl.selectedClips.some(({ track, clip }) => track.kind === "video" && !clip.audioDetached && media.value.get(clip.source.mediaId)?.info.audio && media.value.get(clip.source.mediaId)?.kind === "video"),
+  tl.selectedClips.some(({ track, clip }) => track.kind === "video" && !clip.audioDetached && media.value.get(mediaIdOf(clip))?.info.audio && media.value.get(mediaIdOf(clip))?.kind === "video"),
 );
 
 function addTrack(kind: "video" | "audio") {
@@ -219,7 +220,7 @@ function clipMenu(e: MouseEvent, clip: Clip) {
   const sel = tl.selectedClips;
   const ids = tl.selection;
   const single = sel.length === 1 || linkedIds(tl.timeline, [clip.id]).length === sel.length ? clip : null;
-  const m = media.value.get(clip.source.mediaId);
+  const m = media.value.get(mediaIdOf(clip));
   const allEnabled = sel.every((x) => x.clip.enabled);
   const allMuted = sel.every((x) => x.clip.muted);
   const linked = sel.some((x) => x.clip.linkId);
@@ -286,6 +287,34 @@ function markerMenu(e: MouseEvent, id: Uuid) {
   ]);
 }
 
+// --- Transiciones ---
+
+function transitionStyle(track: Track, tr: Transition) {
+  const left = track.clips.find((c) => c.id === tr.left);
+  if (!left) return { display: "none" };
+  const cut = clipEnd(left);
+  const before = Math.floor(tr.frames / 2);
+  const w = Math.max(14, tr.frames * tl.zoom);
+  return { left: `${(cut - before) * tl.zoom + (tr.frames * tl.zoom - w) / 2}px`, width: `${w}px` };
+}
+
+function selectTransition(id: Uuid) {
+  tl.clearSelection();
+  tl.selectedTransition = id;
+}
+
+function transitionMenu(e: MouseEvent, id: Uuid) {
+  selectTransition(id);
+  ui.openContextMenu(e, [
+    {
+      id: "kind",
+      label: "Tipo",
+      children: TRANSITIONS.map((t) => ({ id: t.kind, label: t.label, run: () => void tl.edit({ op: "updateTransition", transitionId: id, kind: t.kind }, { select: false }) })),
+    },
+    { id: "del", label: "Quitar transición", shortcut: "Supr", danger: true, separatorBefore: true, run: () => void tl.edit({ op: "removeTransition", transitionId: id }, { select: false }) },
+  ]);
+}
+
 function revealInLibrary(mediaId: Uuid) {
   project.setScope({ kind: "all" });
   project.select(mediaId);
@@ -311,7 +340,10 @@ function onKey(e: KeyboardEvent) {
     "Ctrl+V": () => void tl.paste(),
     "Ctrl+D": () => void tl.duplicate(),
     "Ctrl+A": () => tl.selectAll(),
-    Escape: () => tl.clearSelection(),
+    Escape: () => {
+      tl.clearSelection();
+      tl.selectedTransition = null;
+    },
     ArrowLeft: () => step(-1),
     ArrowRight: () => step(1),
     "Shift+ArrowLeft": () => step(-Math.round(tl.fps)),
@@ -491,13 +523,14 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => t.clips.length ==
               :key="c.id"
               :clip="shown(c)"
               :track="row.track"
-              :media="media.get(c.source.mediaId)"
-              :runtime="project.runtime[c.source.mediaId]"
+              :media="media.get(mediaIdOf(c))"
+              :runtime="project.runtime[mediaIdOf(c)]"
               :zoom="tl.zoom"
               :fps="tl.fps"
               :height="row.height - 2"
               :selected="selectedSet.has(c.id)"
               :view="view"
+              :drop-target="ix.drag.s.kind === 'dropEffect' && ix.drag.s.clipId === c.id"
               :class="{ moving: movingIds.has(c.id) }"
               :style="{ left: `${shown(c).start * tl.zoom}px` }"
               @pointerdown.stop="(e: PointerEvent) => {
@@ -505,6 +538,26 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => t.clips.length ==
                 ix.startClip(e, c, row.track, h ?? null);
               }"
               @contextmenu.stop="clipMenu($event, c)"
+            />
+            <button
+              v-for="tr in row.track.transitions ?? []"
+              :key="tr.id"
+              type="button"
+              class="transition"
+              :class="{ selected: tl.selectedTransition === tr.id }"
+              :style="transitionStyle(row.track, tr)"
+              :title="`${transitionLabel(tr.kind)} · ${(tr.frames / tl.fps).toFixed(1).replace('.', ',')} s`"
+              :aria-label="`Transición: ${transitionLabel(tr.kind)}`"
+              @pointerdown.stop
+              @click.stop="selectTransition(tr.id)"
+              @contextmenu.stop.prevent="transitionMenu($event, tr.id)"
+            >
+              <span class="tr-icon" />
+            </button>
+            <div
+              v-if="ix.drag.s.kind === 'dropTransition' && ix.drag.s.trackId === row.track.id"
+              class="cut-target"
+              :style="{ left: `${ix.drag.s.at * tl.zoom}px` }"
             />
           </div>
         </div>
@@ -778,6 +831,48 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => t.clips.length ==
   bottom: 0;
   width: 1px;
   background: color-mix(in oklab, var(--mc) 50%, transparent);
+}
+
+.transition {
+  position: absolute;
+  top: 50%;
+  z-index: 4;
+  height: 22px;
+  margin-top: -11px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: linear-gradient(90deg, rgb(255 255 255 / 0.85), rgb(255 255 255 / 0.25) 50%, rgb(255 255 255 / 0.85));
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.45), 0 2px 6px rgb(0 0 0 / 0.4);
+  cursor: pointer;
+}
+
+.transition:hover {
+  background: linear-gradient(90deg, #fff, rgb(255 255 255 / 0.4) 50%, #fff);
+}
+
+.transition.selected {
+  box-shadow: 0 0 0 2px var(--accent), 0 2px 6px rgb(0 0 0 / 0.4);
+}
+
+.tr-icon {
+  position: absolute;
+  inset: 5px 50%;
+  width: 0;
+  border-left: 1px dashed rgb(0 0 0 / 0.6);
+}
+
+.cut-target {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 5;
+  width: 4px;
+  margin-left: -2px;
+  border-radius: 2px;
+  background: #ffd166;
+  box-shadow: 0 0 10px #ffd166;
+  pointer-events: none;
 }
 
 .ghost {

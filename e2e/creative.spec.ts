@@ -1,0 +1,125 @@
+// Herramientas creativas con el núcleo real: títulos, transiciones, filtros,
+// transformación en el monitor, velocidad y su exportación.
+
+import { expect, test, type Page } from "@playwright/test";
+import { mkdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { ProjectSnapshot, Track } from "../src/lib/types";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const SHOTS = resolve(__dirname, ".artifacts");
+mkdirSync(SHOTS, { recursive: true });
+const CORE = "http://127.0.0.1:1431";
+
+async function snapshot(): Promise<ProjectSnapshot> {
+  return (await (await fetch(`${CORE}/invoke/project_snapshot`, { method: "POST", body: "{}" })).json()) as ProjectSnapshot;
+}
+const videoTracks = async (): Promise<Track[]> => (await snapshot()).project.timeline.tracks.filter((t) => t.kind === "video");
+
+const card = (page: Page, name: string) => page.locator(".card", { hasText: name });
+
+/** Lleva el cabezal al centro de un clip de la línea de tiempo. */
+async function seekInto(page: Page, clip: ReturnType<Page["locator"]>) {
+  const c = (await clip.boundingBox())!;
+  const r = (await page.locator(".timeline .ruler").boundingBox())!;
+  await page.mouse.click(c.x + c.width / 2, r.y + r.height / 2);
+}
+
+async function addWithPlus(page: Page, name: string) {
+  const c = card(page, name);
+  await c.hover();
+  await c.locator(".add").click();
+}
+
+test.beforeEach(async ({ page }) => {
+  page.on("pageerror", (e) => {
+    throw e;
+  });
+  await page.goto("/e2e/harness.html");
+  await expect(page.locator(".library h2")).toHaveText("Todos los medios");
+});
+
+test("añadir un título, editar su texto y verlo en el monitor", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  await page.getByRole("tab", { name: "Títulos" }).click();
+  const preset = page.locator(".titles .card", { hasText: "Elegante" });
+  await expect(preset.locator("img.t")).toBeVisible();
+  // Todas las plantillas muestran su texto rasterizado por el núcleo.
+  await expect(page.locator(".titles img.t")).toHaveCount(8);
+  await preset.hover();
+  await preset.locator(".add").click();
+  // El texto va a una pista nueva por encima del vídeo.
+  await expect.poll(async () => (await videoTracks()).length).toBe(2);
+  await expect(page.locator(".row.video .clip.text")).toHaveCount(1);
+  const inspector = page.locator(".inspector");
+  await expect(inspector.getByRole("tab", { name: "Texto" })).toHaveAttribute("aria-selected", "true");
+  const area = inspector.locator("textarea");
+  await area.fill("Hola Lisboa");
+  await area.blur();
+  await expect.poll(async () => {
+    const t = (await videoTracks())[1]!.clips[0]!;
+    return t.source.type === "text" ? t.source.text.content : "";
+  }).toBe("Hola Lisboa");
+  // La imagen del texto (rasterizada por el núcleo) se muestra en el programa.
+  await seekInto(page, page.locator(".row.video .clip.text"));
+  await expect(page.locator(".program .clipbox.shown img")).toHaveCount(1);
+  await page.screenshot({ path: resolve(SHOTS, "creative-title.png") });
+});
+
+test("transición arrastrada al corte y editada en el inspector", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  await addWithPlus(page, "Vertical VP9.webm");
+  await page.getByRole("tab", { name: "Transiciones" }).click();
+  const from = (await page.locator(".transitions .card", { hasText: "Fundido encadenado" }).boundingBox())!;
+  const clips = page.locator(".row.video .clip");
+  const second = (await clips.nth(1).boundingBox())!;
+  await page.mouse.move(from.x + 20, from.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 60, from.y + 40, { steps: 3 });
+  await page.mouse.move(second.x + 2, second.y + second.height / 2, { steps: 12 });
+  await expect(page.locator(".cut-target")).toHaveCount(1);
+  await page.mouse.up();
+  await expect(page.locator(".timeline .transition")).toHaveCount(1);
+  const tr = (await videoTracks())[0]!.transitions![0]!;
+  expect(tr.kind).toBe("dissolve");
+  expect(tr.frames).toBe(30);
+  // Seleccionarla y cambiar el tipo.
+  await page.locator(".timeline .transition").click();
+  await expect(page.locator(".inspector .head h2")).toHaveText("Transición");
+  await page.locator(".transition-inspector .kind", { hasText: "Fundido a negro" }).click();
+  await expect.poll(async () => (await videoTracks())[0]!.transitions![0]!.kind).toBe("dipToBlack");
+  // En pleno corte, el monitor muestra el fundido a negro por encima.
+  await page.locator(".timeline .ruler").click({ position: { x: Math.round(second.x - (await page.locator(".timeline .ruler").boundingBox())!.x) + 1, y: 10 } });
+  await expect(page.locator(".program .dip")).toHaveCount(1);
+  await page.screenshot({ path: resolve(SHOTS, "creative-transition.png") });
+  await page.keyboard.press("Delete");
+  await expect(page.locator(".timeline .transition")).toHaveCount(0);
+});
+
+test("filtros, transformación en el monitor y velocidad", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  await seekInto(page, page.locator(".row.video .clip").first());
+  await page.locator(".row.video .clip").first().click();
+  await page.getByRole("tab", { name: "Efectos" }).click();
+  await page.locator(".effects .card", { hasText: "Blanco y negro" }).click();
+  await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.look?.color?.saturation).toBe(0);
+  // Se aplica un filtro SVG al vídeo del programa.
+  await expect(page.locator(".program filter feColorMatrix")).toHaveCount(1);
+
+  // Arrastrar en el monitor mueve el clip.
+  const box = (await page.locator(".program .overlay").boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + box.width / 4, box.y + box.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.look?.transform?.x ?? 0).toBeGreaterThan(0.2);
+
+  // Velocidad 2×: la duración pasa a la mitad.
+  const inspector = page.locator(".inspector");
+  await inspector.getByRole("tab", { name: "Vídeo" }).click();
+  await inspector.locator(".speeds button", { hasText: "2×" }).click();
+  await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.duration).toBe(60);
+  await expect(page.locator(".timeline .center .total")).toHaveText("/ 0:02");
+  await page.screenshot({ path: resolve(SHOTS, "creative-effects.png") });
+});

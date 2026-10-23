@@ -9,7 +9,11 @@
 //! ```
 
 use super::compose::Canvas;
-use super::plan::{contain, RenderPlan, VideoSegment};
+use super::layer::{self, Placement};
+use super::plan::{RenderPlan, VideoSegment, VisualSource};
+use super::text;
+use crate::timeline::style::{animate, transition_frame, ColorMatrix, Look};
+use crate::timeline::Frame;
 use super::presets::{audio_args, container_args, video_args, ExportFormat, Quality};
 use crate::cancel::CancelToken;
 use crate::ffmpeg::{run, run_streaming, stderr_tail, FfmpegTools};
@@ -238,6 +242,8 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
         let mut written: u64 = 0;
         let mut floats: Vec<f32> = Vec::new();
         let gain = seg.gain as f32;
+        let has_fades = seg.fade_in > 0 || seg.fade_out > 0;
+        let frames_per_sample = spec.rate.as_f64() / spec.sample_rate as f64;
         let frame_bytes = ch * 4;
         let secs = wanted as f64 / spec.sample_rate as f64;
         run_streaming(&mut cmd, cancel, Duration::from_secs_f64(secs * 4.0 + 120.0), |bytes| {
@@ -251,6 +257,16 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
             floats.extend(pending[..whole].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
             let samples = (floats.len() / ch) as u64;
             let take = samples.min(wanted - written) as usize * ch;
+            if has_fades {
+                // Envolvente de los fundidos, muestra a muestra.
+                for (j, frame) in floats[..take].chunks_exact_mut(ch).enumerate() {
+                    let pos = seg.clip_offset as f64 + (written + j as u64) as f64 * frames_per_sample;
+                    let g = seg.fade_gain(pos) as f32;
+                    for v in frame {
+                        *v *= g;
+                    }
+                }
+            }
             mix.add(at + written, &floats[..take], gain)?;
             written += samples.min(wanted - written);
             pending.drain(..whole);
@@ -278,24 +294,44 @@ struct FrameStream {
     child: Arc<Mutex<Option<Child>>>,
     stderr: Arc<Mutex<Vec<u8>>>,
     last: Option<Vec<u8>>,
+    /// Veces que aún hay que repetir el primer fotograma.
+    hold: i64,
     name: String,
 }
 
+/// Filtros comunes tras escalar: volteos y desenfoque.
+fn finishing_filters(look: &Look, blur_sigma: f64) -> String {
+    let mut f = String::new();
+    if look.transform.flip_h {
+        f.push_str(",hflip");
+    }
+    if look.transform.flip_v {
+        f.push_str(",vflip");
+    }
+    if blur_sigma >= 0.3 {
+        f.push_str(&format!(",gblur=sigma={blur_sigma:.3}"));
+    }
+    f
+}
+
 impl FrameStream {
-    fn spawn(tools: &FfmpegTools, seg: &VideoSegment, size: (u32, u32), rate: Rational) -> Result<Self> {
+    fn spawn(tools: &FfmpegTools, path: &Path, seg: &VideoSegment, size: (u32, u32), rate: Rational, blur_sigma: f64) -> Result<Self> {
         let (w, h) = size;
         let mut cmd = tools.ffmpeg_cmd();
         cmd.args(["-v", "error", "-nostdin"]);
         cmd.args(["-ss", &format!("{:.6}", seg.source_start_us as f64 / 1e6)]);
-        cmd.arg("-i").arg(&seg.path);
+        cmd.arg("-i").arg(path);
         cmd.args(["-an", "-sn", "-dn"]);
         let speed = if seg.speed > 0.0 { seg.speed } else { 1.0 };
         let vf = format!(
-            "setpts=(PTS-STARTPTS)/{speed:.6},fps={}/{},scale={w}:{h}:flags=bicubic,setsar=1,format=rgba",
-            rate.num, rate.den
+            "setpts=(PTS-STARTPTS)/{speed:.6},fps={}/{},scale={w}:{h}:flags=bicubic,setsar=1,format=rgba{}",
+            rate.num,
+            rate.den,
+            finishing_filters(&seg.look, blur_sigma)
         );
         cmd.args(["-vf", &vf]);
-        cmd.args(["-frames:v", &seg.frames.to_string(), "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
+        let frames = (seg.frames - seg.hold_head).max(1);
+        cmd.args(["-frames:v", &frames.to_string(), "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -321,11 +357,15 @@ impl FrameStream {
                 break;
             }
         });
-        Ok(Self { rx, child: Arc::new(Mutex::new(Some(child))), stderr, last: None, name: file_name(&seg.path) })
+        Ok(Self { rx, child: Arc::new(Mutex::new(Some(child))), stderr, last: None, hold: seg.hold_head, name: file_name(path) })
     }
 
     /// Siguiente fotograma; si el medio se acaba antes, repite el último.
     fn next(&mut self, cancel: &CancelToken) -> Result<&[u8]> {
+        if self.last.is_some() && self.hold > 0 {
+            self.hold -= 1;
+            return Ok(self.last.as_deref().expect("fotograma"));
+        }
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
             match self.rx.recv_timeout(Duration::from_millis(50)) {
@@ -365,23 +405,30 @@ impl Drop for FrameStream {
 
 enum LayerSource {
     Stream(FrameStream),
+    /// Imagen fija o texto, ya con color, viñeta y volteo aplicados.
     Still(Vec<u8>),
 }
 
 struct ActiveLayer {
     seg: VideoSegment,
     source: LayerSource,
+    /// Tamaño de la imagen decodificada.
     w: u32,
     h: u32,
-    x: i32,
-    y: i32,
+    /// Encuadre (antes de la escala del usuario), en píxeles del lienzo.
+    base: (f64, f64),
+    /// Procesado por fotograma (vídeos): matriz de color y viñeta.
+    matrix: Option<ColorMatrix>,
+    vignette: f64,
+    scratch: Vec<u8>,
 }
 
-fn decode_still(tools: &FfmpegTools, path: &Path, w: u32, h: u32, cancel: &CancelToken) -> Result<Vec<u8>> {
+fn decode_still(tools: &FfmpegTools, path: &Path, w: u32, h: u32, look: &Look, blur_sigma: f64, cancel: &CancelToken) -> Result<Vec<u8>> {
     let mut cmd = tools.ffmpeg_cmd();
     cmd.args(["-v", "error", "-nostdin"]);
     cmd.arg("-i").arg(path);
-    cmd.args(["-frames:v", "1", "-vf", &format!("scale={w}:{h}:flags=bicubic,setsar=1,format=rgba")]);
+    let vf = format!("scale={w}:{h}:flags=bicubic,setsar=1,format=rgba{}", finishing_filters(look, blur_sigma));
+    cmd.args(["-frames:v", "1", "-vf", &vf]);
     cmd.args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
     let out = run(&mut cmd, cancel, Duration::from_secs(60))?;
     let len = w as usize * h as usize * 4;
@@ -389,6 +436,123 @@ fn decode_still(tools: &FfmpegTools, path: &Path, w: u32, h: u32, cancel: &Cance
         return Err(AstraError::Ffmpeg(format!("no se pudo leer la imagen {}", file_name(path))));
     }
     Ok(out.stdout[..len].to_vec())
+}
+
+/// Prepara una capa: decodificador (vídeo) o imagen ya procesada (foto, texto).
+fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: Rational, cancel: &CancelToken) -> Result<ActiveLayer> {
+    let look = seg.look.clone();
+    let scale = look.transform.scale.max(0.01);
+    let matrix = look.color.has_color().then(|| look.color.matrix());
+    let vignette = look.color.vignette;
+    let decoded = |base: (f64, f64)| -> (u32, u32) {
+        (((base.0 * scale).round() as u32).clamp(1, 8192), ((base.1 * scale).round() as u32).clamp(1, 8192))
+    };
+    let blur_sigma = look.color.blur * canvas.1 as f64 * scale;
+    let finish_still = |mut px: Vec<u8>, w: u32, h: u32| -> Vec<u8> {
+        if let Some(m) = &matrix {
+            layer::apply_color(&mut px, w, m);
+        }
+        layer::apply_vignette(&mut px, w, h, vignette);
+        px
+    };
+    match &seg.source {
+        VisualSource::File { path, is_image, display } => {
+            let base = layer::fit_size(*display, canvas, look.fit);
+            let (w, h) = decoded(base);
+            if *is_image {
+                let px = decode_still(tools, path, w, h, &look, blur_sigma, cancel)?;
+                let px = finish_still(px, w, h);
+                Ok(ActiveLayer { seg, source: LayerSource::Still(px), w, h, base, matrix: None, vignette: 0.0, scratch: Vec::new() })
+            } else {
+                let path = path.clone();
+                let stream = FrameStream::spawn(tools, &path, &seg, (w, h), rate, blur_sigma)?;
+                Ok(ActiveLayer { seg, source: LayerSource::Stream(stream), w, h, base, matrix, vignette, scratch: Vec::new() })
+            }
+        }
+        VisualSource::Text(spec) => {
+            // Se rasteriza ya a la escala final para que el texto quede nítido.
+            let img = text::render_text(spec, ((canvas.1 as f64) * scale).round().max(1.0) as u32);
+            let (w, h) = (img.width, img.height);
+            let mut px = img.rgba;
+            layer::flip(&mut px, w, h, look.transform.flip_h, look.transform.flip_v);
+            layer::blur_rgba(&mut px, w, h, blur_sigma);
+            let px = finish_still(px, w, h);
+            let base = (w as f64 / scale, h as f64 / scale);
+            Ok(ActiveLayer { seg, source: LayerSource::Still(px), w, h, base, matrix: None, vignette: 0.0, scratch: Vec::new() })
+        }
+    }
+}
+
+/// Dibuja una capa en el fotograma `f` (relativo al rango).
+fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &CancelToken) -> Result<()> {
+    let (cw, ch) = (canvas.width as f64, canvas.height as f64);
+    let s = &layer.seg;
+    let look = &s.look;
+    let st = animate((f - s.clip_start) as f64, s.clip_duration as f64, look.fade_in, look.fade_out, look.anim_in, look.anim_out);
+    let mut opacity = look.opacity * st.opacity;
+    let (mut dx, mut dy, mut k) = (st.dx, st.dy, st.scale);
+    let mut clip = None;
+    let mut circle = None;
+    let mut dip = None;
+    if let Some(p) = s.tr_out.and_then(|w| w.progress(f).map(|p| (w.kind, p))) {
+        let t = transition_frame(p.0, p.1);
+        opacity *= t.out_opacity;
+        dx += t.out_offset.0;
+        dy += t.out_offset.1;
+        dip = t.dip;
+    }
+    if let Some(p) = s.tr_in.and_then(|w| w.progress(f).map(|p| (w.kind, p))) {
+        let t = transition_frame(p.0, p.1);
+        opacity *= t.in_opacity;
+        dx += t.in_offset.0;
+        dy += t.in_offset.1;
+        k *= t.in_scale;
+        let (x0, y0, x1, y1) = t.in_rect;
+        if (x0, y0, x1, y1) != (0.0, 0.0, 1.0, 1.0) {
+            clip = Some((x0 * cw, y0 * ch, x1 * cw, y1 * ch));
+        }
+        if let Some(r) = t.in_iris {
+            circle = Some((cw / 2.0, ch / 2.0, r * (cw * cw + ch * ch).sqrt() / 2.0));
+        }
+    }
+    let scale = look.transform.scale * k;
+    let placement = Placement {
+        cx: cw / 2.0 + (look.transform.x + dx) * cw,
+        cy: ch / 2.0 + (look.transform.y + dy) * ch,
+        w: layer.base.0 * scale,
+        h: layer.base.1 * scale,
+        rotation: look.transform.rotation,
+        opacity,
+        clip,
+        circle,
+    };
+    let (w, h) = (layer.w, layer.h);
+    if opacity > 0.0 {
+        match &mut layer.source {
+            LayerSource::Still(px) => layer::draw(canvas, px, w, h, &placement),
+            LayerSource::Stream(stream) => {
+                let px = stream.next(cancel)?;
+                if layer.matrix.is_some() || layer.vignette > 0.0 {
+                    layer.scratch.clear();
+                    layer.scratch.extend_from_slice(px);
+                    if let Some(m) = &layer.matrix {
+                        layer::apply_color(&mut layer.scratch, w, m);
+                    }
+                    layer::apply_vignette(&mut layer.scratch, w, h, layer.vignette);
+                    layer::draw(canvas, &layer.scratch, w, h, &placement);
+                } else {
+                    layer::draw(canvas, px, w, h, &placement);
+                }
+            }
+        }
+    } else if let LayerSource::Stream(stream) = &mut layer.source {
+        // Invisible en este fotograma, pero el decodificador debe seguir al ritmo.
+        stream.next(cancel)?;
+    }
+    if let Some((color, alpha)) = dip {
+        layer::fill(canvas, color, alpha);
+    }
+    Ok(())
 }
 
 /// Proceso codificador: recibe fotogramas RGBA por stdin y el audio mezclado de un archivo.
@@ -521,13 +685,7 @@ fn render_video(tools: &FfmpegTools, spec: &ExportSpec, mix: &Path, output: &Pat
         // Arranca con antelación los clips que van a empezar.
         while next < order.len() && segments[order[next]].out_start <= f + PREFETCH_FRAMES {
             let seg = segments[order[next]].clone();
-            let (w, h, x, y) = contain(seg.display, canvas_size);
-            let source = if seg.is_image {
-                LayerSource::Still(decode_still(tools, &seg.path, w, h, cancel)?)
-            } else {
-                LayerSource::Stream(FrameStream::spawn(tools, &seg, (w, h), spec.rate)?)
-            };
-            active.push(ActiveLayer { seg, source, w, h, x, y });
+            active.push(open_layer(tools, seg, canvas_size, spec.rate, cancel)?);
             active.sort_by_key(|l| l.seg.z);
             next += 1;
         }
@@ -537,11 +695,7 @@ fn render_video(tools: &FfmpegTools, spec: &ExportSpec, mix: &Path, output: &Pat
             if f < s.out_start || f >= s.out_start + s.frames {
                 continue;
             }
-            let pixels: &[u8] = match &mut layer.source {
-                LayerSource::Still(p) => p,
-                LayerSource::Stream(st) => st.next(cancel)?,
-            };
-            canvas.draw(pixels, layer.w, layer.h, layer.x, layer.y, 1.0);
+            draw_layer(&mut canvas, layer, f, cancel)?;
         }
         // Los clips terminados liberan su proceso de inmediato.
         active.retain(|l| f + 1 < l.seg.out_start + l.seg.frames);

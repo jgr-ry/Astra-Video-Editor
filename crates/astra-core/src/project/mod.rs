@@ -177,7 +177,7 @@ impl Project {
         let media_ids: std::collections::HashSet<Uuid> = self.media.iter().map(|m| m.id).collect();
         for t in &mut self.timeline.tracks {
             let before = t.clips.len();
-            t.clips.retain(|c| media_ids.contains(&c.media_id()));
+            t.clips.retain(|c| c.media_id().is_none_or(|m| media_ids.contains(&m)));
             if t.clips.len() != before {
                 notes.push(format!("La pista «{}» tenía clips de medios que ya no están en el proyecto.", t.name));
             }

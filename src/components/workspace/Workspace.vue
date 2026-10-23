@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import { useLayout } from "@/stores/layout";
 import Splitter from "./Splitter.vue";
-import MediaLibrary from "@/components/library/MediaLibrary.vue";
+import AssetsPanel from "@/components/assets/AssetsPanel.vue";
 import PreviewMonitor from "@/components/preview/PreviewMonitor.vue";
 import Inspector from "@/components/inspector/Inspector.vue";
 import TimelinePanel from "@/components/timeline/TimelinePanel.vue";
@@ -22,7 +22,7 @@ const begin = (v: number) => () => (start = v);
 
 <template>
   <div class="workspace" :style="grid">
-    <MediaLibrary class="panel area-library" />
+    <AssetsPanel class="panel area-library" />
     <Splitter
       direction="col"
       label="Ancho de la biblioteca"

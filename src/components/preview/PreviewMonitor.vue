@@ -463,7 +463,7 @@ const canPreferProxy = computed(() =>
     </header>
 
     <div ref="wrapEl" class="stage-wrap">
-      <div ref="stageEl" class="stage" @dblclick="toggleFullscreen" @click="(view === 'video' || view === 'program') && togglePlay()">
+      <div ref="stageEl" class="stage" @dblclick="toggleFullscreen" @click="view === 'video' && togglePlay()">
         <ProgramView v-if="view === 'program'" ref="programRef" :zoom="zoom" :safe-areas="ui.safeAreas" />
 
         <template v-else-if="view === 'video' && source">

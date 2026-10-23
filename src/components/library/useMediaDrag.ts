@@ -1,12 +1,21 @@
 import { reactive } from "vue";
-import type { Uuid } from "@/lib/types";
+import type { LookData, TextSpec, TransitionKind, Uuid } from "@/lib/types";
 import { useProject } from "@/stores/project";
 
-// Arrastre interno de medios hacia carpetas y colecciones del árbol, con eventos
-// de puntero. Los destinos se marcan con `data-drop-bin` / `data-drop-collection`.
+// Arrastre interno con eventos de puntero: medios hacia carpetas y colecciones
+// del árbol (`data-drop-bin` / `data-drop-collection`) o hacia la línea de
+// tiempo, y también títulos, transiciones y efectos desde sus paneles.
+
+/** Lo que se arrastra. */
+export type DragPayload =
+  | { type: "media"; ids: Uuid[] }
+  | { type: "title"; text: TextSpec; look: LookData }
+  | { type: "transition"; kind: TransitionKind }
+  | { type: "effect"; label: string; patch: LookData };
 
 export const dragState = reactive({
   active: false,
+  payload: null as DragPayload | null,
   ids: [] as Uuid[],
   x: 0,
   y: 0,
@@ -20,9 +29,9 @@ const THRESHOLD = 5;
 /** Zonas externas que aceptan medios (p. ej. la línea de tiempo). */
 export interface DropZone {
   /** Se llama al mover el puntero; devuelve `true` si el puntero está sobre la zona. */
-  hover(x: number, y: number, ids: Uuid[], ev: PointerEvent): boolean;
+  hover(x: number, y: number, payload: DragPayload, ev: PointerEvent): boolean;
   /** Se llama al soltar sobre la zona. */
-  drop(x: number, y: number, ids: Uuid[], ev: PointerEvent): void;
+  drop(x: number, y: number, payload: DragPayload, ev: PointerEvent): void;
   /** El arrastre terminó o salió de la zona. */
   leave(): void;
 }
@@ -40,7 +49,12 @@ function targetAt(x: number, y: number): HTMLElement | null {
 }
 
 export function startMediaDrag(e: PointerEvent, ids: Uuid[], label: string) {
+  startDrag(e, { type: "media", ids }, label);
+}
+
+export function startDrag(e: PointerEvent, payload: DragPayload, label: string) {
   if (e.button !== 0) return;
+  const ids = payload.type === "media" ? payload.ids : [];
   const sx = e.clientX;
   const sy = e.clientY;
   let started = false;
@@ -51,6 +65,7 @@ export function startMediaDrag(e: PointerEvent, ids: Uuid[], label: string) {
       started = true;
       dragState.active = true;
       dragState.ids = ids;
+      dragState.payload = payload;
       dragState.label = label;
       document.body.style.cursor = "grabbing";
     }
@@ -58,11 +73,11 @@ export function startMediaDrag(e: PointerEvent, ids: Uuid[], label: string) {
     dragState.y = ev.clientY;
     let inZone = false;
     for (const z of zones) {
-      if (!inZone && z.hover(ev.clientX, ev.clientY, ids, ev)) inZone = true;
+      if (!inZone && z.hover(ev.clientX, ev.clientY, payload, ev)) inZone = true;
       else z.leave();
     }
     dragState.inZone = inZone;
-    const t = targetAt(ev.clientX, ev.clientY);
+    const t = payload.type === "media" ? targetAt(ev.clientX, ev.clientY) : null;
     dragState.target = t ? t.dataset.dropBin != null ? `bin:${t.dataset.dropBin}` : `col:${t.dataset.dropCollection}` : null;
   };
 
@@ -76,13 +91,13 @@ export function startMediaDrag(e: PointerEvent, ids: Uuid[], label: string) {
       window.addEventListener("click", swallow, { capture: true, once: true });
       // Si no llega ningún clic, no debe quedarse esperando al siguiente.
       window.setTimeout(() => window.removeEventListener("click", swallow, { capture: true }), 0);
-      const t = targetAt(ev.clientX, ev.clientY);
+      const t = payload.type === "media" ? targetAt(ev.clientX, ev.clientY) : null;
       const project = useProject();
-      const zone = [...zones].find((z) => z.hover(ev.clientX, ev.clientY, ids, ev));
+      const zone = [...zones].find((z) => z.hover(ev.clientX, ev.clientY, payload, ev));
       // Solo se despiden las demás zonas: la elegida conserva su estado para soltar.
       zones.forEach((z) => z !== zone && z.leave());
       if (zone) {
-        zone.drop(ev.clientX, ev.clientY, ids, ev);
+        zone.drop(ev.clientX, ev.clientY, payload, ev);
       } else if (t?.dataset.dropBin != null) {
         void project.moveToBin(ids, t.dataset.dropBin === "" ? null : t.dataset.dropBin);
       } else if (t?.dataset.dropCollection) {
@@ -117,5 +132,6 @@ function reset() {
   dragState.inZone = false;
   dragState.active = false;
   dragState.ids = [];
+  dragState.payload = null;
   dragState.target = null;
 }

@@ -1,8 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { AudioLines, Film, Image as ImageIcon, Scissors, SquareSplitVertical, Trash2, Volume2, VolumeX } from "@lucide/vue";
+import { AudioLines, Film, Image as ImageIcon, Scissors, SquareSplitVertical, Trash2, Type, Volume2, VolumeX } from "@lucide/vue";
 import type { Clip, MediaItem, Track } from "@/lib/types";
-import { clipEnd, framesToUs } from "@/lib/timeline";
+import { clipEnd, framesToUs, mediaIdOf, textOf } from "@/lib/timeline";
+import InspectorVideo from "./InspectorVideo.vue";
+import InspectorColor from "./InspectorColor.vue";
+import InspectorText from "./InspectorText.vue";
+import SliderField from "./SliderField.vue";
 import { formatTimecode } from "@/lib/timecode";
 import { useTimeline } from "@/stores/timeline";
 import { useProject } from "@/stores/project";
@@ -13,7 +17,7 @@ const tl = useTimeline();
 const project = useProject();
 
 const single = computed(() => (props.items.length === 1 ? props.items[0]! : null));
-const mediaOf = (c: Clip): MediaItem | undefined => project.mediaById.get(c.source.mediaId);
+const mediaOf = (c: Clip): MediaItem | undefined => project.mediaById.get(mediaIdOf(c));
 const tc = (frames: number) => formatTimecode(frames / tl.fps, tl.rate);
 
 /** Clips que suenan: los de audio y los de vídeo con audio sin separar. */
@@ -25,27 +29,48 @@ const audioItems = computed(() =>
   }),
 );
 
-const tab = ref<"video" | "audio">("video");
+type Tab = "text" | "video" | "color" | "audio";
+const tab = ref<Tab>("video");
 const hasVideo = computed(() => props.items.some(({ track }) => track.kind === "video"));
+const textClip = computed(() => (single.value && textOf(single.value.clip) ? single.value.clip : null));
+const tabs = computed(() => {
+  const t: Array<{ id: Tab; label: string }> = [];
+  if (textClip.value) t.push({ id: "text", label: "Texto" });
+  if (hasVideo.value) t.push({ id: "video", label: "Vídeo" }, { id: "color", label: "Color" });
+  if (audioItems.value.length) t.push({ id: "audio", label: "Audio" });
+  return t;
+});
 watch(
   () => props.items.map((x) => x.clip.id).join(),
   () => {
-    if (!hasVideo.value) tab.value = "audio";
-    else if (tab.value === "audio" && !audioItems.value.length) tab.value = "video";
+    if (!tabs.value.some((t) => t.id === tab.value)) tab.value = tabs.value[0]?.id ?? "video";
+    if (textClip.value) tab.value = "text";
   },
   { immediate: true },
 );
+
+// --- Fundidos de audio (segundos ↔ fotogramas) ---
+const audioFirst = computed(() => audioItems.value[0]?.clip);
+const maxAudioFade = computed(() => Math.min(10, (audioFirst.value?.duration ?? 0) / tl.fps / 2));
+function setAudioFade(side: "audioFadeIn" | "audioFadeOut", seconds: number) {
+  void tl.edit({ op: "setClipProps", clipIds: audioIds.value, [side]: Math.round(seconds * tl.fps) }, { select: false });
+}
 
 const kindIcon = computed(() => {
   const s = single.value;
   if (!s) return Film;
   if (s.track.kind === "audio") return AudioLines;
+  if (textOf(s.clip)) return Type;
   return mediaOf(s.clip)?.kind === "image" ? ImageIcon : Film;
 });
 
 const title = computed(() => {
   const s = single.value;
-  if (s) return mediaOf(s.clip)?.name ?? "Clip";
+  if (s) {
+    const t = textOf(s.clip);
+    if (t) return t.content.split("\n")[0]?.trim() || "Texto";
+    return mediaOf(s.clip)?.name ?? "Clip";
+  }
   return `${props.items.length} clips`;
 });
 
@@ -68,7 +93,7 @@ const timing = computed(() => {
     { label: "Fin", value: tc(clipEnd(clip)) },
     { label: "Duración", value: tc(clip.duration) },
   ];
-  if (m?.kind !== "image") {
+  if (m && m.kind !== "image") {
     const inS = clip.sourceInUs / 1e6;
     const outS = (clip.sourceInUs + framesToUs(clip.duration, tl.rate) * clip.speed) / 1e6;
     rows.push({ label: "Del medio", value: `${formatTimecode(inS, tl.rate)} – ${formatTimecode(outS, tl.rate)}` });
@@ -135,8 +160,8 @@ function showInLibrary() {
   const s = single.value;
   if (!s) return;
   project.setScope({ kind: "all" });
-  project.select(s.clip.source.mediaId);
-  project.preview(s.clip.source.mediaId);
+  project.select(mediaIdOf(s.clip));
+  project.preview(mediaIdOf(s.clip));
   tl.monitor = "source";
 }
 </script>
@@ -147,16 +172,21 @@ function showInLibrary() {
       <component :is="kindIcon" :size="16" class="kind" />
       <div class="names">
         <h2 class="truncate" :title="title">{{ title }}</h2>
-        <button v-if="single" type="button" class="link faint" @click="showInLibrary">Ver el medio original</button>
+        <button v-if="single && !textClip" type="button" class="link faint" @click="showInLibrary">Ver el medio original</button>
       </div>
     </header>
 
-    <div v-if="hasVideo && audioItems.length" class="tabs segmented" role="tablist">
-      <button type="button" role="tab" :aria-selected="tab === 'video'" :aria-pressed="tab === 'video'" @click="tab = 'video'">Vídeo</button>
-      <button type="button" role="tab" :aria-selected="tab === 'audio'" :aria-pressed="tab === 'audio'" @click="tab = 'audio'">Audio</button>
+    <div v-if="tabs.length > 1" class="tabs segmented" role="tablist">
+      <button v-for="t in tabs" :key="t.id" type="button" role="tab" :aria-selected="tab === t.id" :aria-pressed="tab === t.id" @click="tab = t.id">{{ t.label }}</button>
     </div>
 
-    <template v-if="tab === 'video' || !audioItems.length">
+    <InspectorText v-if="tab === 'text' && textClip" :clip="textClip" />
+    <InspectorColor v-if="tab === 'color'" :items="items" />
+    <template v-if="tab === 'video'">
+      <InspectorVideo :items="items" />
+    </template>
+
+    <template v-if="tab === 'video' || tab === 'text' || !tabs.length">
       <PropList title="Tiempo" :rows="timing" />
       <section class="group">
         <label class="row-switch">
@@ -218,6 +248,31 @@ function showInLibrary() {
         </div>
         <p class="hint faint">Puedes subirlo hasta +12 dB por encima del original.</p>
       </section>
+      <section class="group fades">
+        <h3>Fundidos de sonido</h3>
+        <SliderField
+          label="Entrada"
+          :model-value="(audioFirst?.audioFadeIn ?? 0) / tl.fps"
+          :min="0"
+          :max="Math.max(0.1, maxAudioFade)"
+          :step="0.05"
+          :neutral="0"
+          :decimals="1"
+          unit=" s"
+          @commit="(v) => setAudioFade('audioFadeIn', v)"
+        />
+        <SliderField
+          label="Salida"
+          :model-value="(audioFirst?.audioFadeOut ?? 0) / tl.fps"
+          :min="0"
+          :max="Math.max(0.1, maxAudioFade)"
+          :step="0.05"
+          :neutral="0"
+          :decimals="1"
+          unit=" s"
+          @commit="(v) => setAudioFade('audioFadeOut', v)"
+        />
+      </section>
     </template>
 
     <section class="group actions">
@@ -270,6 +325,11 @@ h2 {
 .tabs {
   display: flex;
   margin: 0 14px 12px;
+}
+
+.fades {
+  display: grid;
+  gap: 8px;
 }
 
 .tabs button {

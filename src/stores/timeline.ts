@@ -2,7 +2,7 @@ import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { api } from "@/lib/api";
 import { clipEnd, findClip, linkedIds, nextEditPoint, timelineDuration } from "@/lib/timeline";
-import type { Frame, PasteClip, TimelineOp, Uuid } from "@/lib/types";
+import type { Frame, LookData, PasteClip, TimelineOp, Uuid } from "@/lib/types";
 import { useNotices } from "./notices";
 import { useProject } from "./project";
 
@@ -27,6 +27,24 @@ export const useTimeline = defineStore("timeline", () => {
   const playing = ref(false);
   const playRate = ref(1);
   const busy = ref(false);
+  /** Aspecto provisional mientras se arrastra (en el monitor o un control), aún sin aplicar. */
+  const lookPreview = ref<{ clipIds: Uuid[]; patch: LookData } | null>(null);
+  /** Transición seleccionada en la línea de tiempo (se edita en el inspector). */
+  const selectedTransition = ref<Uuid | null>(null);
+  watch(selection, (s) => {
+    if (s.length) selectedTransition.value = null;
+  });
+
+  /** Aplica de verdad un cambio de aspecto (un paso de deshacer) y quita la vista provisional. */
+  async function updateLook(clipIds: Uuid[], patch: LookData, label?: string) {
+    const ok = await edit({ op: "updateLook", clipIds, patch, label }, { select: false });
+    lookPreview.value = null;
+    return ok;
+  }
+
+  function previewLook(clipIds: Uuid[], patch: LookData) {
+    lookPreview.value = { clipIds, patch };
+  }
 
   const timeline = computed(() => project.project?.timeline ?? { tracks: [], markers: [] });
   const rate = computed(() => project.project?.settings.frameRate ?? { num: 30, den: 1 });
@@ -47,6 +65,7 @@ export const useTimeline = defineStore("timeline", () => {
   );
   // Quita de la selección los clips que ya no existen (tras deshacer, por ejemplo).
   watch(timeline, (tl) => {
+    if (selectedTransition.value && !tl.tracks.some((t) => t.transitions?.some((x) => x.id === selectedTransition.value))) selectedTransition.value = null;
     const kept = selection.value.filter((id) => !!findClip(tl, id));
     if (kept.length !== selection.value.length) selection.value = kept;
   });
@@ -96,7 +115,14 @@ export const useTimeline = defineStore("timeline", () => {
   /** Divide los clips seleccionados (o todos los de debajo del cabezal) en el cabezal. */
   const split = () => edit({ op: "split", frame: playhead.value, clipIds: selection.value.length ? selection.value : null });
 
-  const remove = (ripple = false) => (selection.value.length ? edit({ op: "deleteClips", clipIds: selection.value, ripple }, { select: false }) : Promise.resolve(false));
+  function remove(ripple = false): Promise<boolean> {
+    if (selectedTransition.value) {
+      const id = selectedTransition.value;
+      selectedTransition.value = null;
+      return edit({ op: "removeTransition", transitionId: id }, { select: false });
+    }
+    return selection.value.length ? edit({ op: "deleteClips", clipIds: selection.value, ripple }, { select: false }) : Promise.resolve(false);
+  }
 
   function copy(cut = false) {
     const items = selectedClips.value;
@@ -180,6 +206,10 @@ export const useTimeline = defineStore("timeline", () => {
     playing,
     playRate,
     busy,
+    lookPreview,
+    selectedTransition,
+    updateLook,
+    previewLook,
     timeline,
     rate,
     fps,

@@ -12,6 +12,7 @@
 //! - los clips de vídeo e imagen van en pistas de vídeo y los de audio en pistas de audio.
 
 pub mod ops;
+pub mod style;
 #[cfg(test)]
 mod tests;
 
@@ -20,6 +21,7 @@ use crate::rational::Rational;
 use crate::{AstraError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use style::{Look, TextSpec, Transition};
 use uuid::Uuid;
 
 pub type Frame = i64;
@@ -70,6 +72,9 @@ pub struct Track {
     pub height: TrackHeight,
     #[serde(default)]
     pub clips: Vec<Clip>,
+    /// Transiciones entre clips seguidos de esta pista.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transitions: Vec<Transition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -79,6 +84,8 @@ pub enum ClipSource {
         #[serde(rename = "mediaId")]
         media_id: Uuid,
     },
+    /// Texto generado por Astra (títulos, rótulos). Se comporta como una imagen.
+    Text { text: TextSpec },
 }
 
 fn one() -> f64 {
@@ -119,6 +126,18 @@ pub struct Clip {
     /// Ganancia lineal (1 = 0 dB).
     #[serde(default = "one")]
     pub volume: f64,
+    /// Fundidos del sonido, en fotogramas.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub audio_fade_in: Frame,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub audio_fade_out: Frame,
+    /// Encuadre, transformación, opacidad, color y animaciones.
+    #[serde(default, skip_serializing_if = "Look::is_neutral")]
+    pub look: Look,
+}
+
+fn is_zero(v: &Frame) -> bool {
+    *v == 0
 }
 
 impl Clip {
@@ -126,9 +145,18 @@ impl Clip {
         self.start + self.duration
     }
 
-    pub fn media_id(&self) -> Uuid {
-        match self.source {
-            ClipSource::Media { media_id } => media_id,
+    /// Medio de origen (`None` en clips generados, como los textos).
+    pub fn media_id(&self) -> Option<Uuid> {
+        match &self.source {
+            ClipSource::Media { media_id } => Some(*media_id),
+            ClipSource::Text { .. } => None,
+        }
+    }
+
+    pub fn text(&self) -> Option<&TextSpec> {
+        match &self.source {
+            ClipSource::Text { text } => Some(text),
+            ClipSource::Media { .. } => None,
         }
     }
 
@@ -163,6 +191,9 @@ pub struct MediaLimits {
 }
 
 impl MediaLimits {
+    /// Límites de un clip generado (texto): como una imagen, sin sonido.
+    pub const GENERATED: MediaLimits = MediaLimits { kind: MediaKind::Image, duration_us: None, has_audio: false };
+
     pub fn of(m: &MediaItem) -> Self {
         Self {
             kind: m.kind,
@@ -299,8 +330,8 @@ impl Timeline {
     /// Medios que aparecen en la línea de tiempo y cuántas veces.
     pub fn media_usage(&self) -> HashMap<Uuid, usize> {
         let mut usage = HashMap::new();
-        for c in self.clips() {
-            *usage.entry(c.media_id()).or_insert(0) += 1;
+        for id in self.clips().filter_map(Clip::media_id) {
+            *usage.entry(id).or_insert(0) += 1;
         }
         usage
     }
@@ -325,6 +356,26 @@ impl Timeline {
                 }
             }
         }
+        // Las transiciones solo existen entre dos clips que siguen juntos en la
+        // misma pista; su duración se ajusta si los clips se han acortado.
+        for t in &mut self.tracks {
+            let clips = &t.clips;
+            t.transitions.retain_mut(|tr| {
+                let l = clips.iter().find(|c| c.id == tr.left);
+                let r = clips.iter().find(|c| c.id == tr.right);
+                match (l, r) {
+                    (Some(l), Some(r)) if l.end() == r.start && t.kind == TrackKind::Video => {
+                        let max = 2 * l.duration.min(r.duration);
+                        tr.frames = tr.frames.min(max);
+                        tr.frames >= 2
+                    }
+                    _ => false,
+                }
+            });
+            // Un único corte, una única transición.
+            let mut seen = std::collections::HashSet::new();
+            t.transitions.retain(|tr| seen.insert(tr.left));
+        }
         self.markers.sort_by_key(|m| (m.frame, m.id));
     }
 
@@ -339,7 +390,7 @@ impl Timeline {
             let (s, e) = (conv(c.start), conv(c.end()));
             c.start = s;
             c.duration = (e - s).max(1);
-            if let Some(total) = media.get(&c.media_id()).and_then(|l| l.duration_us) {
+            if let Some(total) = c.media_id().and_then(|id| media.get(&id)).and_then(|l| l.duration_us) {
                 let max = to.us_to_frames_floor((((total - c.source_in_us).max(0)) as f64 / c.speed).floor() as i64).max(1);
                 c.duration = c.duration.min(max);
             }
@@ -373,9 +424,19 @@ impl Timeline {
                 if c.source_in_us < 0 || !(c.speed > 0.0 && c.speed.is_finite()) {
                     return bad("Punto de entrada o velocidad no válidos.".into());
                 }
-                let Some(limits) = media.get(&c.media_id()) else {
-                    return bad("Un clip hace referencia a un medio que no está en el proyecto.".into());
+                let limits = match c.media_id() {
+                    Some(id) => match media.get(&id) {
+                        Some(l) => *l,
+                        None => return bad("Un clip hace referencia a un medio que no está en el proyecto.".into()),
+                    },
+                    None => MediaLimits::GENERATED,
                 };
+                if let Err(m) = c.look.validate() {
+                    return bad(m);
+                }
+                if c.audio_fade_in < 0 || c.audio_fade_out < 0 {
+                    return bad("Los fundidos no pueden ser negativos.".into());
+                }
                 // En pistas de audio vale cualquier medio con sonido (también el audio
                 // separado de un vídeo); en las de vídeo, vídeos e imágenes.
                 let fits = match t.kind {
@@ -409,6 +470,7 @@ impl Track {
             muted: false,
             height: TrackHeight::Medium,
             clips: Vec::new(),
+            transitions: Vec::new(),
         }
     }
 

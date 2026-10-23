@@ -18,6 +18,7 @@
 use astra_core::events::{EventSink, JobEvent, Notice, ProjectChanged};
 use astra_core::project::ProjectSettings;
 use astra_core::render::ExportSettings;
+use astra_core::timeline::style::TextSpec;
 use astra_core::settings::AppSettings;
 use astra_core::timeline::ops::TimelineOp;
 use astra_core::{AppPaths, AstraError, Editor, ErrorPayload};
@@ -92,6 +93,7 @@ fn dispatch(editor: &Editor, cmd: &str, a: &Value) -> Result<Value, ErrorPayload
         "generate_proxy" => ok(editor.generate_proxy(arg(a, "id")?)),
         "timeline_edit" => ok(editor.timeline_edit(arg::<TimelineOp>(a, "op")?)),
         "export_options" => ok(editor.export_options()),
+        "text_preview" => ok(editor.text_preview(&arg::<TextSpec>(a, "text")?, arg(a, "frameHeight")?)),
         "export_check" => ok(editor.export_check(&arg::<ExportSettings>(a, "settings")?)),
         "start_export" => ok(editor.export(arg::<ExportSettings>(a, "settings")?)),
         "create_bin" => created(editor.create_bin(&arg::<String>(a, "name")?, arg(a, "parentId")?)),

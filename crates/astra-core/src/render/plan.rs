@@ -10,6 +10,7 @@
 
 use crate::media::{MediaItem, MediaKind};
 use crate::project::Project;
+use crate::timeline::style::{Look, TextSpec, TransitionKind};
 use crate::timeline::{Frame, TimeBase, TrackKind};
 use crate::{AstraError, Result};
 use serde::{Deserialize, Serialize};
@@ -35,21 +36,50 @@ impl FrameRange {
     }
 }
 
+/// De dónde salen los píxeles de una capa.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VisualSource {
+    File { path: PathBuf, is_image: bool, display: (u32, u32) },
+    Text(TextSpec),
+}
+
+/// Tramo de una transición en el que participa un clip (relativo al rango).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TransitionWindow {
+    pub kind: TransitionKind,
+    pub start: Frame,
+    pub frames: Frame,
+}
+
+impl TransitionWindow {
+    /// Avance (0–1) en el fotograma `f`, si cae dentro de la transición.
+    pub fn progress(&self, f: Frame) -> Option<f64> {
+        (f >= self.start && f < self.start + self.frames).then(|| (f - self.start) as f64 / self.frames as f64 + 0.5 / self.frames as f64)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct VideoSegment {
     pub clip_id: Uuid,
-    pub path: PathBuf,
-    pub is_image: bool,
-    /// Orden de apilado (mayor = encima).
+    pub source: VisualSource,
+    /// Orden de apilado (mayor = encima); dentro de una pista, por orden de aparición.
     pub z: usize,
     /// Primer fotograma de salida, relativo al inicio del rango.
     pub out_start: Frame,
     pub frames: Frame,
     /// Punto del medio donde empieza la decodificación.
     pub source_start_us: i64,
+    /// Fotogramas iniciales que repiten el primero (transición antes del principio del medio).
+    pub hold_head: Frame,
     pub speed: f64,
-    /// Tamaño con el que se ve el medio (rotación aplicada).
-    pub display: (u32, u32),
+    pub look: Look,
+    /// Inicio nominal del clip (relativo al rango, puede ser negativo) y su duración,
+    /// para fundidos y animaciones.
+    pub clip_start: Frame,
+    pub clip_duration: Frame,
+    /// Transición de entrada (el clip aparece) y de salida (el clip desaparece).
+    pub tr_in: Option<TransitionWindow>,
+    pub tr_out: Option<TransitionWindow>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -64,6 +94,25 @@ pub struct AudioSegment {
     pub gain: f64,
     /// Canales del audio de origen (si se conocen).
     pub source_channels: Option<u32>,
+    /// Fotogramas desde el inicio del clip hasta el del tramo, duración del clip y fundidos.
+    pub clip_offset: Frame,
+    pub clip_duration: Frame,
+    pub fade_in: Frame,
+    pub fade_out: Frame,
+}
+
+impl AudioSegment {
+    /// Ganancia de los fundidos en una posición (en fotogramas desde el inicio del clip).
+    pub fn fade_gain(&self, pos: f64) -> f64 {
+        let mut g = 1.0;
+        if self.fade_in > 0 && pos < self.fade_in as f64 {
+            g *= (pos / self.fade_in as f64).clamp(0.0, 1.0);
+        }
+        if self.fade_out > 0 && pos > (self.clip_duration - self.fade_out) as f64 {
+            g *= ((self.clip_duration as f64 - pos) / self.fade_out as f64).clamp(0.0, 1.0);
+        }
+        g
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -103,62 +152,107 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
     let mut audio = Vec::new();
     let mut missing: Vec<String> = Vec::new();
 
-    let mut z = 0usize;
+    let mut z_track = 0usize;
     for track in &project.timeline.tracks {
         if track.kind == TrackKind::Video {
-            z += 1;
+            z_track += 1;
         }
-        for clip in &track.clips {
+        // Extensiones por transición: (antes del inicio, después del final, entrada, salida).
+        let mut ext: HashMap<Uuid, (Frame, Frame, Option<TransitionWindow>, Option<TransitionWindow>)> = HashMap::new();
+        if track.kind == TrackKind::Video {
+            for tr in &track.transitions {
+                let Some(left) = track.clips.iter().find(|c| c.id == tr.left) else { continue };
+                let (before, after) = tr.halves();
+                let window = TransitionWindow { kind: tr.kind, start: left.end() - before - range.start, frames: tr.frames };
+                ext.entry(tr.left).or_default().1 = after;
+                ext.entry(tr.left).or_default().3 = Some(window);
+                ext.entry(tr.right).or_default().0 = before;
+                ext.entry(tr.right).or_default().2 = Some(window);
+            }
+        }
+        for (order, clip) in track.clips.iter().enumerate() {
             if !clip.enabled {
                 continue;
             }
-            let from = clip.start.max(range.start);
-            let to = clip.end().min(range.end);
-            if to <= from {
+            let media_item = clip.media_id().and_then(|id| media.get(&id)).copied();
+            if clip.media_id().is_some() && media_item.is_none() {
                 continue;
             }
-            let Some(m) = media.get(&clip.media_id()).copied() else { continue };
-            let source_start_us = clip.source_in_us + tb.source_span_us(from - clip.start, clip.speed);
-            let wants_video = track.kind == TrackKind::Video && !track.hidden && m.kind != MediaKind::Audio;
-            let has_audio = m.info.audio.is_some();
-            let wants_audio = !track.muted
-                && !clip.muted
-                && has_audio
-                && match track.kind {
-                    TrackKind::Video => !clip.audio_detached && m.kind == MediaKind::Video,
-                    TrackKind::Audio => true,
-                };
-            if (wants_video || wants_audio) && !available(m) && !missing.contains(&m.name) {
-                missing.push(m.name.clone());
-            }
-            if wants_video {
-                let display = m.info.video.as_ref().map(|v| v.display_size()).unwrap_or((0, 0));
-                if display.0 > 0 && display.1 > 0 {
-                    video.push(VideoSegment {
+            let (pre, post, tr_in, tr_out) = ext.get(&clip.id).copied().unwrap_or_default();
+            // Audio: sin extensiones (las transiciones son solo de imagen).
+            if let Some(m) = media_item {
+                let wants_audio = !track.muted
+                    && !clip.muted
+                    && m.info.audio.is_some()
+                    && match track.kind {
+                        TrackKind::Video => !clip.audio_detached && m.kind == MediaKind::Video,
+                        TrackKind::Audio => true,
+                    };
+                let from = clip.start.max(range.start);
+                let to = clip.end().min(range.end);
+                if wants_audio && clip.volume > 0.0 && to > from {
+                    if !available(m) && !missing.contains(&m.name) {
+                        missing.push(m.name.clone());
+                    }
+                    audio.push(AudioSegment {
                         clip_id: clip.id,
                         path: m.path.clone(),
-                        is_image: m.kind == MediaKind::Image,
-                        z,
                         out_start: from - range.start,
                         frames: to - from,
-                        source_start_us,
+                        source_start_us: clip.source_in_us + tb.source_span_us(from - clip.start, clip.speed),
                         speed: clip.speed,
-                        display,
+                        gain: clip.volume,
+                        source_channels: m.info.audio.as_ref().and_then(|a| a.channels),
+                        clip_offset: from - clip.start,
+                        clip_duration: clip.duration,
+                        fade_in: clip.audio_fade_in,
+                        fade_out: clip.audio_fade_out,
                     });
                 }
             }
-            if wants_audio && clip.volume > 0.0 {
-                audio.push(AudioSegment {
-                    clip_id: clip.id,
-                    path: m.path.clone(),
-                    out_start: from - range.start,
-                    frames: to - from,
-                    source_start_us,
-                    speed: clip.speed,
-                    gain: clip.volume,
-                    source_channels: m.info.audio.as_ref().and_then(|a| a.channels),
-                });
+            if track.kind != TrackKind::Video || track.hidden {
+                continue;
             }
+            let source = match (media_item, clip.text()) {
+                (Some(m), _) if m.kind != MediaKind::Audio => {
+                    let display = m.info.video.as_ref().map(|v| v.display_size()).unwrap_or((0, 0));
+                    if display.0 == 0 || display.1 == 0 {
+                        continue;
+                    }
+                    if !available(m) && !missing.contains(&m.name) {
+                        missing.push(m.name.clone());
+                    }
+                    VisualSource::File { path: m.path.clone(), is_image: m.kind == MediaKind::Image, display }
+                }
+                (None, Some(text)) => VisualSource::Text(text.clone()),
+                _ => continue,
+            };
+            let from = (clip.start - pre).max(range.start);
+            let to = (clip.end() + post).min(range.end);
+            if to <= from {
+                continue;
+            }
+            let mut source_start_us = clip.source_in_us + tb.source_span_us(from - clip.start, clip.speed);
+            let mut hold_head = 0;
+            if source_start_us < 0 {
+                hold_head = tb.us_to_frames_round((-source_start_us as f64 / clip.speed).round() as i64);
+                source_start_us = 0;
+            }
+            video.push(VideoSegment {
+                clip_id: clip.id,
+                source,
+                z: z_track * 100_000 + order,
+                out_start: from - range.start,
+                frames: to - from,
+                source_start_us,
+                hold_head,
+                speed: clip.speed,
+                look: clip.look.clone(),
+                clip_start: clip.start - range.start,
+                clip_duration: clip.duration,
+                tr_in,
+                tr_out,
+            });
         }
     }
     if !missing.is_empty() {
@@ -241,6 +335,7 @@ mod tests {
         let first = &plan.video[0];
         assert_eq!((first.out_start, first.frames), (0, 60));
         assert_eq!(first.source_start_us, 2_000_000);
+        assert_eq!(first.clip_start, -60);
         let second = &plan.video[1];
         assert_eq!((second.out_start, second.frames, second.source_start_us), (60, 30, 0));
         // Solo el primero tiene audio.
@@ -284,10 +379,43 @@ mod tests {
         )
         .unwrap();
         let plan = build_plan(&p, None, |_| true).unwrap();
-        let image = plan.video.iter().find(|s| s.is_image).unwrap();
-        let clip = plan.video.iter().find(|s| !s.is_image).unwrap();
+        let is_image = |s: &&VideoSegment| matches!(s.source, VisualSource::File { is_image: true, .. });
+        let image = plan.video.iter().find(is_image).unwrap();
+        let clip = plan.video.iter().find(|s| !is_image(s)).unwrap();
         assert!(image.z > clip.z);
         assert_eq!(plan.range.end, 150, "la imagen dura 5 s por defecto");
+    }
+
+    #[test]
+    fn transitions_extend_both_clips_and_text_is_planned() {
+        use crate::timeline::style::{TextSpec, TransitionKind};
+        let a = item("a.mp4", MediaKind::Video, 4.0, false);
+        let b = item("b.mp4", MediaKind::Video, 4.0, false);
+        let mut p = project_with(vec![a.clone(), b.clone()]);
+        let lookup = media_lookup(&p.media);
+        let ctx = Ctx { media: &lookup, tb: TimeBase::new(p.settings.frame_rate) };
+        // b empieza 1 s dentro de su medio: hay material antes para la transición.
+        let items = vec![
+            NewClip { media_id: a.id, track_id: None, start: Some(0), source_in_us: None, duration: Some(60) },
+            NewClip { media_id: b.id, track_id: None, start: Some(60), source_in_us: Some(100_000), duration: Some(60) },
+        ];
+        let r = apply(&mut p.timeline, TimelineOp::AddClips { items, mode: PlaceMode::Overwrite }, &ctx).unwrap();
+        let (l, rr) = (r.selection[0], r.selection[1]);
+        apply(&mut p.timeline, TimelineOp::AddTransition { left_clip_id: l, right_clip_id: rr, kind: TransitionKind::Dissolve, frames: 20 }, &ctx).unwrap();
+        apply(&mut p.timeline, TimelineOp::AddText { text: TextSpec::default(), track_id: None, start: 0, duration: Some(30), look: None }, &ctx).unwrap();
+        let plan = build_plan(&p, None, |_| true).unwrap();
+        let sa = plan.video.iter().find(|s| s.clip_id == l).unwrap();
+        let sb = plan.video.iter().find(|s| s.clip_id == rr).unwrap();
+        assert_eq!((sa.out_start, sa.frames), (0, 70), "el saliente sigue 10 fotogramas tras el corte");
+        assert_eq!((sb.out_start, sb.frames), (50, 70), "el entrante empieza 10 antes");
+        // b solo tiene 0,1 s (3 fotogramas) antes de su entrada: los 7 restantes repiten el primero.
+        assert_eq!(sb.source_start_us, 0);
+        assert_eq!(sb.hold_head, 7);
+        assert_eq!(sa.tr_out.unwrap().start, 50);
+        assert_eq!(sb.tr_in.unwrap().progress(50).unwrap(), 0.025);
+        assert!(sb.z > sa.z, "el entrante se dibuja encima");
+        let text = plan.video.iter().find(|s| matches!(s.source, VisualSource::Text(_))).unwrap();
+        assert!(text.z > sb.z, "el texto va en una pista superior");
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //! (material disponible, clips vecinos) en lugar de fallar, igual que al
 //! arrastrar con el ratón.
 
+use super::style::{Look, TextSpec, Transition, TransitionKind};
 use super::*;
 use std::collections::{HashMap, HashSet};
 
@@ -59,6 +60,7 @@ pub struct PasteClip {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[allow(clippy::large_enum_variant)] // valores efímeros: se crean, se aplican y se descartan
 pub enum TimelineOp {
     AddClips { items: Vec<NewClip>, #[serde(default)] mode: PlaceMode },
     MoveClips { clip_ids: Vec<Uuid>, delta: Frame, #[serde(default)] track_shift: i32, #[serde(default = "video_kind")] shift_kind: TrackKind },
@@ -76,7 +78,22 @@ pub enum TimelineOp {
         #[serde(default)] muted: Option<bool>,
         #[serde(default)] volume: Option<f64>,
         #[serde(default)] audio_detached: Option<bool>,
+        #[serde(default)] audio_fade_in: Option<Frame>,
+        #[serde(default)] audio_fade_out: Option<Frame>,
     },
+    /// Cambia el aspecto (encuadre, transformación, color…) con un parche JSON
+    /// que se fusiona con el actual (`null` restablece un valor).
+    UpdateLook { clip_ids: Vec<Uuid>, patch: serde_json::Value, #[serde(default)] label: Option<String> },
+    /// Cambia la velocidad; la duración se adapta y lo que va detrás se desplaza.
+    SetSpeed { clip_ids: Vec<Uuid>, speed: f64 },
+    /// Añade un texto (título o rótulo) en una pista de vídeo.
+    AddText { text: TextSpec, #[serde(default)] track_id: Option<Uuid>, start: Frame, #[serde(default)] duration: Option<Frame>, #[serde(default)] look: Option<Look> },
+    /// Cambia el contenido o el estilo de un texto con un parche JSON.
+    UpdateText { clip_id: Uuid, patch: serde_json::Value },
+    /// Añade (o sustituye) una transición en el corte entre dos clips seguidos.
+    AddTransition { left_clip_id: Uuid, right_clip_id: Uuid, kind: TransitionKind, frames: Frame },
+    UpdateTransition { transition_id: Uuid, #[serde(default)] kind: Option<TransitionKind>, #[serde(default)] frames: Option<Frame> },
+    RemoveTransition { transition_id: Uuid },
     SeparateAudio { clip_ids: Vec<Uuid> },
     Link { clip_ids: Vec<Uuid> },
     Unlink { clip_ids: Vec<Uuid> },
@@ -125,11 +142,12 @@ pub struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    fn limits(&self, id: Uuid) -> Result<MediaLimits> {
-        self.media
-            .get(&id)
-            .copied()
-            .ok_or_else(|| AstraError::UnknownId(id.to_string()))
+    /// Límites del medio de un clip (los clips generados no tienen límite de duración).
+    fn limits(&self, id: Option<Uuid>) -> Result<MediaLimits> {
+        match id {
+            None => Ok(MediaLimits::GENERATED),
+            Some(id) => self.media.get(&id).copied().ok_or_else(|| AstraError::UnknownId(id.to_string())),
+        }
     }
 
     /// Fotogramas máximos que puede durar un clip con este punto de entrada.
@@ -154,8 +172,43 @@ pub fn apply(tl: &mut Timeline, op: TimelineOp, ctx: &Ctx) -> Result<OpOutcome> 
         TimelineOp::Roll { left_clip_id, right_clip_id, frame } => roll(tl, left_clip_id, right_clip_id, frame, ctx)?,
         TimelineOp::DuplicateClips { clip_ids } => duplicate(tl, &clip_ids, ctx.tb)?,
         TimelineOp::PasteClips { clips, at } => paste(tl, clips, at, ctx.tb)?,
-        TimelineOp::SetClipProps { clip_ids, enabled, muted, volume, audio_detached } => {
-            set_props(tl, &clip_ids, enabled, muted, volume, audio_detached)?
+        TimelineOp::SetClipProps { clip_ids, enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out } => {
+            set_props(tl, &clip_ids, ClipProps { enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out })?
+        }
+        TimelineOp::UpdateLook { clip_ids, patch, label } => update_look(tl, &clip_ids, &patch, label)?,
+        TimelineOp::SetSpeed { clip_ids, speed } => set_speed(tl, &clip_ids, speed, ctx)?,
+        TimelineOp::AddText { text, track_id, start, duration, look } => add_text(tl, text, track_id, start, duration, look, ctx)?,
+        TimelineOp::UpdateText { clip_id, patch } => update_text(tl, clip_id, &patch)?,
+        TimelineOp::AddTransition { left_clip_id, right_clip_id, kind, frames } => add_transition(tl, left_clip_id, right_clip_id, kind, frames)?,
+        TimelineOp::UpdateTransition { transition_id, kind, frames } => {
+            let t = tl
+                .tracks
+                .iter_mut()
+                .flat_map(|t| t.transitions.iter_mut())
+                .find(|t| t.id == transition_id)
+                .ok_or_else(|| AstraError::UnknownId(transition_id.to_string()))?;
+            if let Some(k) = kind {
+                t.kind = k;
+            }
+            if let Some(f) = frames {
+                if f < 2 {
+                    return err("Una transición dura al menos 2 fotogramas.");
+                }
+                t.frames = f;
+            }
+            OpOutcome::new("Editar transición", vec![])
+        }
+        TimelineOp::RemoveTransition { transition_id } => {
+            let mut found = false;
+            for t in &mut tl.tracks {
+                let before = t.transitions.len();
+                t.transitions.retain(|x| x.id != transition_id);
+                found |= t.transitions.len() != before;
+            }
+            if !found {
+                return Err(AstraError::UnknownId(transition_id.to_string()));
+            }
+            OpOutcome::new("Quitar transición", vec![])
         }
         TimelineOp::SeparateAudio { clip_ids } => separate_audio(tl, &clip_ids, ctx)?,
         TimelineOp::Link { clip_ids } => link(tl, &clip_ids)?,
@@ -442,7 +495,7 @@ fn add_clips(tl: &mut Timeline, items: Vec<NewClip>, mode: PlaceMode, ctx: &Ctx)
     let mut created = Vec::new();
     let mut cursor: Option<Frame> = None;
     for item in items {
-        let limits = ctx.limits(item.media_id)?;
+        let limits = ctx.limits(Some(item.media_id))?;
         let kind = limits.track_kind();
         let source_in = item.source_in_us.unwrap_or(0).max(0);
         let max = ctx.max_frames(&limits, source_in, 1.0);
@@ -478,6 +531,9 @@ fn add_clips(tl: &mut Timeline, items: Vec<NewClip>, mode: PlaceMode, ctx: &Ctx)
             muted: false,
             audio_detached: false,
             volume: 1.0,
+            audio_fade_in: 0,
+            audio_fade_out: 0,
+            look: Look::default(),
         };
         created.push(clip.id);
         tl.tracks[ti].clips.push(clip);
@@ -672,6 +728,18 @@ fn split(tl: &mut Timeline, frame: Frame, ids: Option<Vec<Uuid>>, ctx: &Ctx) -> 
         cut_head(&mut right, frame, ctx.tb);
         let left = tl.tracks[ti].clips.iter_mut().find(|x| x.id == id).expect("existe");
         left.duration = frame - left.start;
+        // Los fundidos y animaciones de salida pasan a la parte derecha; los de entrada se quedan.
+        left.look.fade_out = 0;
+        left.look.anim_out = Default::default();
+        left.audio_fade_out = 0;
+        right.look.fade_in = 0;
+        right.look.anim_in = Default::default();
+        right.audio_fade_in = 0;
+        // La transición del final del clip sigue en el mismo corte, ahora con la parte derecha.
+        let right_id = right.id;
+        for tr in tl.tracks[ti].transitions.iter_mut().filter(|tr| tr.left == id) {
+            tr.left = right_id;
+        }
         right_parts.push(right.id);
         tl.tracks[ti].clips.push(right);
     }
@@ -832,14 +900,20 @@ fn paste(tl: &mut Timeline, clips: Vec<PasteClip>, at: Frame, tb: TimeBase) -> R
     Ok(OpOutcome::new("Pegar", created))
 }
 
-fn set_props(
-    tl: &mut Timeline,
-    ids: &[Uuid],
+struct ClipProps {
     enabled: Option<bool>,
     muted: Option<bool>,
     volume: Option<f64>,
     audio_detached: Option<bool>,
-) -> Result<OpOutcome> {
+    audio_fade_in: Option<Frame>,
+    audio_fade_out: Option<Frame>,
+}
+
+fn set_props(tl: &mut Timeline, ids: &[Uuid], p: ClipProps) -> Result<OpOutcome> {
+    let ClipProps { enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out } = p;
+    if audio_fade_in.is_some_and(|f| f < 0) || audio_fade_out.is_some_and(|f| f < 0) {
+        return err("Los fundidos no pueden ser negativos.");
+    }
     if let Some(v) = volume {
         if !(0.0..=4.0).contains(&v) || !v.is_finite() {
             return err("El volumen debe estar entre 0 y 4 (+12 dB).");
@@ -863,6 +937,12 @@ fn set_props(
             if let Some(d) = audio_detached {
                 c.audio_detached = d;
             }
+            if let Some(f) = audio_fade_in {
+                c.audio_fade_in = f.min(c.duration);
+            }
+            if let Some(f) = audio_fade_out {
+                c.audio_fade_out = f.min(c.duration);
+            }
         }
     }
     let label = match (enabled, muted, volume) {
@@ -871,6 +951,7 @@ fn set_props(
         (_, Some(true), _) => "Silenciar clip",
         (_, Some(false), _) => "Activar sonido del clip",
         (_, _, Some(_)) => "Cambiar volumen",
+        _ if audio_fade_in.is_some() || audio_fade_out.is_some() => "Fundido de audio",
         _ => "Restaurar audio del vídeo",
     };
     Ok(OpOutcome::new(label, ids.to_vec()))
@@ -991,4 +1072,203 @@ fn move_track(tl: &mut Timeline, track_id: Uuid, index: usize) -> Result<OpOutco
     };
     tl.tracks.insert(pos, track);
     Ok(OpOutcome::new("Reordenar pistas", vec![]))
+}
+
+// ---------------------------------------------------------------------------
+// Aspecto, velocidad, textos y transiciones
+// ---------------------------------------------------------------------------
+
+/// Fusión JSON (RFC 7386): los objetos se combinan y `null` borra el campo.
+pub fn merge_patch(target: &mut serde_json::Value, patch: &serde_json::Value) {
+    use serde_json::Value;
+    if let Value::Object(p) = patch {
+        if !target.is_object() {
+            *target = Value::Object(Default::default());
+        }
+        let t = target.as_object_mut().expect("objeto");
+        for (k, v) in p {
+            if v.is_null() {
+                t.remove(k);
+            } else {
+                merge_patch(t.entry(k.clone()).or_insert(Value::Null), v);
+            }
+        }
+    } else {
+        *target = patch.clone();
+    }
+}
+
+fn patched<T: Serialize + serde::de::DeserializeOwned>(value: &T, patch: &serde_json::Value) -> Result<T> {
+    let mut v = serde_json::to_value(value).map_err(|e| AstraError::InvalidInput(e.to_string()))?;
+    merge_patch(&mut v, patch);
+    serde_json::from_value(v).map_err(|e| AstraError::InvalidInput(format!("Ajuste no válido: {e}")))
+}
+
+fn update_look(tl: &mut Timeline, ids: &[Uuid], patch: &serde_json::Value, label: Option<String>) -> Result<OpOutcome> {
+    if ids.is_empty() {
+        return err("No hay clips seleccionados.");
+    }
+    for (ti, id) in locate(tl, ids)? {
+        ensure_unlocked(&tl.tracks[ti])?;
+        if tl.tracks[ti].kind != TrackKind::Video {
+            continue;
+        }
+        let c = tl.find_clip_mut(id).expect("existe");
+        let look = patched(&c.look, patch)?;
+        look.validate().map_err(AstraError::InvalidInput)?;
+        c.look = look;
+    }
+    let label = label.map(|l| l.chars().take(60).collect::<String>()).unwrap_or_else(|| "Cambiar aspecto".into());
+    Ok(OpOutcome { label, selection: ids.to_vec() })
+}
+
+pub const MIN_SPEED: f64 = 0.1;
+pub const MAX_SPEED: f64 = 16.0;
+
+fn set_speed(tl: &mut Timeline, ids: &[Uuid], speed: f64, ctx: &Ctx) -> Result<OpOutcome> {
+    if !(MIN_SPEED..=MAX_SPEED).contains(&speed) || !speed.is_finite() {
+        return err(format!("La velocidad debe estar entre {MIN_SPEED}× y {MAX_SPEED}×."));
+    }
+    let ids = tl.with_linked(ids);
+    // Se procesan de derecha a izquierda para que los desplazamientos no se pisen.
+    let mut items: Vec<(usize, Clip)> = locate(tl, &ids)?
+        .into_iter()
+        .map(|(ti, id)| (ti, tl.tracks[ti].clips.iter().find(|c| c.id == id).expect("existe").clone()))
+        .collect();
+    items.sort_by_key(|(_, c)| std::cmp::Reverse(c.start));
+    let mut changed = Vec::new();
+    let mut shifted: HashSet<Uuid> = HashSet::new();
+    for (ti, c) in items {
+        ensure_unlocked(&tl.tracks[ti])?;
+        let lim = ctx.limits(c.media_id())?;
+        if lim.duration_us.is_none() {
+            continue; // imágenes y textos: la velocidad no tiene sentido
+        }
+        let source = ctx.tb.source_span_us(c.duration, c.speed);
+        let mut duration = ctx.tb.us_to_frames_round((source as f64 / speed).round() as i64).max(1);
+        if let Some(max) = ctx.max_frames(&lim, c.source_in_us, speed) {
+            duration = duration.min(max.max(1));
+        }
+        let delta = duration - c.duration;
+        // Lo que va detrás en la misma pista (y sus vinculados) se desplaza.
+        let after: HashSet<Uuid> = following_with_links(tl, ti, c.end())
+            .into_iter()
+            .filter(|x| !ids.contains(x) && !shifted.contains(x))
+            .collect();
+        if delta < 0 {
+            let clip = tl.find_clip_mut(c.id).expect("existe");
+            clip.duration = duration;
+            clip.speed = speed;
+            shift_clips(tl, &after, delta)?;
+        } else {
+            shift_clips(tl, &after, delta)?;
+            let clip = tl.find_clip_mut(c.id).expect("existe");
+            clip.duration = duration;
+            clip.speed = speed;
+        }
+        shifted.extend(after);
+        changed.push(c.id);
+    }
+    if changed.is_empty() {
+        return err("La velocidad solo se puede cambiar en clips de vídeo o audio.");
+    }
+    Ok(OpOutcome::new("Cambiar velocidad", changed))
+}
+
+fn add_text(tl: &mut Timeline, text: TextSpec, track_id: Option<Uuid>, start: Frame, duration: Option<Frame>, look: Option<Look>, ctx: &Ctx) -> Result<OpOutcome> {
+    let duration = duration.unwrap_or_else(|| ctx.tb.seconds_to_frames(DEFAULT_IMAGE_SECONDS)).max(1);
+    let start = start.max(0);
+    let end = start + duration;
+    // Por defecto, la pista de vídeo más alta que esté libre; si no hay, una nueva encima.
+    let ti = match track_id {
+        Some(id) => pick_track(tl, TrackKind::Video, Some(id), start, end, false)?,
+        None => {
+            let free = tl
+                .tracks
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, t)| t.kind == TrackKind::Video && !t.locked && t.is_free(start, end, &[]))
+                .map(|(i, _)| i);
+            match free {
+                Some(i) if tl.tracks_of(TrackKind::Video).count() > 1 && tl.tracks[i].id != tl.tracks_of(TrackKind::Video).next().expect("vídeo").id => i,
+                _ => {
+                    let id = add_track(tl, TrackKind::Video, None);
+                    track_index(tl, id)?
+                }
+            }
+        }
+    };
+    carve(&mut tl.tracks[ti], start, end, ctx.tb);
+    let look = look.unwrap_or_default();
+    look.validate().map_err(AstraError::InvalidInput)?;
+    let clip = Clip {
+        id: Uuid::new_v4(),
+        source: ClipSource::Text { text: sanitize_text(text) },
+        start,
+        duration,
+        source_in_us: 0,
+        speed: 1.0,
+        link_id: None,
+        enabled: true,
+        muted: false,
+        audio_detached: false,
+        volume: 1.0,
+        audio_fade_in: 0,
+        audio_fade_out: 0,
+        look,
+    };
+    let id = clip.id;
+    tl.tracks[ti].clips.push(clip);
+    Ok(OpOutcome::new("Añadir texto", vec![id]))
+}
+
+fn sanitize_text(mut t: TextSpec) -> TextSpec {
+    t.content = t.content.chars().take(2000).collect();
+    t.size = t.size.clamp(0.01, 1.0);
+    t.line_height = t.line_height.clamp(0.5, 3.0);
+    t.letter_spacing = t.letter_spacing.clamp(-0.2, 1.0);
+    t.outline = t.outline.clamp(0.0, 0.3);
+    t.background_opacity = t.background_opacity.clamp(0.0, 1.0);
+    for c in [&mut t.color, &mut t.outline_color, &mut t.shadow_color, &mut t.background_color] {
+        if !is_hex(c) {
+            *c = "#ffffff".into();
+        }
+    }
+    t
+}
+
+fn update_text(tl: &mut Timeline, clip_id: Uuid, patch: &serde_json::Value) -> Result<OpOutcome> {
+    let (t, _) = tl.find_clip(clip_id).ok_or_else(|| AstraError::UnknownId(clip_id.to_string()))?;
+    ensure_unlocked(t)?;
+    let c = tl.find_clip_mut(clip_id).expect("existe");
+    let ClipSource::Text { text } = &c.source else {
+        return err("Este clip no es un texto.");
+    };
+    let next = sanitize_text(patched(text, patch)?);
+    c.source = ClipSource::Text { text: next };
+    Ok(OpOutcome::new("Editar texto", vec![clip_id]))
+}
+
+fn add_transition(tl: &mut Timeline, left: Uuid, right: Uuid, kind: TransitionKind, frames: Frame) -> Result<OpOutcome> {
+    let (lt, lc) = tl.find_clip(left).ok_or_else(|| AstraError::UnknownId(left.to_string()))?;
+    let (rt, rc) = tl.find_clip(right).ok_or_else(|| AstraError::UnknownId(right.to_string()))?;
+    if lt.id != rt.id || lc.end() != rc.start {
+        return err("Las transiciones van entre dos clips seguidos de la misma pista.");
+    }
+    if lt.kind != TrackKind::Video {
+        return err("Las transiciones van en pistas de vídeo. Para el audio, usa los fundidos.");
+    }
+    ensure_unlocked(lt)?;
+    let max = 2 * lc.duration.min(rc.duration);
+    let frames = frames.clamp(2, max.max(2));
+    if max < 2 {
+        return err("Los clips son demasiado cortos para una transición.");
+    }
+    let ti = track_index(tl, lt.id)?;
+    let t = &mut tl.tracks[ti];
+    t.transitions.retain(|x| !(x.left == left && x.right == right));
+    let id = Uuid::new_v4();
+    t.transitions.push(Transition { id, left, right, kind, frames });
+    Ok(OpOutcome::new("Añadir transición", vec![]))
 }

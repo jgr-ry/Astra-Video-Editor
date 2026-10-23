@@ -3,8 +3,9 @@
 // que la valida y la convierte en un paso de deshacer.
 
 import { computed, reactive, type Ref } from "vue";
-import { clipEnd, findClip, linkedIds, snap, snapMove, snapPoints, trimBounds, usToFramesFloor, mediaDurationUs } from "@/lib/timeline";
-import type { Clip, Frame, MediaItem, Track, TrackKind, Uuid } from "@/lib/types";
+import { clipEnd, findClip, linkedIds, snap, snapMove, snapPoints, trimBounds, usToFramesFloor, mediaDurationUs, mediaIdOf } from "@/lib/timeline";
+import type { Clip, Frame, LookData, MediaItem, TextSpec, Track, TrackKind, TransitionKind, Uuid } from "@/lib/types";
+import type { DragPayload } from "@/components/library/useMediaDrag";
 import { useTimeline } from "@/stores/timeline";
 import { useProject } from "@/stores/project";
 
@@ -28,7 +29,10 @@ export type DragState =
   | { kind: "slip"; clipId: Uuid; group: Uuid[]; startX: number; deltaUs: number; min: number; max: number }
   | { kind: "marquee"; x0: number; y0: number; x1: number; y1: number; base: Uuid[]; started: boolean }
   | { kind: "scrub" }
-  | { kind: "drop"; mediaIds: Uuid[]; trackId: Uuid | null; trackKind: TrackKind; frame: Frame; insert: boolean; snappedTo: Frame | null };
+  | { kind: "drop"; mediaIds: Uuid[]; trackId: Uuid | null; trackKind: TrackKind; frame: Frame; insert: boolean; snappedTo: Frame | null }
+  | { kind: "dropTitle"; text: TextSpec; look: LookData; trackId: Uuid | null; frame: Frame; snappedTo: Frame | null }
+  | { kind: "dropTransition"; transition: TransitionKind; left: Uuid; right: Uuid; trackId: Uuid; at: Frame }
+  | { kind: "dropEffect"; label: string; patch: LookData; clipId: Uuid };
 
 export function useTimelineInteractions(opts: {
   scroller: Ref<HTMLElement | null>;
@@ -117,7 +121,7 @@ export function useTimelineInteractions(opts: {
       for (const id of group) {
         const f = findClip(t, id);
         if (!f) continue;
-        const total = mediaDurationUs(opts.media.value.get(f.clip.source.mediaId));
+        const total = mediaDurationUs(opts.media.value.get(mediaIdOf(f.clip)));
         if (total == null) continue;
         min = Math.max(min, -f.clip.sourceInUs);
         max = Math.min(max, total - f.clip.sourceInUs - Math.round((f.clip.duration / tl.fps) * 1e6 * f.clip.speed));
@@ -244,8 +248,8 @@ export function useTimelineInteractions(opts: {
         const left = findClip(t, s.left)!.clip;
         const right = findClip(t, s.right)!.clip;
         let f = Math.round(s.origin + (e.clientX - s.startX) / zoom());
-        const lm = opts.media.value.get(left.source.mediaId);
-        const rm = opts.media.value.get(right.source.mediaId);
+        const lm = opts.media.value.get(mediaIdOf(left));
+        const rm = opts.media.value.get(mediaIdOf(right));
         let lo = left.start + 1;
         let hi = clipEnd(right) - 1;
         const lTotal = mediaDurationUs(lm);
@@ -375,7 +379,7 @@ export function useTimelineInteractions(opts: {
 
   const snapLine = computed<Frame | null>(() => {
     const s = drag.s;
-    if (s.kind === "move" || s.kind === "trim" || s.kind === "drop") return s.snappedTo;
+    if (s.kind === "move" || s.kind === "trim" || s.kind === "drop" || s.kind === "dropTitle") return s.snappedTo;
     return null;
   });
 
@@ -386,8 +390,63 @@ export function useTimelineInteractions(opts: {
     return Math.max(1, usToFramesFloor(Math.round((m.info.duration ?? 0) * 1e6), tl.rate));
   }
 
-  function dropHover(x: number, y: number, ids: Uuid[], ev: PointerEvent): boolean {
+  /** Corte entre dos clips seguidos más cercano al puntero en una pista de vídeo. */
+  function cutAt(x: number, y: number): { left: Uuid; right: Uuid; trackId: Uuid; at: Frame } | null {
+    const row = rowAt(y);
+    if (!row || row.track.kind !== "video" || row.track.locked) return null;
+    const f = frameAtClient(x);
+    const maxDist = 24 / zoom();
+    let best: { left: Uuid; right: Uuid; trackId: Uuid; at: Frame } | null = null;
+    let dist = Infinity;
+    const clips = row.track.clips;
+    for (let i = 0; i + 1 < clips.length; i++) {
+      const a = clips[i]!;
+      const b = clips[i + 1]!;
+      if (clipEnd(a) !== b.start) continue;
+      const d = Math.abs(f - b.start);
+      if (d < dist && d <= Math.max(maxDist, Math.min(a.duration, b.duration) / 2)) {
+        dist = d;
+        best = { left: a.id, right: b.id, trackId: row.track.id, at: b.start };
+      }
+    }
+    return best;
+  }
+
+  /** Clip de vídeo bajo el puntero. */
+  function clipAtPointer(x: number, y: number): Clip | null {
+    const row = rowAt(y);
+    if (!row || row.track.kind !== "video" || row.track.locked) return null;
+    const f = frameAtClient(x);
+    return row.track.clips.find((c) => f >= c.start && f < clipEnd(c)) ?? null;
+  }
+
+  function dropHover(x: number, y: number, payload: DragPayload, ev: PointerEvent): boolean {
     if (!insideLanes(x, y)) return false;
+    if (payload.type === "transition") {
+      const cut = cutAt(x, y);
+      drag.s = cut ? { kind: "dropTransition", transition: payload.kind, ...cut } : { kind: "none" };
+      return true;
+    }
+    if (payload.type === "effect") {
+      const c = clipAtPointer(x, y);
+      drag.s = c ? { kind: "dropEffect", label: payload.label, patch: payload.patch, clipId: c.id } : { kind: "none" };
+      return true;
+    }
+    if (payload.type === "title") {
+      const row = rowAt(y);
+      const trackId = row && row.track.kind === "video" && !row.track.locked ? row.track.id : null;
+      let frame = Math.max(0, Math.round(frameAtClient(x)));
+      let snappedTo: Frame | null = null;
+      if (tl.snapping && !ev.altKey) {
+        const fake = [{ start: frame, duration: Math.round(5 * tl.fps) } as Clip];
+        const r = snapMove(fake, 0, snapPoints(tl.timeline, tl.playhead, new Set()), threshold());
+        frame = Math.max(0, frame + r.delta);
+        snappedTo = r.snappedTo;
+      }
+      drag.s = { kind: "dropTitle", text: payload.text, look: payload.look, trackId, frame, snappedTo };
+      return true;
+    }
+    const ids = payload.ids;
     const items = ids.map((id) => project.mediaById.get(id)).filter((m): m is MediaItem => !!m);
     if (!items.length) return false;
     const kind: TrackKind = items[0]!.kind === "audio" ? "audio" : "video";
@@ -409,6 +468,28 @@ export function useTimelineInteractions(opts: {
 
   async function dropCommit() {
     const s = drag.s;
+    if (s.kind === "dropTransition") {
+      drag.s = { kind: "none" };
+      const left = findClip(tl.timeline, s.left)?.clip;
+      const right = findClip(tl.timeline, s.right)?.clip;
+      const frames = Math.max(2, Math.min(Math.round(tl.fps), 2 * Math.min(left?.duration ?? 2, right?.duration ?? 2)));
+      tl.monitor = "program";
+      await tl.edit({ op: "addTransition", leftClipId: s.left, rightClipId: s.right, kind: s.transition, frames }, { select: false });
+      tl.seek(s.at - Math.floor(frames / 2));
+      return;
+    }
+    if (s.kind === "dropEffect") {
+      drag.s = { kind: "none" };
+      tl.select(s.clipId);
+      await tl.updateLook([s.clipId], s.patch, s.label);
+      return;
+    }
+    if (s.kind === "dropTitle") {
+      drag.s = { kind: "none" };
+      tl.monitor = "program";
+      await tl.edit({ op: "addText", text: s.text, look: s.look, trackId: s.trackId, start: s.frame });
+      return;
+    }
     if (s.kind !== "drop") return;
     drag.s = { kind: "none" };
     tl.monitor = "program";
@@ -417,11 +498,16 @@ export function useTimelineInteractions(opts: {
   }
 
   function dropLeave() {
-    if (drag.s.kind === "drop") drag.s = { kind: "none" };
+    if (["drop", "dropTitle", "dropTransition", "dropEffect"].includes(drag.s.kind)) drag.s = { kind: "none" };
   }
 
   const dropGhosts = computed(() => {
     const s = drag.s;
+    if (s.kind === "dropTitle") {
+      const row = opts.rows.value.find((r) => r.track.id === s.trackId);
+      const top = row?.top ?? 0;
+      return [{ id: "title", name: s.text.content.split("\n")[0] ?? "Texto", left: s.frame * zoom(), width: Math.round(5 * tl.fps) * zoom(), top: row ? top : -4, height: row?.height ?? 8 }];
+    }
     if (s.kind !== "drop") return [];
     const row =
       opts.rows.value.find((r) => r.track.id === s.trackId) ??

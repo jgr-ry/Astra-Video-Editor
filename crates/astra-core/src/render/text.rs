@@ -1,0 +1,365 @@
+//! Rasterizado de textos (títulos y rótulos) con las fuentes incluidas.
+//!
+//! La vista previa muestra exactamente la imagen que genera esta función (la
+//! pide al núcleo como PNG), y la exportación usa la misma: el texto se ve
+//! idéntico en el monitor y en el archivo final.
+//!
+//! Fuentes incluidas (SIL Open Font License 1.1, ver docs/LICENSES.md):
+//! Inter, Montserrat, Playfair Display, Oswald, Bebas Neue y Caveat.
+
+use crate::timeline::style::{TextAlign, TextSpec};
+use ab_glyph::{point, Font, FontRef, GlyphId, PxScale};
+
+macro_rules! font {
+    ($file:literal) => {
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/fonts/", $file)) as &[u8]
+    };
+}
+
+struct Family {
+    name: &'static str,
+    regular: &'static [u8],
+    bold: Option<&'static [u8]>,
+    italic: Option<&'static [u8]>,
+    bold_italic: Option<&'static [u8]>,
+}
+
+const FAMILIES: &[Family] = &[
+    Family {
+        name: "Inter",
+        regular: font!("Inter_400Regular.ttf"),
+        bold: Some(font!("Inter_700Bold.ttf")),
+        italic: Some(font!("Inter_400Regular_Italic.ttf")),
+        bold_italic: Some(font!("Inter_700Bold_Italic.ttf")),
+    },
+    Family {
+        name: "Montserrat",
+        regular: font!("Montserrat_400Regular.ttf"),
+        bold: Some(font!("Montserrat_700Bold.ttf")),
+        italic: Some(font!("Montserrat_400Regular_Italic.ttf")),
+        bold_italic: Some(font!("Montserrat_700Bold_Italic.ttf")),
+    },
+    Family {
+        name: "Playfair Display",
+        regular: font!("PlayfairDisplay_400Regular.ttf"),
+        bold: Some(font!("PlayfairDisplay_700Bold.ttf")),
+        italic: Some(font!("PlayfairDisplay_400Regular_Italic.ttf")),
+        bold_italic: Some(font!("PlayfairDisplay_700Bold_Italic.ttf")),
+    },
+    Family { name: "Oswald", regular: font!("Oswald_400Regular.ttf"), bold: Some(font!("Oswald_700Bold.ttf")), italic: None, bold_italic: None },
+    Family { name: "Bebas Neue", regular: font!("BebasNeue_400Regular.ttf"), bold: None, italic: None, bold_italic: None },
+    Family { name: "Caveat", regular: font!("Caveat_400Regular.ttf"), bold: Some(font!("Caveat_700Bold.ttf")), italic: None, bold_italic: None },
+];
+
+/// Familias disponibles, en el orden en que se ofrecen.
+pub fn font_families() -> Vec<&'static str> {
+    FAMILIES.iter().map(|f| f.name).collect()
+}
+
+fn font_data(spec: &TextSpec) -> &'static [u8] {
+    let fam = FAMILIES.iter().find(|f| f.name.eq_ignore_ascii_case(&spec.font)).unwrap_or(&FAMILIES[0]);
+    match (spec.bold, spec.italic) {
+        (true, true) => fam.bold_italic.or(fam.bold).unwrap_or(fam.regular),
+        (true, false) => fam.bold.unwrap_or(fam.regular),
+        (false, true) => fam.italic.unwrap_or(fam.regular),
+        (false, false) => fam.regular,
+    }
+}
+
+/// Imagen RGBA (sin premultiplicar) del texto, recortada a su caja.
+#[derive(Debug, Clone)]
+pub struct RenderedText {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+pub fn parse_hex(c: &str) -> [f32; 3] {
+    let v = |i: usize| c.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).unwrap_or(255) as f32 / 255.0;
+    if c.len() == 7 && c.starts_with('#') {
+        [v(1), v(3), v(5)]
+    } else {
+        [1.0, 1.0, 1.0]
+    }
+}
+
+struct Mask {
+    w: usize,
+    h: usize,
+    a: Vec<f32>,
+}
+
+impl Mask {
+    fn new(w: usize, h: usize) -> Self {
+        Self { w, h, a: vec![0.0; w * h] }
+    }
+}
+
+/// Desenfoque gaussiano separable de una máscara (bordes recortados a cero).
+pub fn blur_mask(a: &mut [f32], w: usize, h: usize, sigma: f32) {
+    if sigma < 0.3 || w == 0 || h == 0 {
+        return;
+    }
+    let r = (sigma * 3.0).ceil() as i32;
+    let kernel: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
+    let sum: f32 = kernel.iter().sum();
+    let kernel: Vec<f32> = kernel.iter().map(|k| k / sum).collect();
+    let mut tmp = vec![0.0f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = 0.0;
+            for (k, kv) in kernel.iter().enumerate() {
+                let sx = x as i32 + k as i32 - r;
+                if sx >= 0 && (sx as usize) < w {
+                    acc += a[y * w + sx as usize] * kv;
+                }
+            }
+            tmp[y * w + x] = acc;
+        }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = 0.0;
+            for (k, kv) in kernel.iter().enumerate() {
+                let sy = y as i32 + k as i32 - r;
+                if sy >= 0 && (sy as usize) < h {
+                    acc += tmp[sy as usize * w + x] * kv;
+                }
+            }
+            a[y * w + x] = acc;
+        }
+    }
+}
+
+/// Dilata la máscara con un disco de radio `r` (contorno del texto).
+fn dilate(m: &Mask, r: f32) -> Mask {
+    let ri = r.ceil() as i32;
+    let mut out = Mask::new(m.w, m.h);
+    let offsets: Vec<(i32, i32, f32)> = (-ri..=ri)
+        .flat_map(|dy| (-ri..=ri).map(move |dx| (dx, dy)))
+        .filter_map(|(dx, dy)| {
+            let d = ((dx * dx + dy * dy) as f32).sqrt();
+            // Borde suavizado: peso parcial en el último píxel del radio.
+            let wgt = (r + 0.5 - d).clamp(0.0, 1.0);
+            (wgt > 0.0).then_some((dx, dy, wgt))
+        })
+        .collect();
+    for y in 0..m.h as i32 {
+        for x in 0..m.w as i32 {
+            let mut best = 0.0f32;
+            for &(dx, dy, wgt) in &offsets {
+                let (sx, sy) = (x + dx, y + dy);
+                if sx >= 0 && sy >= 0 && (sx as usize) < m.w && (sy as usize) < m.h {
+                    best = best.max(m.a[sy as usize * m.w + sx as usize] * wgt);
+                    if best >= 1.0 {
+                        break;
+                    }
+                }
+            }
+            out.a[y as usize * m.w + x as usize] = best;
+        }
+    }
+    out
+}
+
+/// Capa de color con cobertura `alpha`, mezclada «over» sobre `px` (premultiplicado).
+fn over(px: &mut [f32; 4], color: [f32; 3], alpha: f32) {
+    if alpha <= 0.0 {
+        return;
+    }
+    let ia = 1.0 - alpha;
+    for i in 0..3 {
+        px[i] = color[i] * alpha + px[i] * ia;
+    }
+    px[3] = alpha + px[3] * ia;
+}
+
+fn rounded_rect_coverage(x: f32, y: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> f32 {
+    let cx = x.clamp(x0 + r, x1 - r);
+    let cy = y.clamp(y0 + r, y1 - r);
+    let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+    (r + 0.5 - d).clamp(0.0, 1.0) * if x >= x0 - 0.5 && x <= x1 + 0.5 && y >= y0 - 0.5 && y <= y1 + 0.5 { 1.0 } else { 0.0 }
+}
+
+/// Glifos de una línea (identificador, x, y) y su anchura.
+type ShapedLine = (Vec<(GlyphId, f32, f32)>, f32);
+
+/// Dibuja el texto para un cuadro de `frame_height` píxeles de alto.
+pub fn render_text(spec: &TextSpec, frame_height: u32) -> RenderedText {
+    let data = font_data(spec);
+    let font = FontRef::try_from_slice(data).expect("fuente incluida válida");
+    let face = rustybuzz::Face::from_slice(data, 0).expect("fuente incluida válida");
+    let upem = face.units_per_em() as f32;
+    let size = (spec.size as f32 * frame_height as f32).max(1.0);
+    let k = size / upem; // unidades de la fuente → píxeles
+    let px_scale = PxScale::from(size * font.height_unscaled() / upem);
+    let ascent = font.ascent_unscaled() * k;
+    let descent = font.descent_unscaled() * k; // negativo
+    let spacing = spec.letter_spacing as f32 * size;
+
+    // Maquetación: una línea por salto de línea.
+    let content = if spec.content.trim().is_empty() { " " } else { spec.content.as_str() };
+    let mut lines: Vec<ShapedLine> = Vec::new();
+    for line in content.split('\n') {
+        let mut buf = rustybuzz::UnicodeBuffer::new();
+        buf.push_str(line.trim_end_matches('\r'));
+        let shaped = rustybuzz::shape(&face, &[], buf);
+        let mut x = 0.0f32;
+        let mut glyphs = Vec::new();
+        let n = shaped.len();
+        for (i, (info, pos)) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()).enumerate() {
+            glyphs.push((GlyphId(info.glyph_id as u16), x + pos.x_offset as f32 * k, -(pos.y_offset as f32) * k));
+            x += pos.x_advance as f32 * k;
+            if i + 1 < n {
+                x += spacing;
+            }
+        }
+        lines.push((glyphs, x));
+    }
+    let line_adv = spec.line_height as f32 * size;
+    let block_w = lines.iter().map(|l| l.1).fold(0.0f32, f32::max).max(1.0);
+    let block_h = (lines.len() as f32 - 1.0) * line_adv + (ascent - descent);
+
+    let outline = spec.outline as f32 * size;
+    let shadow_off = if spec.shadow { 0.045 * size } else { 0.0 };
+    let shadow_sigma = if spec.shadow { 0.035 * size } else { 0.0 };
+    let margin = outline + shadow_off + shadow_sigma * 3.0 + 2.0;
+    let (padx, pady) = if spec.background { (0.35 * size, 0.18 * size) } else { (0.0, 0.0) };
+    let w = (block_w + 2.0 * (padx + margin)).ceil() as usize;
+    let h = (block_h + 2.0 * (pady + margin)).ceil() as usize;
+    let ox = padx + margin;
+    let oy = pady + margin;
+
+    // Cobertura del texto.
+    let mut fill = Mask::new(w, h);
+    for (li, (glyphs, line_w)) in lines.iter().enumerate() {
+        let shift = match spec.align {
+            TextAlign::Left => 0.0,
+            TextAlign::Center => (block_w - line_w) / 2.0,
+            TextAlign::Right => block_w - line_w,
+        };
+        let baseline = oy + ascent + li as f32 * line_adv;
+        for &(gid, gx, gy) in glyphs {
+            let g = gid.with_scale_and_position(px_scale, point(ox + shift + gx, baseline + gy));
+            if let Some(o) = font.outline_glyph(g) {
+                let b = o.px_bounds();
+                o.draw(|x, y, c| {
+                    let (px, py) = (b.min.x as i32 + x as i32, b.min.y as i32 + y as i32);
+                    if px >= 0 && py >= 0 && (px as usize) < w && (py as usize) < h {
+                        let i = py as usize * w + px as usize;
+                        fill.a[i] = (fill.a[i] + c).min(1.0);
+                    }
+                });
+            }
+        }
+    }
+    let stroke = if outline > 0.2 { Some(dilate(&fill, outline)) } else { None };
+    let shadow = spec.shadow.then(|| {
+        let src = stroke.as_ref().unwrap_or(&fill);
+        let mut m = Mask::new(w, h);
+        let d = shadow_off.round() as usize;
+        for y in d..h {
+            for x in d..w {
+                m.a[y * w + x] = src.a[(y - d) * w + (x - d)];
+            }
+        }
+        blur_mask(&mut m.a, w, h, shadow_sigma);
+        m
+    });
+
+    let color = parse_hex(&spec.color);
+    let stroke_color = parse_hex(&spec.outline_color);
+    let shadow_color = parse_hex(&spec.shadow_color);
+    let bg_color = parse_hex(&spec.background_color);
+    let bg_alpha = spec.background_opacity.clamp(0.0, 1.0) as f32;
+    let radius = 0.15 * size;
+    let (bx0, by0, bx1, by1) = (margin, margin, w as f32 - margin, h as f32 - margin);
+
+    let mut rgba = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let mut px = [0.0f32; 4];
+            if spec.background {
+                let cov = rounded_rect_coverage(x as f32 + 0.5, y as f32 + 0.5, bx0, by0, bx1, by1, radius);
+                over(&mut px, bg_color, cov * bg_alpha);
+            }
+            if let Some(s) = &shadow {
+                over(&mut px, shadow_color, s.a[i] * 0.6);
+            }
+            if let Some(s) = &stroke {
+                over(&mut px, stroke_color, s.a[i]);
+            }
+            over(&mut px, color, fill.a[i]);
+            let a = px[3];
+            let o = &mut rgba[i * 4..i * 4 + 4];
+            if a > 0.0 {
+                for c in 0..3 {
+                    o[c] = ((px[c] / a).clamp(0.0, 1.0) * 255.0).round() as u8;
+                }
+                o[3] = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+    }
+    RenderedText { width: w as u32, height: h as u32, rgba }
+}
+
+/// Codifica RGBA como PNG (para la vista previa).
+pub fn encode_png(img: &RenderedText) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, img.width, img.height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().expect("cabecera PNG");
+        writer.write_image_data(&img.rgba).expect("datos PNG");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn coverage(img: &RenderedText) -> usize {
+        img.rgba.chunks_exact(4).filter(|p| p[3] > 128).count()
+    }
+
+    #[test]
+    fn renders_proportionally_to_frame_height() {
+        let spec = TextSpec { content: "Hola mundo".into(), shadow: false, ..Default::default() };
+        let small = render_text(&spec, 540);
+        let big = render_text(&spec, 1080);
+        assert!(coverage(&small) > 100);
+        let ratio = big.width as f64 / small.width as f64;
+        assert!((1.9..2.1).contains(&ratio), "{ratio}");
+        // El texto es blanco y opaco en su interior.
+        assert!(big.rgba.chunks_exact(4).any(|p| p == [255, 255, 255, 255]));
+    }
+
+    #[test]
+    fn lines_alignment_outline_and_background() {
+        let base = TextSpec { content: "Una línea\nY otra más larga".into(), shadow: false, ..Default::default() };
+        let one = render_text(&TextSpec { content: "Una línea".into(), ..base.clone() }, 720);
+        let two = render_text(&base, 720);
+        assert!(two.height > one.height * 3 / 2);
+        let outlined = render_text(&TextSpec { outline: 0.05, outline_color: "#ff0000".into(), ..base.clone() }, 720);
+        assert!(outlined.rgba.chunks_exact(4).any(|p| p[0] > 200 && p[1] < 50 && p[3] > 200), "hay contorno rojo");
+        let boxed = render_text(&TextSpec { background: true, background_opacity: 1.0, ..base.clone() }, 720);
+        // La esquina interior de la caja es negra y opaca.
+        let i = ((boxed.height as usize / 2) * boxed.width as usize + 6) * 4;
+        assert_eq!(&boxed.rgba[i..i + 4], &[0, 0, 0, 255]);
+        for f in font_families() {
+            let img = render_text(&TextSpec { font: f.into(), bold: true, italic: true, ..base.clone() }, 360);
+            assert!(coverage(&img) > 50, "{f}");
+        }
+    }
+
+    #[test]
+    fn png_round_trips() {
+        let img = render_text(&TextSpec::default(), 200);
+        let png = encode_png(&img);
+        assert_eq!(&png[1..4], b"PNG");
+    }
+}
+

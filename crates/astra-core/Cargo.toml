@@ -17,6 +17,9 @@ log.workspace = true
 parking_lot.workspace = true
 xxhash-rust.workspace = true
 fs4 = "1"
+rustybuzz = "0.20.1"
+ab_glyph = "0.2.32"
+png = "0.18.1"
 
 [dev-dependencies]
 tempfile.workspace = true

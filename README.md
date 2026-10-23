@@ -10,8 +10,8 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
 | 1. Fundación | Proyectos, biblioteca multimedia, análisis con FFmpeg, miniaturas, formas de onda, proxies, previsualización, autoguardado y recuperación | Hecha |
 | 2. Edición real | Línea de tiempo multipista, recorte, división, ripple, deshacer | Hecha |
 | 3. Exportación | Render con FFmpeg, perfiles, progreso y cancelación | Hecha |
-| 4. Herramientas creativas | Transformaciones, transiciones, efectos, títulos, audio, color | En desarrollo |
-| 5. Funciones avanzadas | Máscaras, subtítulos, IA local opcional | Pendiente |
+| 4. Herramientas creativas | Transformaciones, transiciones, efectos, títulos, audio, color | Hecha |
+| 5. Funciones avanzadas | Máscaras, subtítulos, IA local opcional | En desarrollo |
 | 6. Estabilización | Instalador, actualizaciones, documentación de usuario | Pendiente |
 
 ## Qué hace ya
@@ -42,7 +42,20 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
   (enlazado); volumen por clip en dB, hasta +12 dB.
 - **Monitor de programa**: reproduce la secuencia con cortes sin saltos (los siguientes
   clips se precargan), corrige la deriva y respeta capas y transparencia.
-- **Inspector del clip**: tiempos, activar/desactivar, volumen, separar audio.
+- **Títulos y rótulos**: ocho plantillas (título, elegante, impacto, rótulo inferior,
+  subtítulo, manuscrito, capítulo, créditos) con seis tipografías incluidas, contorno,
+  sombra, caja de fondo, alineación, interlineado y espaciado.
+- **Transiciones**: fundidos (encadenado, a negro, a blanco), cortinillas, iris, empujar,
+  deslizar y zoom; se arrastran al corte entre dos clips y se editan en el inspector.
+- **Composición**: encuadre (ajustar, rellenar, estirar), posición, escala, rotación,
+  volteo y opacidad; también arrastrando el clip directamente en el monitor, con imán al
+  centro.
+- **Color y efectos**: doce filtros con vista previa, ajustes de brillo, contraste,
+  saturación, temperatura, matiz, tono y sepia, desenfoque y viñeta.
+- **Animaciones** de entrada y salida (aparecer, deslizar, zoom, Ken Burns) y fundidos.
+- **Velocidad** de 0,1× a 16× manteniendo el tono del sonido; fundidos de sonido.
+- La vista previa y la exportación usan las mismas fórmulas, comprobadas con pruebas.
+- **Inspector del clip** con pestañas Texto, Vídeo, Color y Audio.
 - **Exportación**: MP4 (H.264 o HEVC), WebM (VP9), MOV (ProRes 422) y solo audio (M4A,
   MP3, WAV); resoluciones con la proporción del proyecto, tres niveles de calidad,
   codificación por hardware (NVENC, Quick Sync, AMF, Media Foundation) si el equipo la

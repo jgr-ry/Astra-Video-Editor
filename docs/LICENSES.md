@@ -40,6 +40,25 @@ comercializar Astra conviene una revisión legal. AV1, VP9 y Opus están libres 
 | serde, serde_json, uuid, chrono, thiserror, log, parking_lot | MIT / Apache-2.0 | Núcleo |
 | xxhash-rust | BSL-1.0 | Huellas de archivos |
 | fs4 | MIT / Apache-2.0 | Espacio libre en disco |
+| rustybuzz | MIT | Composición tipográfica de los textos (kerning, ligaduras) |
+| ab_glyph | Apache-2.0 | Rasterizado de los glifos |
+| png | MIT / Apache-2.0 | Imágenes de vista previa de los textos |
+| tiny_http (solo pruebas) | MIT / Apache-2.0 | Servidor del arnés de pruebas |
+
+### Fuentes incluidas en los títulos
+
+Todas con la **SIL Open Font License 1.1**, que permite incluirlas y distribuirlas
+con la aplicación (no se venden por separado). Se obtuvieron de Google Fonts a través
+de los paquetes `@expo-google-fonts/*` y están en `crates/astra-core/fonts/`.
+
+| Familia | Autores |
+| --- | --- |
+| Inter | Rasmus Andersson |
+| Montserrat | Julieta Ulanovsky y colaboradores |
+| Playfair Display | Claus Eggers Sørensen |
+| Oswald | Vernon Adams, Kalapi Gajjar, Cyreal |
+| Bebas Neue | Ryoichi Tsunekawa (Dharma Type) |
+| Caveat | Pablo Impallari |
 
 Solo para desarrollo y pruebas (no se distribuyen): Vite, Vitest, Playwright, TypeScript,
 vue-tsc, tempfile (MIT/Apache-2.0).

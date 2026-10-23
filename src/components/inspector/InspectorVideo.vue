@@ -1,0 +1,334 @@
+<script setup lang="ts">
+import { computed, ref, watch } from "vue";
+import { FlipHorizontal2, FlipVertical2, RotateCcw } from "@lucide/vue";
+import type { AnimKind, Clip, LookData, Track } from "@/lib/types";
+import { ANIMATIONS, lookOf, NEUTRAL_TRANSFORM } from "@/lib/look";
+import { mediaIdOf, textOf } from "@/lib/timeline";
+import { formatTimecode } from "@/lib/timecode";
+import { useTimeline } from "@/stores/timeline";
+import { useProject } from "@/stores/project";
+import SliderField from "./SliderField.vue";
+
+const props = defineProps<{ items: Array<{ track: Track; clip: Clip }> }>();
+const tl = useTimeline();
+const project = useProject();
+
+/** Clips visuales de la selección (los de pistas de vídeo). */
+const visual = computed(() => props.items.filter((x) => x.track.kind === "video"));
+const ids = computed(() => visual.value.map((x) => x.clip.id));
+const first = computed(() => visual.value[0]?.clip);
+const look = computed(() => lookOf(first.value?.look));
+const isText = computed(() => visual.value.every((x) => !!textOf(x.clip)));
+const speedable = computed(() =>
+  props.items.filter(({ clip }) => {
+    const m = project.mediaById.get(mediaIdOf(clip));
+    return !!m && m.kind !== "image";
+  }),
+);
+
+const preview = (patch: LookData) => tl.previewLook(ids.value, patch);
+const commit = (patch: LookData, label: string) => tl.updateLook(ids.value, patch, label);
+
+// --- Velocidad ---
+const SPEEDS = [0.25, 0.5, 1, 1.5, 2, 4];
+const speed = computed(() => speedable.value[0]?.clip.speed ?? 1);
+async function setSpeed(v: number) {
+  const s = Math.round(v * 100) / 100;
+  await tl.edit({ op: "setSpeed", clipIds: speedable.value.map((x) => x.clip.id), speed: s }, { select: false });
+}
+const speedDuration = computed(() => {
+  const c = speedable.value[0]?.clip;
+  return c ? formatTimecode(c.duration / tl.fps, tl.rate) : "";
+});
+
+// --- Duraciones en segundos ↔ fotogramas ---
+const secToFrames = (s: number) => Math.round(s * tl.fps);
+const framesToSec = (f: number) => f / tl.fps;
+const maxFade = computed(() => Math.min(10, (first.value?.duration ?? 0) / tl.fps / 2));
+
+const animIn = ref<AnimKind>("none");
+const animOut = ref<AnimKind>("none");
+watch(
+  look,
+  (l) => {
+    animIn.value = l.animIn.kind;
+    animOut.value = l.animOut.kind;
+  },
+  { immediate: true },
+);
+
+function setAnim(side: "animIn" | "animOut", kind: AnimKind) {
+  const cur = look.value[side];
+  const frames = kind === "none" ? 0 : cur.frames || Math.round(tl.fps * (kind === "kenBurns" ? 1 : 0.5));
+  void commit({ [side]: { kind, frames } }, kind === "none" ? "Quitar animación" : "Animación");
+}
+
+const transformChanged = computed(() => JSON.stringify(look.value.transform) !== JSON.stringify(NEUTRAL_TRANSFORM) || look.value.opacity !== 1);
+</script>
+
+<template>
+  <div v-if="first" class="video-panel">
+    <section class="group">
+      <header class="g-head">
+        <h3>Composición</h3>
+        <button v-if="transformChanged" type="button" class="link" @click="commit({ transform: { ...NEUTRAL_TRANSFORM }, opacity: 1 }, 'Restablecer composición')">
+          <RotateCcw :size="12" />Restablecer
+        </button>
+      </header>
+      <div v-if="!isText" class="row">
+        <span class="row-label">Encuadre</span>
+        <div class="segmented fit" role="radiogroup" aria-label="Encuadre">
+          <button type="button" :aria-pressed="look.fit === 'contain'" title="Entero, con bandas si hace falta" @click="commit({ fit: 'contain' }, 'Encuadre')">Ajustar</button>
+          <button type="button" :aria-pressed="look.fit === 'cover'" title="Llena el cuadro recortando los bordes" @click="commit({ fit: 'cover' }, 'Encuadre')">Rellenar</button>
+          <button type="button" :aria-pressed="look.fit === 'stretch'" title="Llena el cuadro deformando la imagen" @click="commit({ fit: 'stretch' }, 'Encuadre')">Estirar</button>
+        </div>
+      </div>
+      <SliderField
+        label="Posición X"
+        :model-value="look.transform.x"
+        :min="-1"
+        :max="1"
+        :step="0.001"
+        :neutral="0"
+        :to-display="(v) => v * 100"
+        :from-display="(v) => v / 100"
+        unit=" %"
+        @preview="(v) => preview({ transform: { ...look.transform, x: v } })"
+        @commit="(v) => commit({ transform: { x: v } }, 'Mover en el cuadro')"
+      />
+      <SliderField
+        label="Posición Y"
+        :model-value="look.transform.y"
+        :min="-1"
+        :max="1"
+        :step="0.001"
+        :neutral="0"
+        :to-display="(v) => v * 100"
+        :from-display="(v) => v / 100"
+        unit=" %"
+        @preview="(v) => preview({ transform: { ...look.transform, y: v } })"
+        @commit="(v) => commit({ transform: { y: v } }, 'Mover en el cuadro')"
+      />
+      <SliderField
+        label="Escala"
+        :model-value="look.transform.scale"
+        :min="0.05"
+        :max="5"
+        :step="0.01"
+        :neutral="1"
+        :to-display="(v) => v * 100"
+        :from-display="(v) => v / 100"
+        unit=" %"
+        @preview="(v) => preview({ transform: { ...look.transform, scale: v } })"
+        @commit="(v) => commit({ transform: { scale: v } }, 'Escalar')"
+      />
+      <SliderField
+        label="Rotación"
+        :model-value="look.transform.rotation"
+        :min="-180"
+        :max="180"
+        :step="0.5"
+        :neutral="0"
+        :decimals="1"
+        unit="°"
+        @preview="(v) => preview({ transform: { ...look.transform, rotation: v } })"
+        @commit="(v) => commit({ transform: { rotation: v } }, 'Girar')"
+      />
+      <SliderField
+        label="Opacidad"
+        :model-value="look.opacity"
+        :min="0"
+        :max="1"
+        :step="0.01"
+        :neutral="1"
+        :to-display="(v) => v * 100"
+        :from-display="(v) => v / 100"
+        unit=" %"
+        @preview="(v) => preview({ opacity: v })"
+        @commit="(v) => commit({ opacity: v }, 'Opacidad')"
+      />
+      <div class="row">
+        <span class="row-label">Voltear</span>
+        <div class="flips">
+          <button type="button" class="btn small" :aria-pressed="look.transform.flipH" @click="commit({ transform: { flipH: !look.transform.flipH } }, 'Voltear')">
+            <FlipHorizontal2 :size="14" />Horizontal
+          </button>
+          <button type="button" class="btn small" :aria-pressed="look.transform.flipV" @click="commit({ transform: { flipV: !look.transform.flipV } }, 'Voltear')">
+            <FlipVertical2 :size="14" />Vertical
+          </button>
+        </div>
+      </div>
+      <p class="hint faint">También puedes arrastrar el clip en el monitor, y tirar de sus esquinas o del círculo superior.</p>
+    </section>
+
+    <section v-if="speedable.length" class="group">
+      <h3>Velocidad</h3>
+      <div class="segmented speeds" role="radiogroup" aria-label="Velocidad">
+        <button v-for="s in SPEEDS" :key="s" type="button" class="num" :aria-pressed="Math.abs(speed - s) < 0.001" @click="setSpeed(s)">{{ String(s).replace(".", ",") }}×</button>
+      </div>
+      <SliderField
+        label="Personalizada"
+        :model-value="Math.log2(speed)"
+        :min="Math.log2(0.1)"
+        :max="Math.log2(16)"
+        :step="0.01"
+        :neutral="0"
+        :to-display="(v) => Math.pow(2, v)"
+        :from-display="(v) => Math.log2(Math.max(0.1, v))"
+        :decimals="2"
+        unit="×"
+        @commit="(v) => setSpeed(Math.pow(2, v))"
+      />
+      <p class="hint faint num">Duración resultante: {{ speedDuration }}. El sonido mantiene su tono.</p>
+    </section>
+
+    <section class="group">
+      <h3>Fundidos</h3>
+      <SliderField
+        label="Entrada"
+        :model-value="framesToSec(look.fadeIn)"
+        :min="0"
+        :max="Math.max(0.1, maxFade)"
+        :step="0.05"
+        :neutral="0"
+        :decimals="1"
+        unit=" s"
+        @commit="(v) => commit({ fadeIn: secToFrames(v) }, 'Fundido de entrada')"
+      />
+      <SliderField
+        label="Salida"
+        :model-value="framesToSec(look.fadeOut)"
+        :min="0"
+        :max="Math.max(0.1, maxFade)"
+        :step="0.05"
+        :neutral="0"
+        :decimals="1"
+        unit=" s"
+        @commit="(v) => commit({ fadeOut: secToFrames(v) }, 'Fundido de salida')"
+      />
+    </section>
+
+    <section class="group">
+      <h3>Animación</h3>
+      <div class="row">
+        <span class="row-label">Al entrar</span>
+        <select v-model="animIn" class="select" aria-label="Animación de entrada" @change="setAnim('animIn', animIn)">
+          <option v-for="a in ANIMATIONS" :key="a.kind" :value="a.kind">{{ a.label }}</option>
+        </select>
+      </div>
+      <SliderField
+        v-if="look.animIn.kind !== 'none' && look.animIn.kind !== 'kenBurns'"
+        label="Duración"
+        :model-value="framesToSec(look.animIn.frames)"
+        :min="0.1"
+        :max="Math.max(0.2, maxFade)"
+        :step="0.05"
+        :decimals="1"
+        unit=" s"
+        @commit="(v) => commit({ animIn: { kind: look.animIn.kind, frames: secToFrames(v) } }, 'Animación')"
+      />
+      <div class="row">
+        <span class="row-label">Al salir</span>
+        <select v-model="animOut" class="select" aria-label="Animación de salida" @change="setAnim('animOut', animOut)">
+          <option v-for="a in ANIMATIONS.filter((x) => x.kind !== 'kenBurns')" :key="a.kind" :value="a.kind">{{ a.label }}</option>
+        </select>
+      </div>
+      <SliderField
+        v-if="look.animOut.kind !== 'none'"
+        label="Duración"
+        :model-value="framesToSec(look.animOut.frames)"
+        :min="0.1"
+        :max="Math.max(0.2, maxFade)"
+        :step="0.05"
+        :decimals="1"
+        unit=" s"
+        @commit="(v) => commit({ animOut: { kind: look.animOut.kind, frames: secToFrames(v) } }, 'Animación')"
+      />
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.group {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.g-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+h3 {
+  font-size: var(--fs-12);
+  font-weight: var(--fw-semibold);
+}
+
+.link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  font-size: var(--fs-11);
+  cursor: pointer;
+}
+
+.link:hover {
+  color: var(--accent);
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-12);
+}
+
+.row-label {
+  color: var(--text-2);
+}
+
+.fit,
+.speeds {
+  display: flex;
+}
+
+.fit button,
+.speeds button {
+  flex: 1;
+  padding-inline: 4px;
+}
+
+.flips {
+  display: flex;
+  gap: 6px;
+}
+
+.flips .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.flips .btn[aria-pressed="true"] {
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.select {
+  height: 26px;
+  font-size: var(--fs-12);
+}
+
+.hint {
+  font-size: var(--fs-11);
+  line-height: 1.4;
+}
+</style>

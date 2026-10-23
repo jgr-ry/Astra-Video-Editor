@@ -51,6 +51,9 @@ const RECIPES: &[(&str, &[&str])] = &[
     ("tone.mp3", &["-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-c:a", "libmp3lame", "-b:a", "128k"]),
     ("tone.flac", &["-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-c:a", "flac"]),
     ("still.png", &["-f", "lavfi", "-i", "testsrc=size=800x600:duration=1", "-frames:v", "1"]),
+    // Colores planos para comprobar mezclas y ajustes de color con exactitud.
+    ("red_2s.mp4", &["-f", "lavfi", "-i", "color=c=0xe02020:s=320x180:r=30:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast"]),
+    ("blue_2s.mp4", &["-f", "lavfi", "-i", "color=c=0x2040e0:s=320x180:r=30:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast"]),
 ];
 
 static FIXTURES: OnceLock<Fixtures> = OnceLock::new();
