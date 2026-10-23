@@ -1,0 +1,125 @@
+/*
+ * Sistema de diseño de Astra.
+ *
+ * Grafito neutro, sin tinte de color: el editor debe juzgar el color del
+ * metraje sin que la interfaz lo contamine. El escenario de previsualización
+ * es la zona más oscura; los paneles flotan sobre el cromo de la ventana.
+ * El acento es configurable (--accent) y el resto de tonos se derivan de él.
+ */
+
+:root {
+  /* Acento (lo sobrescribe la configuración del usuario) */
+  --accent: #5b8cff;
+  --accent-hover: color-mix(in oklab, var(--accent) 86%, white);
+  --accent-press: color-mix(in oklab, var(--accent) 85%, black);
+  --accent-soft: color-mix(in oklab, var(--accent) 18%, transparent);
+  --accent-softer: color-mix(in oklab, var(--accent) 10%, transparent);
+  --accent-text: color-mix(in oklab, var(--accent) 70%, white);
+  --on-accent: #ffffff;
+
+  /* Tipografía */
+  --font-ui: "Geist Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-15: 15px;
+  --fs-20: 20px;
+  --fs-28: 28px;
+  --lh-tight: 1.25;
+  --lh-body: 1.45;
+  --fw-regular: 420;
+  --fw-medium: 520;
+  --fw-semibold: 620;
+
+  /* Espaciado (múltiplos de 4) */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --sp-10: 40px;
+
+  /* Radios por jerarquía: panel > control > etiqueta */
+  --r-panel: 10px;
+  --r-dialog: 14px;
+  --r-control: 6px;
+  --r-chip: 4px;
+
+  /* Medidas de la ventana */
+  --titlebar-h: 40px;
+  --gutter: 6px;
+
+  /* Movimiento */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 120ms;
+  --dur-med: 200ms;
+}
+
+/* ---------------------------------------------------------------- Oscuro */
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --stage: #0f0f11;
+  --chrome: #18181b;
+  --panel: #212124;
+  --panel-2: #2a2a2e;
+  --raised: #303035;
+  --hover: rgb(255 255 255 / 0.055);
+  --active: rgb(255 255 255 / 0.09);
+  --line: rgb(255 255 255 / 0.075);
+  --line-strong: rgb(255 255 255 / 0.13);
+  --text: #ececef;
+  --text-2: #a3a3ab;
+  --text-3: #6f6f78;
+  --ok: #3fcf8e;
+  --warn: #f0b44a;
+  --danger: #ff6464;
+  --danger-soft: rgb(255 100 100 / 0.14);
+  --warn-soft: rgb(240 180 74 / 0.14);
+  --shadow-pop: 0 12px 32px rgb(0 0 0 / 0.45), 0 0 0 1px rgb(255 255 255 / 0.06);
+  --shadow-dialog: 0 24px 64px rgb(0 0 0 / 0.55), 0 0 0 1px rgb(255 255 255 / 0.07);
+  --scrim: rgb(5 5 7 / 0.6);
+  --wave: color-mix(in oklab, var(--accent) 55%, #9aa4b8);
+}
+
+/* ----------------------------------------------------------------- Claro */
+:root[data-theme="light"] {
+  color-scheme: light;
+  /* El escenario sigue siendo oscuro: el metraje se juzga sobre gris neutro. */
+  --stage: #1c1c1f;
+  --chrome: #e9e9ec;
+  --panel: #f7f7f8;
+  --panel-2: #ffffff;
+  --raised: #ffffff;
+  --hover: rgb(0 0 0 / 0.045);
+  --active: rgb(0 0 0 / 0.08);
+  --line: rgb(0 0 0 / 0.08);
+  --line-strong: rgb(0 0 0 / 0.14);
+  --text: #19191c;
+  --text-2: #55555e;
+  --text-3: #8a8a93;
+  --ok: #128a57;
+  --warn: #b37400;
+  --danger: #d33a3a;
+  --danger-soft: rgb(211 58 58 / 0.1);
+  --warn-soft: rgb(179 116 0 / 0.1);
+  --accent-text: color-mix(in oklab, var(--accent) 80%, black);
+  --shadow-pop: 0 12px 32px rgb(0 0 0 / 0.14), 0 0 0 1px rgb(0 0 0 / 0.08);
+  --shadow-dialog: 0 24px 64px rgb(0 0 0 / 0.2), 0 0 0 1px rgb(0 0 0 / 0.08);
+  --scrim: rgb(20 20 24 / 0.35);
+  --wave: color-mix(in oklab, var(--accent) 70%, #3a4152);
+}
+
+/* Reducir movimiento: preferencia del sistema o ajuste de Astra */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur-med: 0ms;
+  }
+}
+:root[data-reduce-motion="true"] {
+  --dur-fast: 0ms;
+  --dur-med: 0ms;
+}
