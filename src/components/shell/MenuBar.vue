@@ -7,6 +7,8 @@ import { useLayout } from "@/stores/layout";
 import { useApp } from "@/stores/app";
 import * as flows from "@/lib/workflows";
 import MenuList from "@/components/common/MenuList.vue";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { RELEASES_URL } from "@/lib/updates";
 
 const emit = defineEmits<{ toggleFullscreen: [] }>();
 
@@ -78,6 +80,17 @@ const menus = computed<Array<{ id: string; label: string; items: MenuItem[] }>>(
             run: () => void app.updateSettings({ theme: t }),
           })),
         },
+      ],
+    },
+    {
+      id: "help",
+      label: "Ayuda",
+      items: [
+        { id: "start", label: "Primeros pasos", run: () => (ui.gettingStartedOpen = true) },
+        { id: "keys", label: "Atajos de teclado", shortcut: "F1", run: () => (ui.shortcutsOpen = true) },
+        { id: "guide", label: "Guía de uso en línea", run: () => void openUrl(`${RELEASES_URL.replace("/releases", "")}/blob/main/docs/USER_GUIDE.md`) },
+        { id: "updates", label: "Buscar actualizaciones…", separatorBefore: true, run: () => ui.openSettings("about") },
+        { id: "about", label: "Acerca de Astra", run: () => ui.openSettings("about") },
       ],
     },
   ];

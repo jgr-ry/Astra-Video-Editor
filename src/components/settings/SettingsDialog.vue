@@ -8,6 +8,8 @@ import { useDialogs } from "@/stores/dialogs";
 import { useNotices } from "@/stores/notices";
 import { formatBytes } from "@/lib/format";
 import * as flows from "@/lib/workflows";
+import { checkForUpdates, type UpdateResult } from "@/lib/updates";
+import { openUrl } from "@tauri-apps/plugin-opener";
 
 const emit = defineEmits<{ close: [] }>();
 const app = useApp();
@@ -35,6 +37,25 @@ onMounted(() => {
   void app.loadCache();
   void app.refreshCapabilities();
 });
+
+const checking = ref(false);
+const update = ref<UpdateResult | null>(null);
+const updateError = ref<string | null>(null);
+
+async function checkUpdates() {
+  checking.value = true;
+  updateError.value = null;
+  try {
+    update.value = await checkForUpdates(app.capabilities?.appVersion ?? "0.0.0");
+  } catch (e) {
+    update.value = null;
+    updateError.value = e instanceof Error && e.message.startsWith("GitHub")
+      ? e.message
+      : "No hay conexión con GitHub. Comprueba tu conexión a internet.";
+  } finally {
+    checking.value = false;
+  }
+}
 
 async function clearCache() {
   const ok = await dialogs.ask({
@@ -186,6 +207,21 @@ async function clearCache() {
                 <template v-else>No disponible en este equipo</template>
               </dd>
             </dl>
+            <div class="updates">
+              <button type="button" class="btn" :disabled="checking" @click="checkUpdates">
+                {{ checking ? "Buscando…" : "Buscar actualizaciones" }}
+              </button>
+              <p class="s-desc" role="status">
+                <template v-if="updateError">{{ updateError }}</template>
+                <template v-else-if="update?.kind === 'upToDate'">Tienes la última versión ({{ update.current }}).</template>
+                <template v-else-if="update?.kind === 'noReleases'">Todavía no hay versiones publicadas.</template>
+                <template v-else-if="update?.kind === 'available'">
+                  Hay una versión nueva: {{ update.latest }}.
+                  <button type="button" class="link" @click="openUrl(update.url)">Descargarla</button>
+                </template>
+                <template v-else>Astra solo se conecta a internet cuando pulsas este botón.</template>
+              </p>
+            </div>
             <p class="s-desc legal">Astra usa FFmpeg bajo licencia LGPL 2.1. Consulta docs/LICENSES.md para ver todas las licencias de terceros.</p>
           </div>
         </template>
@@ -350,5 +386,25 @@ async function clearCache() {
 
 .legal {
   margin-top: 8px;
+}
+
+.updates {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.updates .s-desc {
+  margin: 0;
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
 }
 </style>

@@ -12,7 +12,7 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
 | 3. Exportación | Render con FFmpeg, perfiles, progreso y cancelación | Hecha |
 | 4. Herramientas creativas | Transformaciones, transiciones, efectos, títulos, audio, color | Hecha |
 | 5. Funciones avanzadas | Máscaras, subtítulos, herramientas automáticas locales | Hecha |
-| 6. Estabilización | Instalador, actualizaciones, documentación de usuario | En desarrollo |
+| 6. Estabilización | Instalador, integración continua, actualizaciones, ayuda y guía de uso | Hecha |
 
 ## Qué hace ya
 
@@ -71,6 +71,8 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
   tras otra) y escritura en un archivo temporal que solo sustituye al final cuando está
   completo. Nunca permite sobrescribir un original.
 - **Deshacer y rehacer** fiables de todas las operaciones de la biblioteca y la edición.
+- **Ayuda integrada**: primeros pasos, lista de atajos (F1) y comprobación manual de
+  actualizaciones. Sin telemetría: Astra solo se conecta a internet cuando lo pides.
 
 Astra **nunca modifica** los archivos originales.
 
@@ -94,7 +96,13 @@ pnpm test:e2e    # interfaz en Chromium con datos reales del núcleo (Playwright
 pnpm typecheck
 ```
 
+Publicar una versión: sube la versión en `package.json`, `src-tauri/tauri.conf.json` y
+`src-tauri/Cargo.toml`, y crea una etiqueta `vX.Y.Z`. GitHub Actions compila los
+instaladores y deja un borrador de la versión listo para revisar y publicar.
+
 ## Documentación
+
+- [Guía de uso](docs/USER_GUIDE.md): cómo hacer un vídeo de principio a fin.
 
 - [Arquitectura](docs/ARCHITECTURE.md): módulos, flujo de datos, decisiones y riesgos.
 - [Formato de proyecto](docs/PROJECT_FORMAT.md): estructura de `.astra`, versiones y migraciones.

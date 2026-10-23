@@ -24,6 +24,8 @@ export interface ContextMenuState {
 export const useUi = defineStore("ui", () => {
   const newProjectOpen = ref(false);
   const exportOpen = ref(false);
+  const shortcutsOpen = ref(false);
+  const gettingStartedOpen = ref(false);
   const settingsOpen = ref(false);
   const settingsSection = ref<"appearance" | "projects" | "storage" | "about">("appearance");
   const missingDialog = ref<{ open: boolean; ids: Uuid[] }>({ open: false, ids: [] });
@@ -42,5 +44,5 @@ export const useUi = defineStore("ui", () => {
     settingsOpen.value = true;
   }
 
-  return { newProjectOpen, exportOpen, settingsOpen, settingsSection, missingDialog, contextMenu, safeAreas, busy, openContextMenu, openSettings };
+  return { newProjectOpen, exportOpen, shortcutsOpen, gettingStartedOpen, settingsOpen, settingsSection, missingDialog, contextMenu, safeAreas, busy, openContextMenu, openSettings };
 });

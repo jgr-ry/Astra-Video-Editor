@@ -21,6 +21,9 @@
 │ editor.rs   Fachada: proyectos, biblioteca, recursos, recuperación           │
 │ session.rs  Proyecto abierto + historial deshacer/rehacer + estado de medios │
 │ project/    Modelo, formato .astra, migraciones, plantillas                  │
+│ timeline/   Pistas, clips, estilo (Look), transiciones y TimelineOp          │
+│ render/     Plan, compositor RGBA, capas, textos, preajustes y exportación   │
+│ analysis.rs Sonoridad, silencios y cambios de plano · subtitles.rs SRT/VTT   │
 │ media/      Análisis (ffprobe), huellas, miniaturas, ondas, proxies, relink  │
 │ jobs.rs     Trabajos en segundo plano con progreso, cancelación y límites    │
 │ ffmpeg.rs   Localización y ejecución de FFmpeg, detección de codificadores   │
@@ -92,6 +95,27 @@ comparten un turno único (cola). Tener la composición en código propio (y no 
 `filter_complex` gigante) permite que transformaciones, fotogramas clave, transiciones y
 efectos se calculen igual en la vista previa y en el resultado.
 
+**Estilo de clip (`Look`) y paridad.** Encuadre, transformación, opacidad, fundidos,
+color, animaciones y máscara viven en `timeline/style.rs`. Las mismas fórmulas existen en
+`src/lib/look.ts`: el color es una matriz 4×5 (balance de blancos → brillo → contraste →
+saturación → matiz → sepia) que la vista previa aplica con `feColorMatrix` en sRGB y el
+exportador con tablas por canal; viñeta, máscaras y transiciones usan la misma curva en
+ambos lados. Las pruebas de Rust y de Vitest comparten valores de referencia, de modo que
+un cambio en un lado sin el otro rompe las pruebas.
+
+**Textos.** Se rasterizan en el núcleo (rustybuzz para la composición tipográfica y
+ab_glyph para el dibujo) con seis familias OFL incluidas. La vista previa muestra el PNG
+del mismo rasterizador (`text_preview`, en caché), así que el título se ve igual en el
+monitor y en el archivo exportado.
+
+**Transiciones** centradas en el corte: el clip saliente se prolonga la mitad de la
+duración y el entrante empieza antes; si no hay material de sobra se congela el primer o
+último fotograma.
+
+**Herramientas automáticas** (`analysis.rs`). Se ejecutan como trabajos en segundo plano
+con FFmpeg (`loudnorm` para la sonoridad EBU R128, `silencedetect`, y `select`+`showinfo`
+para cambios de plano). El resultado se aplica como **una sola** operación de deshacer.
+
 Rendimiento medido (2 núcleos, sin GPU, x264 «medium»): 1080p30 a ~18 fps; con
 codificación por hardware el límite pasa a ser la decodificación.
 
@@ -114,11 +138,33 @@ software (`libopenh264`/`libvpx-vp9` con la compilación LGPL).
 
 | Riesgo | Plan |
 | --- | --- |
-| Previsualizar la línea de tiempo con efectos en tiempo real | Fase 2: reproducción de cortes con el reproductor nativo y caché de fotogramas. Fase 4: compositor en Rust (decodificación FFmpeg + wgpu) que entrega fotogramas a la vista; la exportación usará la **misma** cadena de efectos para que previsualización y resultado coincidan. |
+| Previsualizar con efectos en tiempo real | La vista previa compone con CSS/SVG en el motor de la WebView (acelerado por GPU) usando las mismas fórmulas que el compositor de exportación, comprobadas con valores de referencia compartidos. Si hiciera falta, el compositor de Rust podría entregar fotogramas a la vista. |
+| Equipos lentos | Proxies de previsualización, precarga de los clips siguientes y exportación por hardware cuando existe. |
 | Códecs no disponibles en todos los Windows (HEVC, AV1) | Detección real por equipo, proxies automáticos y mensajes claros. |
 | Licencias de H.264/H.265 en la exportación | Codificadores por hardware del sistema (Media Foundation, NVENC, QSV, AMF) sin GPL; ver LICENSES.md. |
 | Proyectos grandes (miles de medios) | Instantáneas completas por IPC hoy; si crece, enviar parches por revisión. |
 | Linux/macOS | No son objetivo; el código evita supuestos de Windows salvo en `ffmpeg.rs` (sin ventana de consola). |
+
+## Privacidad y seguridad
+
+- Sin telemetría. La única conexión a internet es la comprobación manual de
+  actualizaciones (GET anónimo a la API de GitHub) y los enlaces de ayuda, ambos tras un
+  clic de la persona. La CSP solo permite `connect-src` hacia `api.github.com` además del
+  IPC, y el permiso de abrir enlaces está limitado al repositorio del proyecto.
+- El protocolo `asset` empieza con el ámbito vacío; el núcleo solo autoriza los archivos
+  de medios del proyecto abierto y la caché.
+- Los originales nunca se abren para escritura; la exportación rechaza un destino que
+  coincida con un medio del proyecto y escribe en un temporal que se renombra al final.
+- El servidor de pruebas (`examples/harness_server.rs`) es un ejemplo de Cargo: no se
+  compila en la aplicación ni se incluye en el instalador.
+
+## Integración continua
+
+`.github/workflows/ci.yml` ejecuta en cada cambio: Clippy sin avisos y pruebas del núcleo
+con FFmpeg real, comprobación de tipos y Vitest, las pruebas de extremo a extremo en
+Chromium y, en Windows, las pruebas del núcleo y la compilación de los instaladores NSIS y
+MSI (con el FFmpeg LGPL). `release.yml` crea un borrador de versión con los instaladores al
+publicar una etiqueta `v*`.
 
 ## Pruebas
 
@@ -127,11 +173,15 @@ software (`libopenh264`/`libvpx-vp9` con la compilación LGPL).
   `tests/export.rs` exporta de verdad y comprueba con FFprobe y comparando píxeles: número
   exacto de fotogramas, capas encajadas y superpuestas, etiquetas BT.709, mezcla con ganancia,
   tramos, VP9/Opus, ProRes 4:2:2 10 bits, cancelación sin restos y validaciones.
-- `pnpm test`: lógica pura de la interfaz (código de tiempo, filtros, formas de onda).
+  `tests/creative_export.rs` comprueba transformaciones, color, transiciones, textos y
+  velocidad en el archivo exportado; `tests/smart_tools.rs`, sonoridad, silencios y planos.
+- `pnpm test`: lógica pura de la interfaz (código de tiempo, filtros, formas de onda,
+  fórmulas de estilo, opciones de exportación y comparación de versiones).
 - `pnpm test:e2e`: la interfaz real en Chromium (motor de WebView2) con el **núcleo real**:
   `e2e/harness.ts` sustituye el puente IPC de Tauri por llamadas HTTP a
   `crates/astra-core/examples/harness_server.rs`, que ejecuta los mismos métodos de
   `Editor` que los comandos de Tauri y abre una copia limpia del proyecto de pruebas en
   cada carga. Comprueba biblioteca, reproducción, fotograma a fotograma, encuadre, guías,
-  selección, menús y la línea de tiempo (añadir, arrastrar, mover, recortar, dividir,
-  deshacer, ripple, inspector y reproducción del programa).
+  selección, menús, la línea de tiempo (añadir, arrastrar, mover, recortar, dividir,
+  deshacer, ripple, inspector y reproducción del programa), la exportación, títulos,
+  transiciones, efectos, subtítulos y herramientas automáticas.

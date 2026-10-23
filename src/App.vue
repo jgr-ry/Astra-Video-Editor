@@ -20,6 +20,8 @@ import ContextMenu from "@/components/common/ContextMenu.vue";
 import NewProjectDialog from "@/components/welcome/NewProjectDialog.vue";
 import SettingsDialog from "@/components/settings/SettingsDialog.vue";
 import ExportDialog from "@/components/export/ExportDialog.vue";
+import ShortcutsDialog from "@/components/help/ShortcutsDialog.vue";
+import GettingStartedDialog from "@/components/help/GettingStartedDialog.vue";
 import MissingMediaDialog from "@/components/library/MissingMediaDialog.vue";
 import { FileDown, LoaderCircle } from "@lucide/vue";
 
@@ -53,6 +55,7 @@ function onKeydown(e: KeyboardEvent) {
     "Ctrl+W": open ? () => void flows.closeProject() : undefined,
     "Ctrl+,": () => ui.openSettings(),
     "F11": () => void toggleFullscreen(),
+    "F1": () => (ui.shortcutsOpen = true),
     // Deshacer/rehacer del proyecto; dentro de un campo de texto, los del campo.
     "Ctrl+Z": open && !typing ? () => void project.undo() : undefined,
     "Ctrl+Y": open && !typing ? () => void project.redo() : undefined,
@@ -143,6 +146,8 @@ onBeforeUnmount(() => {
     <NewProjectDialog v-if="ui.newProjectOpen" @close="ui.newProjectOpen = false" />
     <SettingsDialog v-if="ui.settingsOpen" @close="ui.settingsOpen = false" />
     <ExportDialog v-if="ui.exportOpen" @close="ui.exportOpen = false" />
+    <ShortcutsDialog v-if="ui.shortcutsOpen" @close="ui.shortcutsOpen = false" />
+    <GettingStartedDialog v-if="ui.gettingStartedOpen" @close="ui.gettingStartedOpen = false" />
     <MissingMediaDialog v-if="ui.missingDialog.open" />
     <DialogHost />
     <ContextMenu />

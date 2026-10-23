@@ -48,8 +48,10 @@ test("congelar fotograma y máscara en elipse", async ({ page }) => {
   await inspector.getByRole("tab", { name: "Vídeo" }).click();
   await inspector.getByRole("button", { name: "Elipse" }).click();
   await expect.poll(async () => (await tracks("video"))[0]!.clips[0]!.look?.mask?.shape).toBe("ellipse");
-  const mask = await page.locator(".program .clipbox.shown .layer").first().evaluate((el) => getComputedStyle(el).maskImage || getComputedStyle(el).webkitMaskImage);
-  expect(mask).toContain("data:image/png");
+  // La capa se vuelve a pintar tras recibir la instantánea del núcleo: se espera a la máscara.
+  await expect
+    .poll(() => page.locator(".program .clipbox.shown .layer").first().evaluate((el) => getComputedStyle(el).maskImage || getComputedStyle(el).webkitMaskImage))
+    .toContain("data:image/png");
 });
 
 test("normalizar volumen y quitar silencios desde el inspector", async ({ page }) => {
