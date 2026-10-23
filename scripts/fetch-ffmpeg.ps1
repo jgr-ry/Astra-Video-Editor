@@ -16,7 +16,7 @@
 #>
 param(
   [string]$Release = "latest",
-  [string]$Asset = "ffmpeg-n7.1-latest-win64-lgpl-shared-7.1.zip"
+  [string]$Asset = "ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip"
 )
 
 $ErrorActionPreference = "Stop"

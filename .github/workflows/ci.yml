@@ -92,7 +92,7 @@ jobs:
         shell: pwsh
         run: |
           $zip = "$env:RUNNER_TEMP\ffmpeg-gpl.zip"
-          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n7.1-latest-win64-gpl-7.1.zip" -OutFile $zip
+          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-8.1.zip" -OutFile $zip
           Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\ffmpeg-gpl"
           $bin = Get-ChildItem "$env:RUNNER_TEMP\ffmpeg-gpl" -Recurse -Directory -Filter bin | Select-Object -First 1
           Add-Content $env:GITHUB_PATH $bin.FullName
