@@ -170,7 +170,7 @@ function onLoadedMetadata() {
   src.current = el.currentTime;
   if (autoPlayAfterLoad) {
     autoPlayAfterLoad = false;
-    void el.play();
+    void el.play().catch(() => {});
   }
 }
 
@@ -249,7 +249,7 @@ function togglePlay() {
   if (!el || view.value === "image") return;
   if (el.paused) {
     if (el.ended || el.currentTime >= src.duration - 0.01) el.currentTime = 0;
-    void el.play();
+    void el.play().catch(() => {});
   } else el.pause();
 }
 
@@ -338,7 +338,7 @@ function scrubEnd() {
   src.scrubbing = false;
   if (src.wasPlaying) {
     if (program.value) tl.playing = true;
-    else void media.value?.play();
+    else void media.value?.play().catch(() => {});
   }
 }
 
@@ -820,7 +820,7 @@ h2 {
 
 .row {
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
   gap: 12px;
 }
@@ -866,6 +866,7 @@ h2 {
   justify-content: flex-end;
   gap: 8px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .speed {
@@ -902,8 +903,13 @@ h2 {
 }
 
 /* El monitor se adapta a su propio ancho, no al de la ventana. */
+@container (max-width: 980px) {
+  .meter {
+    display: none;
+  }
+}
+
 @container (max-width: 760px) {
-  .meter,
   .head .badge,
   .zoom,
   .volume input {
