@@ -26,6 +26,7 @@ import TimelineRuler from "./TimelineRuler.vue";
 import Timecode from "@/components/preview/Timecode.vue";
 import { HEADER_W, RULER_H, useTimelineInteractions, type Row } from "./useTimelineInteractions";
 import { registerDropZone } from "@/components/library/useMediaDrag";
+import * as flows from "@/lib/workflows";
 
 const tl = useTimeline();
 const project = useProject();
@@ -241,6 +242,16 @@ function clipMenu(e: MouseEvent, clip: Clip) {
       run: () => void tl.edit({ op: "setClipProps", clipIds: [clip.id], audioDetached: false }),
     },
     { id: "mute", label: allMuted ? "Activar sonido" : "Silenciar", run: () => void tl.edit({ op: "setClipProps", clipIds: ids, muted: !allMuted }) },
+    {
+      id: "freeze",
+      label: "Congelar fotograma",
+      separatorBefore: true,
+      disabled: !(m?.kind === "video" && !clip.freeze && tl.playhead >= clip.start && tl.playhead < clipEnd(clip)),
+      run: () => void tl.edit({ op: "freezeFrame", clipId: clip.id, frame: tl.playhead, duration: Math.round(2 * tl.fps) }),
+    },
+    { id: "scenes", label: "Dividir por cambios de plano", disabled: m?.kind !== "video" || !!clip.freeze, run: () => void flows.splitScenes(clip.id) },
+    { id: "silence", label: "Quitar silencios", disabled: !m?.info.audio || !!clip.freeze, run: () => void flows.removeSilences(clip.id) },
+    { id: "normalize", label: "Normalizar volumen", disabled: !m?.info.audio, run: () => void flows.normalizeAudio(ids, -16) },
     { id: "enable", label: allEnabled ? "Desactivar clip" : "Activar clip", run: () => void tl.edit({ op: "setClipProps", clipIds: ids, enabled: !allEnabled }) },
     { id: "reveal", label: "Mostrar en la biblioteca", separatorBefore: true, disabled: !m, run: () => m && revealInLibrary(m.id) },
     { id: "del", label: "Eliminar", shortcut: "Supr", danger: true, separatorBefore: true, run: () => void tl.remove(false) },

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { FlipHorizontal2, FlipVertical2, RotateCcw } from "@lucide/vue";
-import type { AnimKind, Clip, LookData, Track } from "@/lib/types";
-import { ANIMATIONS, lookOf, NEUTRAL_TRANSFORM } from "@/lib/look";
+import type { AnimKind, Clip, LookData, MaskShape, Track } from "@/lib/types";
+import { ANIMATIONS, DEFAULT_MASK, lookOf, NEUTRAL_TRANSFORM } from "@/lib/look";
 import { mediaIdOf, textOf } from "@/lib/timeline";
 import { formatTimecode } from "@/lib/timecode";
 import { useTimeline } from "@/stores/timeline";
@@ -62,6 +62,14 @@ function setAnim(side: "animIn" | "animOut", kind: AnimKind) {
   const frames = kind === "none" ? 0 : cur.frames || Math.round(tl.fps * (kind === "kenBurns" ? 1 : 0.5));
   void commit({ [side]: { kind, frames } }, kind === "none" ? "Quitar animación" : "Animación");
 }
+
+const mask = computed(() => look.value.mask);
+function setMaskShape(shape: MaskShape) {
+  if (shape === "none") void commit({ mask: null } as unknown as LookData, "Quitar máscara");
+  else void commit({ mask: { ...mask.value, shape } }, "Máscara");
+}
+const previewMask = (p: Partial<typeof DEFAULT_MASK>) => preview({ mask: { ...mask.value, ...p } });
+const commitMask = (p: Partial<typeof DEFAULT_MASK>) => commit({ mask: { ...mask.value, ...p } }, "Máscara");
 
 const transformChanged = computed(() => JSON.stringify(look.value.transform) !== JSON.stringify(NEUTRAL_TRANSFORM) || look.value.opacity !== 1);
 </script>
@@ -159,6 +167,26 @@ const transformChanged = computed(() => JSON.stringify(look.value.transform) !==
         </div>
       </div>
       <p class="hint faint">También puedes arrastrar el clip en el monitor, y tirar de sus esquinas o del círculo superior.</p>
+    </section>
+
+    <section class="group">
+      <h3>Máscara</h3>
+      <div class="segmented fit" role="radiogroup" aria-label="Forma de la máscara">
+        <button type="button" :aria-pressed="mask.shape === 'none'" @click="setMaskShape('none')">Ninguna</button>
+        <button type="button" :aria-pressed="mask.shape === 'rectangle'" @click="setMaskShape('rectangle')">Rectángulo</button>
+        <button type="button" :aria-pressed="mask.shape === 'ellipse'" @click="setMaskShape('ellipse')">Elipse</button>
+      </div>
+      <template v-if="mask.shape !== 'none'">
+        <SliderField label="Centro X" :model-value="mask.cx" :min="0" :max="1" :step="0.005" :neutral="0.5" :to-display="(v) => v * 100" :from-display="(v) => v / 100" unit=" %" @preview="(v) => previewMask({ cx: v })" @commit="(v) => commitMask({ cx: v })" />
+        <SliderField label="Centro Y" :model-value="mask.cy" :min="0" :max="1" :step="0.005" :neutral="0.5" :to-display="(v) => v * 100" :from-display="(v) => v / 100" unit=" %" @preview="(v) => previewMask({ cy: v })" @commit="(v) => commitMask({ cy: v })" />
+        <SliderField label="Ancho" :model-value="mask.width" :min="0.02" :max="1.5" :step="0.005" :neutral="0.6" :to-display="(v) => v * 100" :from-display="(v) => v / 100" unit=" %" @preview="(v) => previewMask({ width: v })" @commit="(v) => commitMask({ width: v })" />
+        <SliderField label="Alto" :model-value="mask.height" :min="0.02" :max="1.5" :step="0.005" :neutral="0.6" :to-display="(v) => v * 100" :from-display="(v) => v / 100" unit=" %" @preview="(v) => previewMask({ height: v })" @commit="(v) => commitMask({ height: v })" />
+        <SliderField label="Suavizado" :model-value="mask.feather" :min="0" :max="1" :step="0.01" :neutral="0.1" :to-display="(v) => v * 100" :from-display="(v) => v / 100" unit=" %" @preview="(v) => previewMask({ feather: v })" @commit="(v) => commitMask({ feather: v })" />
+        <label class="row">
+          <span class="row-label">Invertir</span>
+          <input type="checkbox" class="switch" :checked="mask.invert" @change="commitMask({ invert: ($event.target as HTMLInputElement).checked })" />
+        </label>
+      </template>
     </section>
 
     <section v-if="speedable.length" class="group">

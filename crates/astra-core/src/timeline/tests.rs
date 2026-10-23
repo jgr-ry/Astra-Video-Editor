@@ -364,3 +364,31 @@ fn ops_roundtrip_through_json_as_the_interface_sends_them() {
     let add = r#"{"op":"addClips","items":[{"mediaId":"6a3f1f9e-2f0e-4d43-9f0c-1b2c3d4e5f60"}]}"#;
     assert!(matches!(serde_json::from_str::<TimelineOp>(add).unwrap(), TimelineOp::AddClips { mode: PlaceMode::Overwrite, .. }));
 }
+
+#[test]
+fn freeze_frame_splits_inserts_a_still_and_ripples() {
+    let mut f = Fx::new();
+    let v = f.add(f.video10, 0, PlaceMode::Overwrite);
+    let after = f.add(f.video4, 300, PlaceMode::Overwrite);
+    // Con el audio separado, el audio vinculado también se desplaza.
+    let audio = f.ok(TimelineOp::SeparateAudio { clip_ids: vec![v] }).selection[0];
+    let out = f.ok(TimelineOp::FreezeFrame { clip_id: v, frame: 90, duration: 60 });
+    let still = f.clip(out.selection[0]);
+    assert!(still.freeze && still.muted);
+    assert_eq!((still.start, still.duration, still.source_in_us), (90, 60, 3_000_000));
+    // El vídeo se partió en 90 y la segunda parte empieza tras la imagen fija.
+    let v1 = f.v1();
+    assert_eq!(f.spans(v1), vec![(0, 90, 0), (90, 60, 3000), (150, 210, 3000), (360, 120, 0)]);
+    assert_eq!(f.clip(after).start, 360);
+    let a = f.spans(f.a1());
+    assert_eq!(a, vec![(0, 90, 0), (150, 210, 3000)], "el audio separado se partió y desplazó igual");
+    let _ = audio;
+    // Un congelado se puede alargar sin límite de material, y partirlo no avanza el origen.
+    f.ok(TimelineOp::TrimClip { clip_id: still.id, edge: Edge::End, frame: 400, ripple: true });
+    assert_eq!(f.clip(still.id).duration, 310);
+    let right = f.ok(TimelineOp::Split { frame: 200, clip_ids: Some(vec![still.id]) }).selection[0];
+    assert_eq!(f.clip(right).source_in_us, 3_000_000);
+    // Ni velocidad ni congelar un congelado.
+    assert!(f.run(TimelineOp::FreezeFrame { clip_id: right, frame: 250, duration: 10 }).is_err());
+    assert!(f.run(TimelineOp::SetSpeed { clip_ids: vec![right], speed: 2.0 }).is_err());
+}

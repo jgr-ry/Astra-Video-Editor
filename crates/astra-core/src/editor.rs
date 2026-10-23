@@ -76,6 +76,14 @@ pub struct TimelineEditResult {
     pub snapshot: ProjectSnapshot,
 }
 
+/// Resultado de exportar subtítulos.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleExport {
+    pub path: PathBuf,
+    pub count: usize,
+}
+
 /// Texto rasterizado para la vista previa.
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -914,6 +922,195 @@ impl Editor {
     }
 
     // -----------------------------------------------------------------------
+    // Subtítulos
+    // -----------------------------------------------------------------------
+
+    /// Importa un archivo SRT o WebVTT como textos en una pista nueva.
+    pub fn import_subtitles(&self, path: &Path) -> Result<TimelineEditResult> {
+        let bytes = std::fs::read(path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => AstraError::NotFound(path.to_path_buf()),
+            _ => AstraError::Io(e),
+        })?;
+        let cues = crate::subtitles::parse(&String::from_utf8_lossy(&bytes))?;
+        let rate = self.with_session(|s| Ok(s.project.settings.frame_rate))?;
+        let tb = TimeBase::new(rate);
+        let style = TextSpec {
+            size: 0.05,
+            bold: false,
+            background: true,
+            background_opacity: 0.55,
+            shadow: false,
+            ..TextSpec::default()
+        };
+        let items = cues
+            .into_iter()
+            .map(|c| {
+                let start = tb.us_to_frames_round(c.start_ms * 1000);
+                let end = tb.us_to_frames_round(c.end_ms * 1000).max(start + 1);
+                timeline::ops::TextItem { text: TextSpec { content: c.text, ..style.clone() }, start, duration: end - start }
+            })
+            .collect();
+        let mut look = timeline::style::Look::default();
+        look.transform.y = 0.38;
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Subtítulos".into());
+        self.timeline_edit(TimelineOp::AddTextTrack { name: format!("Subtítulos: {name}"), items, look: Some(look) })
+    }
+
+    /// Exporta como SRT los textos de una pista (por defecto, la que más textos tiene).
+    pub fn export_subtitles(&self, track_id: Option<Uuid>, path: &Path) -> Result<SubtitleExport> {
+        let project = self.with_session(|s| Ok(s.project.clone()))?;
+        let tb = TimeBase::new(project.settings.frame_rate);
+        let texts = |t: &timeline::Track| t.clips.iter().filter(|c| c.text().is_some()).count();
+        let track = match track_id {
+            Some(id) => project.timeline.track(id).ok_or_else(|| AstraError::UnknownId(id.to_string()))?,
+            None => project.timeline.tracks.iter().max_by_key(|t| texts(t)).filter(|t| texts(t) > 0).ok_or_else(|| AstraError::InvalidInput("No hay textos en la línea de tiempo.".into()))?,
+        };
+        let cues: Vec<crate::subtitles::Cue> = track
+            .clips
+            .iter()
+            .filter_map(|c| {
+                let t = c.text()?;
+                Some(crate::subtitles::Cue { start_ms: tb.frames_to_us(c.start) / 1000, end_ms: tb.frames_to_us(c.end()) / 1000, text: t.content.clone() })
+            })
+            .collect();
+        if cues.is_empty() {
+            return Err(AstraError::InvalidInput("Esa pista no tiene textos.".into()));
+        }
+        let mut out = path.to_path_buf();
+        if !out.extension().is_some_and(|e| e.eq_ignore_ascii_case("srt")) {
+            let mut s = out.into_os_string();
+            s.push(".srt");
+            out = PathBuf::from(s);
+        }
+        if project.media.iter().any(|m| m.path == out) {
+            return Err(AstraError::InvalidInput("Astra nunca sobrescribe los originales: elige otro nombre.".into()));
+        }
+        std::fs::write(&out, crate::subtitles::to_srt(&cues))?;
+        Ok(SubtitleExport { path: out, count: cues.len() })
+    }
+
+    // -----------------------------------------------------------------------
+    // Herramientas automáticas
+    // -----------------------------------------------------------------------
+
+    /// Datos de un clip con medio para analizarlo.
+    fn clip_source(&self, clip_id: Uuid) -> Result<(timeline::Clip, Uuid, MediaItem, TimeBase)> {
+        self.with_session(|s| {
+            let (track, clip) = s.project.timeline.find_clip(clip_id).ok_or_else(|| AstraError::UnknownId(clip_id.to_string()))?;
+            let media_id = clip.media_id().ok_or_else(|| AstraError::InvalidInput("Los textos no tienen sonido ni imagen que analizar.".into()))?;
+            let item = s.project.media(media_id).ok_or_else(|| AstraError::UnknownId(media_id.to_string()))?.clone();
+            if !item.path.is_file() {
+                return Err(AstraError::NotFound(item.path.clone()));
+            }
+            Ok((clip.clone(), track.id, item, TimeBase::new(s.project.settings.frame_rate)))
+        })
+    }
+
+    /// Iguala la sonoridad de los clips a `target_lufs` (−14 para redes, −16 para voz…).
+    pub fn normalize_audio(&self, clip_ids: Vec<Uuid>, target_lufs: f64) -> Result<JobId> {
+        self.tools()?;
+        let mut sources = Vec::new();
+        for id in clip_ids {
+            let (clip, _, item, tb) = self.clip_source(id)?;
+            if item.info.audio.is_none() {
+                continue;
+            }
+            sources.push((clip, item, tb));
+        }
+        if sources.is_empty() {
+            return Err(AstraError::InvalidInput("Los clips seleccionados no tienen sonido.".into()));
+        }
+        let editor = self.clone();
+        Ok(self.0.jobs.spawn(JobKind::Analyze, "Normalizar volumen", None, move |ctx| {
+            let tools = editor.tools()?;
+            let mut items = Vec::new();
+            let n = sources.len();
+            for (i, (clip, item, tb)) in sources.iter().enumerate() {
+                ctx.check()?;
+                let dur = clip.source_advance(*tb, clip.duration).max(tb.frames_to_us(1));
+                if let Some(lufs) = crate::analysis::loudness(tools, &item.path, clip.source_in_us, dur, &ctx.cancel)? {
+                    let gain_db = (target_lufs - lufs).clamp(-30.0, 12.0);
+                    let volume = 10f64.powf(gain_db / 20.0).clamp(0.0, 4.0);
+                    items.push(timeline::ops::ClipVolume { clip_id: clip.id, volume });
+                }
+                ctx.progress(Some((i + 1) as f64 / n as f64), None);
+            }
+            if items.is_empty() {
+                editor.notice(NoticeLevel::Info, "No hay sonido que normalizar", Some("Los clips analizados están en silencio.".into()));
+                return Ok(());
+            }
+            let count = items.len();
+            editor.timeline_edit(TimelineOp::SetClipVolumes { items, label: Some("Normalizar volumen".into()) })?;
+            editor.notice(NoticeLevel::Info, format!("Volumen normalizado en {count} clip(s)"), Some(format!("Objetivo: {target_lufs} LUFS.")));
+            Ok(())
+        }))
+    }
+
+    /// Detecta los silencios de un clip y los quita cerrando los huecos.
+    pub fn remove_silences(&self, clip_id: Uuid, threshold_db: f64, min_silence_s: f64) -> Result<JobId> {
+        self.tools()?;
+        let (clip, track_id, item, tb) = self.clip_source(clip_id)?;
+        if item.info.audio.is_none() {
+            return Err(AstraError::InvalidInput("Este clip no tiene sonido.".into()));
+        }
+        let editor = self.clone();
+        Ok(self.0.jobs.spawn(JobKind::Analyze, format!("Quitar silencios de {}", item.name), None, move |ctx| {
+            let tools = editor.tools()?;
+            let dur = clip.source_advance(tb, clip.duration);
+            let found = crate::analysis::silences(tools, &item.path, clip.source_in_us, dur, threshold_db, min_silence_s, &ctx.cancel)?;
+            // Se deja un margen de 0,1 s a cada lado para no cortar el principio o el final de las palabras.
+            let pad = 0.1;
+            let ranges: Vec<(timeline::Frame, timeline::Frame)> = found
+                .iter()
+                .filter_map(|&(s, e)| {
+                    let (s, e) = (if s <= 0.0 { 0.0 } else { s + pad }, if e >= dur as f64 / 1e6 - 0.01 { e } else { e - pad });
+                    let fs = clip.start + tb.us_to_frames_round((s * 1e6 / clip.speed) as i64);
+                    let fe = clip.start + tb.us_to_frames_round((e * 1e6 / clip.speed) as i64);
+                    (fe - fs >= 2).then_some((fs.max(clip.start), fe.min(clip.end())))
+                })
+                .collect();
+            if ranges.is_empty() {
+                editor.notice(NoticeLevel::Info, "No se encontraron silencios", Some("Prueba con un umbral más alto (menos estricto).".into()));
+                return Ok(());
+            }
+            let total: timeline::Frame = ranges.iter().map(|(s, e)| e - s).sum();
+            let n = ranges.len();
+            editor.timeline_edit(TimelineOp::RemoveRanges { track_id, ranges, label: Some("Quitar silencios".into()) })?;
+            let secs = tb.frames_to_us(total) as f64 / 1e6;
+            editor.notice(NoticeLevel::Info, format!("Se quitaron {n} silencios ({secs:.1} s)"), Some("Puedes deshacerlo con Ctrl+Z.".into()));
+            Ok(())
+        }))
+    }
+
+    /// Divide un clip de vídeo en cada cambio de plano.
+    pub fn split_scenes(&self, clip_id: Uuid, threshold: f64) -> Result<JobId> {
+        self.tools()?;
+        let (clip, _, item, tb) = self.clip_source(clip_id)?;
+        if item.kind != MediaKind::Video {
+            return Err(AstraError::InvalidInput("Solo se pueden detectar planos en un vídeo.".into()));
+        }
+        let editor = self.clone();
+        Ok(self.0.jobs.spawn(JobKind::Analyze, format!("Detectar planos en {}", item.name), None, move |ctx| {
+            let tools = editor.tools()?;
+            let dur = clip.source_advance(tb, clip.duration);
+            let times = crate::analysis::scene_changes(tools, &item.path, clip.source_in_us, dur, threshold.clamp(0.05, 0.95), &ctx.cancel)?;
+            let frames: Vec<timeline::Frame> = times
+                .iter()
+                .map(|t| clip.start + tb.us_to_frames_round((t * 1e6 / clip.speed) as i64))
+                .filter(|f| *f > clip.start && *f < clip.end())
+                .collect();
+            if frames.is_empty() {
+                editor.notice(NoticeLevel::Info, "No se encontraron cambios de plano", None);
+                return Ok(());
+            }
+            let n = frames.len();
+            editor.timeline_edit(TimelineOp::SplitAt { clip_id: clip.id, frames, label: Some("Dividir por planos".into()) })?;
+            editor.notice(NoticeLevel::Info, format!("Clip dividido en {} planos", n + 1), None);
+            Ok(())
+        }))
+    }
+
+    // -----------------------------------------------------------------------
     // Textos
     // -----------------------------------------------------------------------
 
@@ -940,6 +1137,26 @@ impl Editor {
         let preview = TextPreview { path, width: img.width, height: img.height, frame_height };
         let _ = std::fs::write(&meta, serde_json::to_vec(&preview).unwrap_or_default());
         Ok(preview)
+    }
+
+    /// Guarda el fotograma `frame` de la línea de tiempo como PNG (a la resolución
+    /// del proyecto, tal y como saldría en la exportación).
+    pub fn capture_frame(&self, frame: timeline::Frame, path: &Path) -> Result<PathBuf> {
+        let tools = self.tools()?;
+        let project = self.with_session(|s| Ok(s.project.clone()))?;
+        let out = render::normalized_png(path);
+        if project.media.iter().any(|m| m.path == out) {
+            return Err(AstraError::InvalidInput("Astra nunca sobrescribe los originales: elige otro nombre.".into()));
+        }
+        let range = render::plan::FrameRange { start: frame.max(0), end: frame.max(0) + 1 };
+        let plan = render::plan::build_plan(&project, Some(range), |m| m.path.is_file())?;
+        let s = &project.settings;
+        let rgba = render::pipeline::render_still(tools, &plan, (s.width, s.height), s.frame_rate, &CancelToken::new())?;
+        let png = render::text::encode_png(&render::text::RenderedText { width: s.width, height: s.height, rgba });
+        let tmp = out.with_extension("png.astra-parcial");
+        std::fs::write(&tmp, png)?;
+        std::fs::rename(&tmp, &out)?;
+        Ok(out)
     }
 
     // -----------------------------------------------------------------------

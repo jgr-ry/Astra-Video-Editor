@@ -47,6 +47,22 @@ pub struct NewClip {
     pub duration: Option<Frame>,
 }
 
+/// Texto con posición (subtítulos).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextItem {
+    pub text: TextSpec,
+    pub start: Frame,
+    pub duration: Frame,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipVolume {
+    pub clip_id: Uuid,
+    pub volume: f64,
+}
+
 /// Clip copiado al portapapeles.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,6 +110,17 @@ pub enum TimelineOp {
     AddTransition { left_clip_id: Uuid, right_clip_id: Uuid, kind: TransitionKind, frames: Frame },
     UpdateTransition { transition_id: Uuid, #[serde(default)] kind: Option<TransitionKind>, #[serde(default)] frames: Option<Frame> },
     RemoveTransition { transition_id: Uuid },
+    /// Congela el fotograma del cabezal: parte el clip e inserta una imagen fija
+    /// de `duration` fotogramas (lo que va detrás se desplaza).
+    FreezeFrame { clip_id: Uuid, frame: Frame, duration: Frame },
+    /// Añade varios textos en una pista nueva (p. ej. subtítulos importados).
+    AddTextTrack { name: String, items: Vec<TextItem>, #[serde(default)] look: Option<Look> },
+    /// Fija el volumen de varios clips a la vez (normalización).
+    SetClipVolumes { items: Vec<ClipVolume>, #[serde(default)] label: Option<String> },
+    /// Quita tramos de tiempo de una pista (y sus vinculados) cerrando los huecos.
+    RemoveRanges { track_id: Uuid, ranges: Vec<(Frame, Frame)>, #[serde(default)] label: Option<String> },
+    /// Divide un clip en varios puntos a la vez.
+    SplitAt { clip_id: Uuid, frames: Vec<Frame>, #[serde(default)] label: Option<String> },
     SeparateAudio { clip_ids: Vec<Uuid> },
     Link { clip_ids: Vec<Uuid> },
     Unlink { clip_ids: Vec<Uuid> },
@@ -150,6 +177,15 @@ impl Ctx<'_> {
         }
     }
 
+    /// Límites para recortar o rodar un clip: un congelado no tiene límite de duración.
+    fn clip_limits(&self, c: &Clip) -> Result<MediaLimits> {
+        let mut l = self.limits(c.media_id())?;
+        if c.freeze {
+            l.duration_us = None;
+        }
+        Ok(l)
+    }
+
     /// Fotogramas máximos que puede durar un clip con este punto de entrada.
     fn max_frames(&self, limits: &MediaLimits, source_in_us: i64, speed: f64) -> Option<Frame> {
         limits.duration_us.map(|total| {
@@ -197,6 +233,41 @@ pub fn apply(tl: &mut Timeline, op: TimelineOp, ctx: &Ctx) -> Result<OpOutcome> 
                 t.frames = f;
             }
             OpOutcome::new("Editar transición", vec![])
+        }
+        TimelineOp::FreezeFrame { clip_id, frame, duration } => freeze_frame(tl, clip_id, frame, duration, ctx)?,
+        TimelineOp::AddTextTrack { name, items, look } => add_text_track(tl, name, items, look)?,
+        TimelineOp::SetClipVolumes { items, label } => {
+            for it in &items {
+                if !(0.0..=4.0).contains(&it.volume) || !it.volume.is_finite() {
+                    return err("El volumen debe estar entre 0 y 4 (+12 dB).");
+                }
+                let (t, _) = tl.find_clip(it.clip_id).ok_or_else(|| AstraError::UnknownId(it.clip_id.to_string()))?;
+                ensure_unlocked(t)?;
+                tl.find_clip_mut(it.clip_id).expect("existe").volume = it.volume;
+            }
+            OpOutcome { label: label.unwrap_or_else(|| "Cambiar volumen".into()), selection: items.iter().map(|i| i.clip_id).collect() }
+        }
+        TimelineOp::RemoveRanges { track_id, ranges, label } => remove_ranges(tl, track_id, ranges, label, ctx)?,
+        TimelineOp::SplitAt { clip_id, frames, label } => {
+            let mut frames = frames;
+            frames.sort_unstable();
+            frames.dedup();
+            let mut current = clip_id;
+            let mut parts = vec![clip_id];
+            for f in frames {
+                let Some((_, c)) = tl.find_clip(current) else { break };
+                if f <= c.start || f >= c.end() {
+                    continue;
+                }
+                let out = split(tl, f, Some(vec![current]), ctx)?;
+                // La parte derecha del propio clip (no la de su vinculado) sigue partiéndose.
+                let track = tl.find_clip(clip_id).map(|(t, _)| t.id);
+                if let Some(right) = out.selection.iter().copied().find(|id| tl.find_clip(*id).map(|(t, _)| t.id) == track) {
+                    current = right;
+                    parts.push(right);
+                }
+            }
+            OpOutcome { label: label.unwrap_or_else(|| "Dividir".into()), selection: parts }
         }
         TimelineOp::RemoveTransition { transition_id } => {
             let mut found = false;
@@ -317,7 +388,7 @@ fn take_clips(tl: &mut Timeline, ids: &[Uuid]) -> Result<Vec<(usize, Clip)>> {
 /// Recorta `c` para que empiece en `new_start` (manteniendo su final), ajustando el origen.
 fn cut_head(c: &mut Clip, new_start: Frame, tb: TimeBase) {
     let consumed = new_start - c.start;
-    c.source_in_us += tb.source_span_us(consumed, c.speed);
+    c.source_in_us += c.source_advance(tb, consumed);
     c.duration -= consumed;
     c.start = new_start;
 }
@@ -534,6 +605,7 @@ fn add_clips(tl: &mut Timeline, items: Vec<NewClip>, mode: PlaceMode, ctx: &Ctx)
             audio_fade_in: 0,
             audio_fade_out: 0,
             look: Look::default(),
+            freeze: false,
         };
         created.push(clip.id);
         tl.tracks[ti].clips.push(clip);
@@ -626,7 +698,7 @@ fn trim_clip(tl: &mut Timeline, clip_id: Uuid, edge: Edge, frame: Frame, ripple:
     for id in &group {
         let (t, c) = tl.find_clip(*id).expect("existe");
         ensure_unlocked(t)?;
-        let lim = ctx.limits(c.media_id())?;
+        let lim = ctx.clip_limits(c)?;
         match edge {
             Edge::Start => {
                 hi = hi.min(c.end() - 1);
@@ -670,13 +742,13 @@ fn trim_clip(tl: &mut Timeline, clip_id: Uuid, edge: Edge, frame: Frame, ripple:
                     // El clip conserva su posición; lo que viene detrás se desplaza.
                     let after = following_with_links(tl, ti, c.end());
                     let clip = tl.find_clip_mut(*id).expect("existe");
-                    clip.source_in_us = (clip.source_in_us + ctx.tb.source_span_us(delta, clip.speed)).max(0);
+                    clip.source_in_us = (clip.source_in_us + clip.source_advance(ctx.tb, delta)).max(0);
                     clip.duration -= delta;
                     let after: HashSet<Uuid> = after.into_iter().filter(|x| !group.contains(x)).collect();
                     shift_clips(tl, &after, -delta)?;
                 } else {
                     let clip = tl.find_clip_mut(*id).expect("existe");
-                    clip.source_in_us = (clip.source_in_us + ctx.tb.source_span_us(delta, clip.speed)).max(0);
+                    clip.source_in_us = (clip.source_in_us + clip.source_advance(ctx.tb, delta)).max(0);
                     clip.duration -= delta;
                     clip.start = target;
                 }
@@ -812,7 +884,7 @@ fn slip(tl: &mut Timeline, clip_id: Uuid, delta_us: i64, ctx: &Ctx) -> Result<Op
             return err("Las imágenes no tienen material que deslizar.");
         };
         lo = lo.max(-c.source_in_us);
-        hi = hi.min(total - c.source_in_us - ctx.tb.source_span_us(c.duration, c.speed));
+        hi = hi.min(total - c.source_in_us - c.source_advance(ctx.tb, c.duration));
     }
     let d = delta_us.clamp(lo.min(0), hi.max(0));
     for id in &group {
@@ -831,8 +903,8 @@ fn roll(tl: &mut Timeline, left: Uuid, right: Uuid, frame: Frame, ctx: &Ctx) -> 
     ensure_unlocked(lt)?;
     let (lc, rc) = (lc.clone(), rc.clone());
     let point = lc.end();
-    let ll = ctx.limits(lc.media_id())?;
-    let rl = ctx.limits(rc.media_id())?;
+    let ll = ctx.clip_limits(&lc)?;
+    let rl = ctx.clip_limits(&rc)?;
     let mut lo = lc.start + 1;
     let mut hi = rc.end() - 1;
     if let Some(max) = ctx.max_frames(&ll, lc.source_in_us, lc.speed) {
@@ -852,7 +924,7 @@ fn roll(tl: &mut Timeline, left: Uuid, right: Uuid, frame: Frame, ctx: &Ctx) -> 
     let r = tl.find_clip_mut(right).expect("existe");
     r.start += delta;
     r.duration -= delta;
-    r.source_in_us = (r.source_in_us + ctx.tb.source_span_us(delta, r.speed)).max(0);
+    r.source_in_us = (r.source_in_us + r.source_advance(ctx.tb, delta)).max(0);
     Ok(OpOutcome::new("Mover punto de edición", vec![left, right]))
 }
 
@@ -1141,8 +1213,8 @@ fn set_speed(tl: &mut Timeline, ids: &[Uuid], speed: f64, ctx: &Ctx) -> Result<O
     for (ti, c) in items {
         ensure_unlocked(&tl.tracks[ti])?;
         let lim = ctx.limits(c.media_id())?;
-        if lim.duration_us.is_none() {
-            continue; // imágenes y textos: la velocidad no tiene sentido
+        if lim.duration_us.is_none() || c.freeze {
+            continue; // imágenes, textos y congelados: la velocidad no tiene sentido
         }
         let source = ctx.tb.source_span_us(c.duration, c.speed);
         let mut duration = ctx.tb.us_to_frames_round((source as f64 / speed).round() as i64).max(1);
@@ -1217,6 +1289,7 @@ fn add_text(tl: &mut Timeline, text: TextSpec, track_id: Option<Uuid>, start: Fr
         audio_fade_in: 0,
         audio_fade_out: 0,
         look,
+        freeze: false,
     };
     let id = clip.id;
     tl.tracks[ti].clips.push(clip);
@@ -1271,4 +1344,116 @@ fn add_transition(tl: &mut Timeline, left: Uuid, right: Uuid, kind: TransitionKi
     let id = Uuid::new_v4();
     t.transitions.push(Transition { id, left, right, kind, frames });
     Ok(OpOutcome::new("Añadir transición", vec![]))
+}
+
+fn freeze_frame(tl: &mut Timeline, clip_id: Uuid, frame: Frame, duration: Frame, ctx: &Ctx) -> Result<OpOutcome> {
+    let (t, c) = tl.find_clip(clip_id).ok_or_else(|| AstraError::UnknownId(clip_id.to_string()))?;
+    if t.kind != TrackKind::Video || ctx.limits(c.media_id())?.kind != MediaKind::Video || c.freeze {
+        return err("Solo se puede congelar un fotograma de un clip de vídeo.");
+    }
+    if !(c.start <= frame && frame < c.end()) {
+        return err("Coloca el cabezal sobre el clip que quieres congelar.");
+    }
+    if duration <= 0 {
+        return err("La imagen congelada necesita una duración.");
+    }
+    ensure_unlocked(t)?;
+    let ti = track_index(tl, t.id)?;
+    let mut still = c.clone();
+    still.id = Uuid::new_v4();
+    still.source_in_us = c.source_in_us + c.source_advance(ctx.tb, frame - c.start);
+    still.start = frame;
+    still.duration = duration;
+    still.freeze = true;
+    still.muted = true;
+    still.link_id = None;
+    still.audio_fade_in = 0;
+    still.audio_fade_out = 0;
+    still.look.fade_in = 0;
+    still.look.fade_out = 0;
+    still.look.anim_in = Default::default();
+    still.look.anim_out = Default::default();
+    // Parte el clip (y su audio vinculado) en el cabezal y desplaza lo que viene detrás.
+    if frame > c.start {
+        split(tl, frame, Some(vec![clip_id]), ctx)?;
+    }
+    let movers = following_with_links(tl, ti, frame);
+    shift_clips(tl, &movers, duration)?;
+    let id = still.id;
+    tl.tracks[ti].clips.push(still);
+    Ok(OpOutcome::new("Congelar fotograma", vec![id]))
+}
+
+fn add_text_track(tl: &mut Timeline, name: String, items: Vec<TextItem>, look: Option<Look>) -> Result<OpOutcome> {
+    if items.is_empty() {
+        return err("No hay textos que añadir.");
+    }
+    let look = look.unwrap_or_default();
+    look.validate().map_err(AstraError::InvalidInput)?;
+    let id = add_track(tl, TrackKind::Video, None);
+    let ti = track_index(tl, id)?;
+    let n = name.trim();
+    if !n.is_empty() {
+        tl.tracks[ti].name = n.chars().take(80).collect();
+    }
+    let mut last_end = 0;
+    let mut items = items;
+    items.sort_by_key(|i| i.start);
+    let mut created = Vec::new();
+    for it in items {
+        // Se recortan los solapes (algunos archivos SRT los tienen).
+        let start = it.start.max(last_end).max(0);
+        let end = (it.start + it.duration).max(start + 1);
+        if end <= start {
+            continue;
+        }
+        let clip = Clip {
+            id: Uuid::new_v4(),
+            source: ClipSource::Text { text: sanitize_text(it.text) },
+            start,
+            duration: end - start,
+            source_in_us: 0,
+            speed: 1.0,
+            link_id: None,
+            enabled: true,
+            muted: false,
+            audio_detached: false,
+            volume: 1.0,
+            audio_fade_in: 0,
+            audio_fade_out: 0,
+            look: look.clone(),
+            freeze: false,
+        };
+        last_end = end;
+        created.push(clip.id);
+        tl.tracks[ti].clips.push(clip);
+    }
+    Ok(OpOutcome::new("Importar subtítulos", created))
+}
+
+fn remove_ranges(tl: &mut Timeline, track_id: Uuid, ranges: Vec<(Frame, Frame)>, label: Option<String>, ctx: &Ctx) -> Result<OpOutcome> {
+    let ti = track_index(tl, track_id)?;
+    ensure_unlocked(&tl.tracks[ti])?;
+    let mut ranges: Vec<(Frame, Frame)> = ranges.into_iter().filter(|(s, e)| e > s && *s >= 0).collect();
+    // De derecha a izquierda: los desplazamientos no afectan a los tramos pendientes.
+    ranges.sort_by_key(|r| std::cmp::Reverse(r.0));
+    let mut removed = 0;
+    for (s, e) in ranges {
+        for at in [e, s] {
+            let ids: Vec<Uuid> = tl.tracks[ti].clips.iter().filter(|c| c.start < at && at < c.end()).map(|c| c.id).collect();
+            if !ids.is_empty() {
+                split(tl, at, Some(ids), ctx)?;
+            }
+        }
+        let inside: Vec<Uuid> = tl.tracks[ti].clips.iter().filter(|c| c.start >= s && c.end() <= e).map(|c| c.id).collect();
+        if inside.is_empty() {
+            continue;
+        }
+        delete_clips(tl, &inside, true)?;
+        removed += 1;
+    }
+    if removed == 0 {
+        return err("No había nada que quitar en esos tramos.");
+    }
+    Ok(OpOutcome { label: label.unwrap_or_else(|| "Quitar tramos".into()), selection: vec![] })
 }

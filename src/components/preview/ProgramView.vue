@@ -6,7 +6,7 @@ import { useProject } from "@/stores/project";
 import { usePlayback } from "@/stores/playback";
 import { useJobs } from "@/stores/jobs";
 import { audibleClipsAt, audioFadeGain, clipEnd, mediaIdOf, sourceSecondsAt, textOf, visualItems, windowProgress, type VisualItem } from "@/lib/timeline";
-import { animate, colorMatrix, fitSize, hasColor, lookOf, matrixValues, mergeLook, transitionFrame } from "@/lib/look";
+import { animate, colorMatrix, fitSize, hasColor, lookOf, maskImage, matrixValues, mergeLook, transitionFrame } from "@/lib/look";
 import { displaySize } from "@/lib/format";
 import { textPreview } from "@/lib/textPreviews";
 import { mediaErrorReason, pickSource } from "@/lib/mediaSource";
@@ -187,6 +187,7 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
     vignette: color.vignette,
     dip,
     textUrl,
+    maskUrl: maskImage(look.mask, base[0] / base[1]),
   };
 }
 
@@ -201,7 +202,8 @@ const layerById = computed(() => new Map(layers.value.map((l) => [l.slot.clip.id
 function layerStyle(id: Uuid) {
   const l = layerById.value.get(id);
   if (!l) return {};
-  return { left: `${l.box.left}px`, top: `${l.box.top}px`, width: `${l.box.width}px`, height: `${l.box.height}px`, transform: l.transform, opacity: l.opacity };
+  const mask = l.maskUrl ? { maskImage: `url(${l.maskUrl})`, WebkitMaskImage: `url(${l.maskUrl})`, maskSize: "100% 100%", WebkitMaskSize: "100% 100%" } : {};
+  return { left: `${l.box.left}px`, top: `${l.box.top}px`, width: `${l.box.width}px`, height: `${l.box.height}px`, transform: l.transform, opacity: l.opacity, ...mask };
 }
 
 // --- Sincronización ---
@@ -228,7 +230,7 @@ function sync(f: number, playing: boolean) {
     if (covers) {
       const want = expectedTime(slot.clip, f, !playing);
       // Antes del principio del medio (transición): se queda en el primer fotograma.
-      const holding = sourceSecondsAt(slot.clip, f, tl.rate) < 0;
+      const holding = !!slot.clip.freeze || sourceSecondsAt(slot.clip, f, tl.rate) < 0;
       if (playing && !holding) {
         if (el.paused) {
           if (Math.abs(el.currentTime - want) > 0.04) el.currentTime = want;

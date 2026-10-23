@@ -16,6 +16,7 @@ export function usToFramesFloor(us: number, r: Rational): Frame {
 
 /** Segundo del medio de origen que se ve en el fotograma `frame` (centro del fotograma). */
 export function sourceSecondsAt(clip: Clip, frame: number, r: Rational): number {
+  if (clip.freeze) return clip.sourceInUs / 1e6;
   return clip.sourceInUs / 1e6 + ((frame - clip.start) / fpsOf(r)) * clip.speed;
 }
 

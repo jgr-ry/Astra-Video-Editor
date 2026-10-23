@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { EyeOff, Gauge, Link2, Sparkles, Type, Unlink, VolumeX } from "@lucide/vue";
+import { EyeOff, Gauge, Link2, Snowflake, Sparkles, Type, Unlink, VolumeX } from "@lucide/vue";
 import type { Clip, MediaItem, MediaRuntime, Track } from "@/lib/types";
 import { fileUrl } from "@/lib/api";
 import { formatDuration } from "@/lib/timecode";
@@ -137,8 +137,9 @@ const wave = computed(() => {
     <div class="label">
       <Type v-if="text" :size="11" class="ic" />
       <span class="name">{{ label }}</span>
-      <Gauge v-if="clip.speed !== 1" :size="11" class="ic" />
-      <span v-if="clip.speed !== 1" class="badge-speed num">{{ String(Math.round(clip.speed * 100) / 100).replace('.', ',') }}×</span>
+      <Snowflake v-if="clip.freeze" :size="11" class="ic" />
+      <Gauge v-if="clip.speed !== 1 && !clip.freeze" :size="11" class="ic" />
+      <span v-if="clip.speed !== 1 && !clip.freeze" class="badge-speed num">{{ String(Math.round(clip.speed * 100) / 100).replace('.', ',') }}×</span>
       <Sparkles v-if="styled" :size="11" class="ic" />
       <Link2 v-if="clip.linkId" :size="11" class="ic" />
       <VolumeX v-if="clip.muted || (track.kind === 'video' && clip.audioDetached && media?.info.audio)" :size="11" class="ic" />

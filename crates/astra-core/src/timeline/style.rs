@@ -184,6 +184,70 @@ impl ColorAdjust {
     }
 }
 
+/// Forma de la máscara de un clip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum MaskShape {
+    #[default]
+    None,
+    Rectangle,
+    Ellipse,
+}
+
+/// Máscara: solo se ve la parte del clip dentro de la forma (o fuera, si se invierte).
+/// Las medidas son fracciones del propio clip (antes de transformarlo).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Mask {
+    pub shape: MaskShape,
+    pub cx: f64,
+    pub cy: f64,
+    pub width: f64,
+    pub height: f64,
+    /// Borde suavizado, fracción del tamaño (0 = borde duro).
+    pub feather: f64,
+    pub invert: bool,
+}
+
+impl Default for Mask {
+    fn default() -> Self {
+        Self { shape: MaskShape::None, cx: 0.5, cy: 0.5, width: 0.6, height: 0.6, feather: 0.1, invert: false }
+    }
+}
+
+impl Mask {
+    pub fn is_none(&self) -> bool {
+        self.shape == MaskShape::None
+    }
+
+    /// Opacidad de la máscara en el punto `(u, v)` del clip (0–1 en cada eje).
+    pub fn alpha(&self, u: f64, v: f64) -> f64 {
+        let f = self.feather.clamp(0.0, 1.0);
+        let ramp = |d: f64| -> f64 {
+            // d: distancia normalizada (1 = borde de la forma).
+            if d <= 1.0 - f {
+                1.0
+            } else if d >= 1.0 {
+                0.0
+            } else {
+                (1.0 - d) / f
+            }
+        };
+        let hw = (self.width / 2.0).max(1e-6);
+        let hh = (self.height / 2.0).max(1e-6);
+        let a = match self.shape {
+            MaskShape::None => 1.0,
+            MaskShape::Ellipse => ramp((((u - self.cx) / hw).powi(2) + ((v - self.cy) / hh).powi(2)).sqrt()),
+            MaskShape::Rectangle => ramp(((u - self.cx) / hw).abs()) * ramp(((v - self.cy) / hh).abs()),
+        };
+        if self.invert && self.shape != MaskShape::None {
+            1.0 - a
+        } else {
+            a
+        }
+    }
+}
+
 /// Animación de entrada o salida de un clip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -464,6 +528,8 @@ pub struct Look {
     pub anim_in: Animation,
     #[serde(skip_serializing_if = "is_default")]
     pub anim_out: Animation,
+    #[serde(skip_serializing_if = "Mask::is_none")]
+    pub mask: Mask,
 }
 
 fn is_one(v: &f64) -> bool {
@@ -485,6 +551,7 @@ impl Default for Look {
             color: ColorAdjust::default(),
             anim_in: Animation::default(),
             anim_out: Animation::default(),
+            mask: Mask::default(),
         }
     }
 }
@@ -511,6 +578,10 @@ impl Look {
         }
         let c = &self.color;
         let ok = |v: f64, lo: f64, hi: f64| v.is_finite() && (lo..=hi).contains(&v);
+        let m = &self.mask;
+        if !(ok(m.cx, -1.0, 2.0) && ok(m.cy, -1.0, 2.0) && ok(m.width, 0.0, 3.0) && ok(m.height, 0.0, 3.0) && ok(m.feather, 0.0, 1.0)) {
+            return Err("La máscara está fuera de rango.".into());
+        }
         if !(ok(c.brightness, 0.0, 3.0)
             && ok(c.contrast, 0.0, 3.0)
             && ok(c.saturation, 0.0, 3.0)
@@ -588,6 +659,19 @@ mod tests {
         assert_eq!(mid.dip, Some((0.0, 1.0)));
         let w = transition_frame(TransitionKind::WipeRight, 0.25);
         assert_eq!(w.in_rect, (0.0, 0.0, 0.25, 1.0));
+    }
+
+    #[test]
+    fn masks_match_shared_reference_values() {
+        // Los mismos casos están en src/lib/look.test.ts.
+        let e = Mask { shape: MaskShape::Ellipse, cx: 0.5, cy: 0.5, width: 0.5, height: 0.5, feather: 0.2, invert: false };
+        assert_eq!(e.alpha(0.5, 0.5), 1.0);
+        assert!((e.alpha(0.7, 0.5) - 1.0).abs() < 1e-9, "dentro de la parte sólida (d = 0,8)");
+        assert!((e.alpha(0.725, 0.5) - 0.5).abs() < 1e-9, "a mitad del suavizado (d = 0,9)");
+        assert_eq!(e.alpha(0.9, 0.5), 0.0);
+        let r = Mask { shape: MaskShape::Rectangle, feather: 0.0, invert: true, ..e };
+        assert_eq!(r.alpha(0.5, 0.5), 0.0);
+        assert_eq!(r.alpha(0.1, 0.1), 1.0);
     }
 
     #[test]

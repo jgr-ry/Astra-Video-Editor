@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { animate, colorMatrix, fitSize, lookOf, NEUTRAL_COLOR, transitionFrame } from "./look";
+import { animate, colorMatrix, DEFAULT_MASK, fitSize, lookOf, maskAlpha, NEUTRAL_COLOR, transitionFrame } from "./look";
 
 const apply = (m: number[][], rgb: [number, number, number]) => [0, 1, 2].map((i) => m[i]![0]! * rgb[0] + m[i]![1]! * rgb[1] + m[i]![2]! * rgb[2] + m[i]![4]!);
 
@@ -46,5 +46,18 @@ describe("animaciones y transiciones", () => {
     expect(fitSize([1000, 1000], [1920, 1080], "contain")).toEqual([1080, 1080]);
     expect(fitSize([1000, 1000], [1920, 1080], "cover")).toEqual([1920, 1920]);
     expect(fitSize([1000, 1000], [1920, 1080], "stretch")).toEqual([1920, 1080]);
+  });
+});
+
+describe("máscaras (mismos casos que style.rs)", () => {
+  it("elipse con suavizado y rectángulo invertido", () => {
+    const e = { ...DEFAULT_MASK, shape: "ellipse" as const, width: 0.5, height: 0.5, feather: 0.2 };
+    expect(maskAlpha(e, 0.5, 0.5)).toBe(1);
+    expect(maskAlpha(e, 0.7, 0.5)).toBeCloseTo(1, 9);
+    expect(maskAlpha(e, 0.725, 0.5)).toBeCloseTo(0.5, 9);
+    expect(maskAlpha(e, 0.9, 0.5)).toBe(0);
+    const r = { ...e, shape: "rectangle" as const, feather: 0, invert: true };
+    expect(maskAlpha(r, 0.5, 0.5)).toBe(0);
+    expect(maskAlpha(r, 0.1, 0.1)).toBe(1);
   });
 });

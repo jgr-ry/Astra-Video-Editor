@@ -96,6 +96,21 @@ pub fn apply_vignette(buf: &mut [u8], width: u32, height: u32, strength: f64) {
     });
 }
 
+/// Multiplica el alfa por la máscara (coordenadas del propio clip).
+pub fn apply_mask(buf: &mut [u8], width: u32, height: u32, mask: &crate::timeline::style::Mask) {
+    if mask.is_none() {
+        return;
+    }
+    let (w, h) = (width as f64, height as f64);
+    parallel_rows(buf, width as usize * 4, |y, row| {
+        let v = (y as f64 + 0.5) / h;
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let a = mask.alpha((x as f64 + 0.5) / w, v);
+            px[3] = (px[3] as f64 * a).round() as u8;
+        }
+    });
+}
+
 /// Desenfoque gaussiano de una imagen RGBA (en premultiplicado, para no oscurecer bordes).
 pub fn blur_rgba(buf: &mut [u8], width: u32, height: u32, sigma: f64) {
     if sigma < 0.3 {

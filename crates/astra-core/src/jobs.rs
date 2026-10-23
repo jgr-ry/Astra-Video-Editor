@@ -28,6 +28,8 @@ pub enum JobKind {
     Collect,
     Relink,
     Export,
+    /// Análisis automático (sonoridad, silencios, cambios de plano).
+    Analyze,
 }
 
 /// Grupo de concurrencia en el que espera turno un trabajo.
@@ -42,7 +44,7 @@ enum SlotGroup {
 impl JobKind {
     fn slot_group(self) -> Option<SlotGroup> {
         match self {
-            JobKind::Thumbnail | JobKind::Waveform | JobKind::Filmstrip | JobKind::Proxy => Some(SlotGroup::Heavy),
+            JobKind::Thumbnail | JobKind::Waveform | JobKind::Filmstrip | JobKind::Proxy | JobKind::Analyze => Some(SlotGroup::Heavy),
             JobKind::Export => Some(SlotGroup::Export),
             _ => None,
         }

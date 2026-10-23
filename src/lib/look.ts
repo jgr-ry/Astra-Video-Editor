@@ -2,11 +2,12 @@
 // la exportación (crates/astra-core/src/timeline/style.rs y render/layer.rs);
 // las pruebas de ambos lados comparten valores de referencia.
 
-import type { Animation, AnimKind, ColorAdjust, Fit, Look, LookData, TextSpec, Transform, TransitionKind } from "./types";
+import type { Animation, AnimKind, ColorAdjust, Fit, Look, LookData, Mask, TextSpec, Transform, TransitionKind } from "./types";
 
 export const NEUTRAL_TRANSFORM: Transform = { x: 0, y: 0, scale: 1, rotation: 0, flipH: false, flipV: false };
 export const NEUTRAL_COLOR: ColorAdjust = { brightness: 1, contrast: 1, saturation: 1, temperature: 0, tint: 0, hue: 0, sepia: 0, blur: 0, vignette: 0 };
 const NO_ANIM: Animation = { kind: "none", frames: 0 };
+export const DEFAULT_MASK: Mask = { shape: "none", cx: 0.5, cy: 0.5, width: 0.6, height: 0.6, feather: 0.1, invert: false };
 
 /** Fusiona un parche de aspecto (los objetos anidados se combinan). */
 export function mergeLook(base: LookData | undefined, patch: LookData): LookData {
@@ -29,7 +30,50 @@ export function lookOf(d: LookData | undefined): Look {
     color: { ...NEUTRAL_COLOR, ...d?.color },
     animIn: { ...NO_ANIM, ...d?.animIn },
     animOut: { ...NO_ANIM, ...d?.animOut },
+    mask: { ...DEFAULT_MASK, ...d?.mask },
   };
+}
+
+/** Opacidad de la máscara en el punto (u, v) del clip (igual que `Mask::alpha`). */
+export function maskAlpha(m: Mask, u: number, v: number): number {
+  const f = Math.min(1, Math.max(0, m.feather));
+  const ramp = (d: number) => (d <= 1 - f ? 1 : d >= 1 ? 0 : (1 - d) / f);
+  const hw = Math.max(1e-6, m.width / 2);
+  const hh = Math.max(1e-6, m.height / 2);
+  let a = 1;
+  if (m.shape === "ellipse") a = ramp(Math.hypot((u - m.cx) / hw, (v - m.cy) / hh));
+  else if (m.shape === "rectangle") a = ramp(Math.abs((u - m.cx) / hw)) * ramp(Math.abs((v - m.cy) / hh));
+  return m.invert && m.shape !== "none" ? 1 - a : a;
+}
+
+const maskCache = new Map<string, string>();
+
+/** Imagen (data URL) de la máscara para `mask-image`, calculada con `maskAlpha`. */
+export function maskImage(m: Mask, aspect: number): string | null {
+  if (m.shape === "none" || typeof document === "undefined") return null;
+  const w = 256;
+  const h = Math.max(8, Math.min(1024, Math.round(w / Math.max(0.05, aspect))));
+  const key = `${JSON.stringify(m)}|${w}x${h}`;
+  const hit = maskCache.get(key);
+  if (hit) return hit;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  const img = ctx.createImageData(w, h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      img.data[i] = img.data[i + 1] = img.data[i + 2] = 255;
+      img.data[i + 3] = Math.round(maskAlpha(m, (x + 0.5) / w, (y + 0.5) / h) * 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const url = canvas.toDataURL("image/png");
+  if (maskCache.size > 64) maskCache.clear();
+  maskCache.set(key, url);
+  return url;
 }
 
 export function hasColor(c: ColorAdjust): boolean {

@@ -417,9 +417,10 @@ struct ActiveLayer {
     h: u32,
     /// Encuadre (antes de la escala del usuario), en píxeles del lienzo.
     base: (f64, f64),
-    /// Procesado por fotograma (vídeos): matriz de color y viñeta.
+    /// Procesado por fotograma (vídeos): matriz de color, viñeta y máscara.
     matrix: Option<ColorMatrix>,
     vignette: f64,
+    mask: crate::timeline::style::Mask,
     scratch: Vec<u8>,
 }
 
@@ -448,13 +449,16 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
         (((base.0 * scale).round() as u32).clamp(1, 8192), ((base.1 * scale).round() as u32).clamp(1, 8192))
     };
     let blur_sigma = look.color.blur * canvas.1 as f64 * scale;
+    let mask = look.mask;
     let finish_still = |mut px: Vec<u8>, w: u32, h: u32| -> Vec<u8> {
         if let Some(m) = &matrix {
             layer::apply_color(&mut px, w, m);
         }
         layer::apply_vignette(&mut px, w, h, vignette);
+        layer::apply_mask(&mut px, w, h, &mask);
         px
     };
+    let none = crate::timeline::style::Mask::default();
     match &seg.source {
         VisualSource::File { path, is_image, display } => {
             let base = layer::fit_size(*display, canvas, look.fit);
@@ -462,11 +466,11 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
             if *is_image {
                 let px = decode_still(tools, path, w, h, &look, blur_sigma, cancel)?;
                 let px = finish_still(px, w, h);
-                Ok(ActiveLayer { seg, source: LayerSource::Still(px), w, h, base, matrix: None, vignette: 0.0, scratch: Vec::new() })
+                Ok(ActiveLayer { seg, source: LayerSource::Still(px), w, h, base, matrix: None, vignette: 0.0, mask: none, scratch: Vec::new() })
             } else {
                 let path = path.clone();
                 let stream = FrameStream::spawn(tools, &path, &seg, (w, h), rate, blur_sigma)?;
-                Ok(ActiveLayer { seg, source: LayerSource::Stream(stream), w, h, base, matrix, vignette, scratch: Vec::new() })
+                Ok(ActiveLayer { seg, source: LayerSource::Stream(stream), w, h, base, matrix, vignette, mask, scratch: Vec::new() })
             }
         }
         VisualSource::Text(spec) => {
@@ -478,7 +482,7 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
             layer::blur_rgba(&mut px, w, h, blur_sigma);
             let px = finish_still(px, w, h);
             let base = (w as f64 / scale, h as f64 / scale);
-            Ok(ActiveLayer { seg, source: LayerSource::Still(px), w, h, base, matrix: None, vignette: 0.0, scratch: Vec::new() })
+            Ok(ActiveLayer { seg, source: LayerSource::Still(px), w, h, base, matrix: None, vignette: 0.0, mask: none, scratch: Vec::new() })
         }
     }
 }
@@ -532,13 +536,14 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
             LayerSource::Still(px) => layer::draw(canvas, px, w, h, &placement),
             LayerSource::Stream(stream) => {
                 let px = stream.next(cancel)?;
-                if layer.matrix.is_some() || layer.vignette > 0.0 {
+                if layer.matrix.is_some() || layer.vignette > 0.0 || !layer.mask.is_none() {
                     layer.scratch.clear();
                     layer.scratch.extend_from_slice(px);
                     if let Some(m) = &layer.matrix {
                         layer::apply_color(&mut layer.scratch, w, m);
                     }
                     layer::apply_vignette(&mut layer.scratch, w, h, layer.vignette);
+                    layer::apply_mask(&mut layer.scratch, w, h, &layer.mask);
                     layer::draw(canvas, &layer.scratch, w, h, &placement);
                 } else {
                     layer::draw(canvas, px, w, h, &placement);
@@ -668,6 +673,20 @@ impl Drop for Encoder {
             let _ = c.wait();
         }
     }
+}
+
+/// Compone un único fotograma (el primero de `plan`) y devuelve sus píxeles RGBA.
+pub fn render_still(tools: &FfmpegTools, plan: &RenderPlan, size: (u32, u32), rate: Rational, cancel: &CancelToken) -> Result<Vec<u8>> {
+    let mut canvas = Canvas::new(size.0, size.1);
+    let mut layers: Vec<ActiveLayer> = Vec::new();
+    for seg in plan.video.iter().filter(|s| s.out_start == 0 && s.frames > 0) {
+        layers.push(open_layer(tools, seg.clone(), size, rate, cancel)?);
+    }
+    layers.sort_by_key(|l| l.seg.z);
+    for layer in layers.iter_mut() {
+        draw_layer(&mut canvas, layer, 0, cancel)?;
+    }
+    Ok(canvas.data)
 }
 
 fn render_video(tools: &FfmpegTools, spec: &ExportSpec, mix: &Path, output: &Path, cancel: &CancelToken, progress: &dyn Fn(i64)) -> Result<()> {

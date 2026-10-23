@@ -136,6 +136,18 @@ export interface Animation {
   frames: Frame;
 }
 
+export type MaskShape = "none" | "rectangle" | "ellipse";
+
+export interface Mask {
+  shape: MaskShape;
+  cx: number;
+  cy: number;
+  width: number;
+  height: number;
+  feather: number;
+  invert: boolean;
+}
+
 /** Aspecto de un clip tal y como llega del núcleo (los valores neutros se omiten). */
 export interface LookData {
   fit?: Fit;
@@ -146,6 +158,7 @@ export interface LookData {
   color?: Partial<ColorAdjust>;
   animIn?: Partial<Animation>;
   animOut?: Partial<Animation>;
+  mask?: Partial<Mask>;
 }
 
 /** Aspecto con todos los valores (ver `lookOf`). */
@@ -158,6 +171,7 @@ export interface Look {
   color: ColorAdjust;
   animIn: Animation;
   animOut: Animation;
+  mask: Mask;
 }
 
 export type TextAlign = "left" | "center" | "right";
@@ -228,6 +242,7 @@ export interface Clip {
   audioFadeIn?: Frame;
   audioFadeOut?: Frame;
   look?: LookData;
+  freeze?: boolean;
 }
 
 export interface Track {
@@ -299,6 +314,8 @@ export type TimelineOp =
   | { op: "addTransition"; leftClipId: Uuid; rightClipId: Uuid; kind: TransitionKind; frames: Frame }
   | { op: "updateTransition"; transitionId: Uuid; kind?: TransitionKind; frames?: Frame }
   | { op: "removeTransition"; transitionId: Uuid }
+  | { op: "freezeFrame"; clipId: Uuid; frame: Frame; duration: Frame }
+  | { op: "splitAt"; clipId: Uuid; frames: Frame[]; label?: string }
   | { op: "separateAudio"; clipIds: Uuid[] }
   | { op: "link"; clipIds: Uuid[] }
   | { op: "unlink"; clipIds: Uuid[] }
@@ -407,7 +424,7 @@ export interface CacheInfo {
   bytes: number;
 }
 
-export type JobKind = "import" | "thumbnail" | "waveform" | "filmstrip" | "proxy" | "collect" | "relink" | "export";
+export type JobKind = "import" | "thumbnail" | "waveform" | "filmstrip" | "proxy" | "collect" | "relink" | "export" | "analyze";
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
 export interface ErrorPayload {

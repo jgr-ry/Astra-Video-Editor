@@ -2,7 +2,7 @@
 //! la lógica vive en el núcleo, donde está probada.
 
 use crate::AppState;
-use astra_core::editor::{CacheInfo, Capabilities, ExportStarted, OpenReport, TextPreview, TimelineEditResult};
+use astra_core::editor::{CacheInfo, Capabilities, ExportStarted, OpenReport, SubtitleExport, TextPreview, TimelineEditResult};
 use astra_core::timeline::style::TextSpec;
 use astra_core::render::presets::ExportOption;
 use astra_core::render::{ExportCheck, ExportSettings};
@@ -253,6 +253,45 @@ pub fn timeline_edit(app: AppHandle, state: State<AppState>, op: TimelineOp) -> 
             r
         })
         .map_err(err)
+}
+
+// --- Subtítulos y herramientas automáticas ---------------------------------------
+
+#[tauri::command]
+pub async fn import_subtitles(app: AppHandle, state: State<'_, AppState>, path: PathBuf) -> CmdResult<TimelineEditResult> {
+    state
+        .editor
+        .import_subtitles(&path)
+        .map(|mut r| {
+            r.snapshot = deliver(&app, r.snapshot);
+            r
+        })
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn export_subtitles(state: State<'_, AppState>, track_id: Option<Uuid>, path: PathBuf) -> CmdResult<SubtitleExport> {
+    state.editor.export_subtitles(track_id, &path).map_err(err)
+}
+
+#[tauri::command]
+pub fn normalize_audio(state: State<AppState>, clip_ids: Vec<Uuid>, target_lufs: f64) -> CmdResult<JobId> {
+    state.editor.normalize_audio(clip_ids, target_lufs).map_err(err)
+}
+
+#[tauri::command]
+pub fn remove_silences(state: State<AppState>, clip_id: Uuid, threshold_db: f64, min_silence: f64) -> CmdResult<JobId> {
+    state.editor.remove_silences(clip_id, threshold_db, min_silence).map_err(err)
+}
+
+#[tauri::command]
+pub fn split_scenes(state: State<AppState>, clip_id: Uuid, threshold: f64) -> CmdResult<JobId> {
+    state.editor.split_scenes(clip_id, threshold).map_err(err)
+}
+
+#[tauri::command]
+pub async fn capture_frame(state: State<'_, AppState>, frame: i64, path: PathBuf) -> CmdResult<PathBuf> {
+    state.editor.capture_frame(frame, &path).map_err(err)
 }
 
 // --- Textos -----------------------------------------------------------------------

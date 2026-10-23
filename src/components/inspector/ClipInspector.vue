@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { AudioLines, Film, Image as ImageIcon, Scissors, SquareSplitVertical, Trash2, Type, Volume2, VolumeX } from "@lucide/vue";
+import { AudioLines, AudioWaveform, Film, Image as ImageIcon, Scissors, ScissorsLineDashed, Snowflake, SquareSplitVertical, Trash2, Type, Volume2, VolumeX, Wand2 } from "@lucide/vue";
+import * as flows from "@/lib/workflows";
 import type { Clip, MediaItem, Track } from "@/lib/types";
 import { clipEnd, framesToUs, mediaIdOf, textOf } from "@/lib/timeline";
 import InspectorVideo from "./InspectorVideo.vue";
@@ -151,6 +152,30 @@ function onDbKey(e: KeyboardEvent) {
   (e.target as HTMLInputElement).blur();
 }
 
+const videoClip = computed(() => {
+  const s = single.value ?? props.items.find((x) => x.track.kind === "video") ?? null;
+  return s && s.track.kind === "video" && mediaOf(s.clip)?.kind === "video" && !s.clip.freeze ? s.clip : null;
+});
+const canFreeze = computed(() => !!videoClip.value && tl.playhead >= videoClip.value.start && tl.playhead < clipEnd(videoClip.value));
+const busyTool = ref(false);
+async function tool(run: () => Promise<void>) {
+  busyTool.value = true;
+  try {
+    await run();
+  } finally {
+    busyTool.value = false;
+  }
+}
+const LOUDNESS = [
+  { lufs: -14, label: "Redes sociales (−14 LUFS)" },
+  { lufs: -16, label: "Voz y pódcast (−16 LUFS)" },
+  { lufs: -23, label: "Televisión (−23 LUFS)" },
+];
+const loudness = ref(-16);
+const normalize = () => tool(() => flows.normalizeAudio(audioIds.value, loudness.value));
+const removeSilences = () => single.value && tool(() => flows.removeSilences(single.value!.clip.id));
+const splitScenes = () => videoClip.value && tool(() => flows.splitScenes(videoClip.value!.id));
+
 const canSplit = computed(() => props.items.some((x) => tl.playhead > x.clip.start && tl.playhead < clipEnd(x.clip)));
 const canSeparate = computed(() =>
   props.items.some(({ track, clip }) => track.kind === "video" && !clip.audioDetached && !!mediaOf(clip)?.info.audio),
@@ -248,6 +273,19 @@ function showInLibrary() {
         </div>
         <p class="hint faint">Puedes subirlo hasta +12 dB por encima del original.</p>
       </section>
+      <section class="group tools-audio">
+        <h3>Herramientas automáticas</h3>
+        <div class="row-tool">
+          <select v-model.number="loudness" class="select" aria-label="Sonoridad objetivo">
+            <option v-for="l in LOUDNESS" :key="l.lufs" :value="l.lufs">{{ l.label }}</option>
+          </select>
+          <button type="button" class="btn small" :disabled="busyTool" @click="normalize"><AudioWaveform :size="14" />Normalizar</button>
+        </div>
+        <button v-if="single" type="button" class="btn small" :disabled="busyTool" @click="removeSilences">
+          <ScissorsLineDashed :size="14" />Quitar silencios
+        </button>
+        <p class="hint faint">Se analiza el sonido en tu equipo. Puedes deshacer el resultado con Ctrl+Z.</p>
+      </section>
       <section class="group fades">
         <h3>Fundidos de sonido</h3>
         <SliderField
@@ -278,6 +316,19 @@ function showInLibrary() {
     <section class="group actions">
       <button type="button" class="btn small" :disabled="!canSplit" @click="tl.split()"><Scissors :size="14" />Dividir</button>
       <button v-if="canSeparate" type="button" class="btn small" @click="tl.edit({ op: 'separateAudio', clipIds: ids })"><SquareSplitVertical :size="14" />Separar audio</button>
+      <button
+        v-if="videoClip"
+        type="button"
+        class="btn small"
+        :disabled="!canFreeze"
+        title="Inserta 2 s del fotograma del cabezal como imagen fija"
+        @click="tl.edit({ op: 'freezeFrame', clipId: videoClip!.id, frame: tl.playhead, duration: Math.round(2 * tl.fps) })"
+      >
+        <Snowflake :size="14" />Congelar fotograma
+      </button>
+      <button v-if="videoClip" type="button" class="btn small" :disabled="busyTool" title="Divide el clip en cada cambio de plano" @click="splitScenes">
+        <Wand2 :size="14" />Dividir por planos
+      </button>
       <button type="button" class="btn small del" @click="tl.remove(false)"><Trash2 :size="14" />Eliminar</button>
     </section>
   </div>
@@ -327,9 +378,28 @@ h2 {
   margin: 0 14px 12px;
 }
 
-.fades {
+.fades,
+.tools-audio {
   display: grid;
   gap: 8px;
+}
+
+.row-tool {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+}
+
+.row-tool .select {
+  height: 26px;
+  font-size: var(--fs-12);
+}
+
+.tools-audio .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 6px;
 }
 
 .tabs button {

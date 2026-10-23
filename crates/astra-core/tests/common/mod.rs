@@ -54,6 +54,14 @@ const RECIPES: &[(&str, &[&str])] = &[
     // Colores planos para comprobar mezclas y ajustes de color con exactitud.
     ("red_2s.mp4", &["-f", "lavfi", "-i", "color=c=0xe02020:s=320x180:r=30:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast"]),
     ("blue_2s.mp4", &["-f", "lavfi", "-i", "color=c=0x2040e0:s=320x180:r=30:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast"]),
+    // Voz con una pausa de 1,5 s (para quitar silencios).
+    ("speech_gaps.wav", &["-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*440*t)*(lt(t\\,1)+gt(t\\,2.5)):s=48000:d=4", "-c:a", "pcm_s16le"]),
+    // Dos planos de 1 s (para detectar cambios de plano).
+    ("two_scenes.mp4", &[
+        "-f", "lavfi", "-i", "color=c=0xe02020:s=320x180:r=30:d=1",
+        "-f", "lavfi", "-i", "testsrc=s=320x180:r=30:d=1",
+        "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast",
+    ]),
 ];
 
 static FIXTURES: OnceLock<Fixtures> = OnceLock::new();

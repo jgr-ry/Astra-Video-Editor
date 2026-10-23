@@ -60,8 +60,11 @@ Las claves usan `camelCase`.
               "color": { "brightness": 1.05, "contrast": 1.1, "saturation": 1.2, "temperature": 0.2,
                          "tint": 0, "hue": 0, "sepia": 0, "blur": 0, "vignette": 0.3 },
               "animIn": { "kind": "slideLeft", "frames": 15 },
-              "animOut": { "kind": "fade", "frames": 10 }
-            }
+              "animOut": { "kind": "fade", "frames": 10 },
+              "mask": { "shape": "ellipse", "cx": 0.5, "cy": 0.5, "width": 0.6, "height": 0.6,
+                        "feather": 0.1, "invert": false }   // fracciones del propio clip
+            },
+            "freeze": false           // fotograma congelado (muestra siempre sourceInUs, sin sonido)
           },
           {
             "id": "…",

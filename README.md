@@ -11,8 +11,8 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
 | 2. Edición real | Línea de tiempo multipista, recorte, división, ripple, deshacer | Hecha |
 | 3. Exportación | Render con FFmpeg, perfiles, progreso y cancelación | Hecha |
 | 4. Herramientas creativas | Transformaciones, transiciones, efectos, títulos, audio, color | Hecha |
-| 5. Funciones avanzadas | Máscaras, subtítulos, IA local opcional | En desarrollo |
-| 6. Estabilización | Instalador, actualizaciones, documentación de usuario | Pendiente |
+| 5. Funciones avanzadas | Máscaras, subtítulos, herramientas automáticas locales | Hecha |
+| 6. Estabilización | Instalador, actualizaciones, documentación de usuario | En desarrollo |
 
 ## Qué hace ya
 
@@ -54,6 +54,13 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
   saturación, temperatura, matiz, tono y sepia, desenfoque y viñeta.
 - **Animaciones** de entrada y salida (aparecer, deslizar, zoom, Ken Burns) y fundidos.
 - **Velocidad** de 0,1× a 16× manteniendo el tono del sonido; fundidos de sonido.
+- **Máscaras** rectangulares y elípticas con borde suavizado e inversión.
+- **Congelar fotograma**, **capturar fotograma** como PNG (se añade a la biblioteca) y
+  **medidor de nivel** de audio en el monitor.
+- **Subtítulos**: importar SRT o WebVTT como textos editables y exportarlos como SRT.
+- **Herramientas automáticas** (todo en el equipo, con FFmpeg): normalizar el volumen a
+  una sonoridad objetivo (EBU R128), quitar silencios cerrando los huecos y dividir un
+  vídeo por cambios de plano. Cada una se deshace en un paso.
 - La vista previa y la exportación usan las mismas fórmulas, comprobadas con pruebas.
 - **Inspector del clip** con pestañas Texto, Vídeo, Color y Audio.
 - **Exportación**: MP4 (H.264 o HEVC), WebM (VP9), MOV (ProRes 422) y solo audio (M4A,

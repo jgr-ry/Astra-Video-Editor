@@ -183,6 +183,7 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
             if let Some(m) = media_item {
                 let wants_audio = !track.muted
                     && !clip.muted
+                    && !clip.freeze
                     && m.info.audio.is_some()
                     && match track.kind {
                         TrackKind::Video => !clip.audio_detached && m.kind == MediaKind::Video,
@@ -232,9 +233,12 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
             if to <= from {
                 continue;
             }
-            let mut source_start_us = clip.source_in_us + tb.source_span_us(from - clip.start, clip.speed);
+            let mut source_start_us = clip.source_in_us + clip.source_advance(tb, from - clip.start);
             let mut hold_head = 0;
-            if source_start_us < 0 {
+            if clip.freeze {
+                // Se decodifica un único fotograma y se repite.
+                hold_head = (to - from - 1).max(0);
+            } else if source_start_us < 0 {
                 hold_head = tb.us_to_frames_round((-source_start_us as f64 / clip.speed).round() as i64);
                 source_start_us = 0;
             }

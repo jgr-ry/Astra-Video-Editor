@@ -43,6 +43,8 @@ const menus = computed<Array<{ id: string; label: string; items: MenuItem[] }>>(
         { id: "export", label: "Exportar…", shortcut: "Ctrl+E", disabled: !open, separatorBefore: true, run: () => (ui.exportOpen = true) },
         { id: "import", label: "Importar medios…", shortcut: "Ctrl+I", disabled: !open, separatorBefore: true, run: () => void flows.importDialog() },
         { id: "importdir", label: "Importar carpeta…", disabled: !open, run: () => void flows.importFolderDialog() },
+        { id: "subs-in", label: "Importar subtítulos (SRT, VTT)…", disabled: !open, run: () => void flows.importSubtitlesDialog() },
+        { id: "subs-out", label: "Exportar subtítulos (SRT)…", disabled: !open, run: () => void flows.exportSubtitlesDialog() },
         { id: "collect", label: "Recopilar medios en la carpeta del proyecto…", disabled: !open || !project.media.length, run: () => void flows.collectMedia() },
         { id: "close", label: "Cerrar proyecto", shortcut: "Ctrl+W", disabled: !open, separatorBefore: true, run: () => void flows.closeProject() },
       ],

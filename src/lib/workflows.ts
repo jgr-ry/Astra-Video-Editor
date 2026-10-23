@@ -354,3 +354,61 @@ export async function collectMedia(): Promise<void> {
     useNotices().error(e, "No se pudieron recopilar los medios");
   }
 }
+
+// --- Subtítulos, capturas y herramientas automáticas -------------------------------
+
+export async function importSubtitlesDialog(): Promise<void> {
+  const file = await openDialog({ title: "Importar subtítulos", multiple: false, directory: false, filters: [{ name: "Subtítulos", extensions: ["srt", "vtt"] }] });
+  if (typeof file !== "string") return;
+  try {
+    const r = await api.importSubtitles(file);
+    useProject().apply(r.snapshot);
+    const { useTimeline } = await import("@/stores/timeline");
+    useTimeline().monitor = "program";
+    useNotices().push({ level: "success", title: `${r.outcome.selection.length} subtítulos importados`, detail: "Están en una pista nueva; edítalos como cualquier texto." });
+  } catch (e) {
+    useNotices().error(e, "No se pudieron importar los subtítulos");
+  }
+}
+
+export async function exportSubtitlesDialog(): Promise<void> {
+  const project = useProject();
+  const name = project.project?.name ?? "Subtítulos";
+  const path = await saveDialog({ title: "Exportar subtítulos", defaultPath: `${name}.srt`, filters: [{ name: "SubRip (SRT)", extensions: ["srt"] }] });
+  if (!path) return;
+  try {
+    const r = await api.exportSubtitles(path);
+    useNotices().push({ level: "success", title: `${r.count} subtítulos exportados`, detail: r.path, action: { label: "Mostrar en la carpeta", run: () => void revealInFolder(r.path) } });
+  } catch (e) {
+    useNotices().error(e, "No se pudieron exportar los subtítulos");
+  }
+}
+
+/** Guarda el fotograma del cabezal como PNG y lo añade a la biblioteca. */
+export async function captureFrameDialog(frame: number, label: string): Promise<void> {
+  const project = useProject();
+  const base = `${project.project?.name ?? "Captura"} ${label.replace(/:/g, "-")}`;
+  const path = await saveDialog({ title: "Guardar captura del fotograma", defaultPath: `${base}.png`, filters: [{ name: "Imagen PNG", extensions: ["png"] }] });
+  if (!path) return;
+  try {
+    const out = await api.captureFrame(frame, path);
+    await importPaths([out]);
+    useNotices().push({ level: "success", title: "Captura guardada", detail: "También se ha añadido a la biblioteca.", action: { label: "Mostrar en la carpeta", run: () => void revealInFolder(out) } });
+  } catch (e) {
+    useNotices().error(e, "No se pudo capturar el fotograma");
+  }
+}
+
+async function runTool(start: () => Promise<Uuid>, title: string): Promise<void> {
+  try {
+    const id = await start();
+    const done = await useJobs().whenFinished(id);
+    if (done.state === "failed") useNotices().push({ level: "error", title, detail: done.error?.message ?? null });
+  } catch (e) {
+    useNotices().error(e, title);
+  }
+}
+
+export const normalizeAudio = (clipIds: Uuid[], targetLufs: number) => runTool(() => api.normalizeAudio(clipIds, targetLufs), "No se pudo normalizar el volumen");
+export const removeSilences = (clipId: Uuid, thresholdDb = -38, minSilence = 0.6) => runTool(() => api.removeSilences(clipId, thresholdDb, minSilence), "No se pudieron quitar los silencios");
+export const splitScenes = (clipId: Uuid, threshold = 0.3) => runTool(() => api.splitScenes(clipId, threshold), "No se pudieron detectar los planos");

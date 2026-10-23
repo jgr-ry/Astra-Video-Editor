@@ -37,4 +37,6 @@ export interface LayerView {
   vignette: number;
   dip: { color: number; alpha: number } | null;
   textUrl: string | null;
+  /** Imagen de la máscara (`mask-image`), si la hay. */
+  maskUrl: string | null;
 }

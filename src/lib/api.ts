@@ -104,6 +104,14 @@ export const api = {
   // Línea de tiempo
   timelineEdit: (op: TimelineOp) => call<TimelineEditResult>("timeline_edit", { op }),
 
+  // Subtítulos y herramientas automáticas
+  importSubtitles: (path: string) => call<TimelineEditResult>("import_subtitles", { path }),
+  exportSubtitles: (path: string, trackId: Uuid | null = null) => call<{ path: string; count: number }>("export_subtitles", { path, trackId }),
+  normalizeAudio: (clipIds: Uuid[], targetLufs: number) => call<Uuid>("normalize_audio", { clipIds, targetLufs }),
+  removeSilences: (clipId: Uuid, thresholdDb: number, minSilence: number) => call<Uuid>("remove_silences", { clipId, thresholdDb, minSilence }),
+  splitScenes: (clipId: Uuid, threshold: number) => call<Uuid>("split_scenes", { clipId, threshold }),
+  captureFrame: (frame: number, path: string) => call<string>("capture_frame", { frame, path }),
+
   // Textos
   textPreview: (text: TextSpec, frameHeight: number) => call<TextPreview>("text_preview", { text, frameHeight }),
 

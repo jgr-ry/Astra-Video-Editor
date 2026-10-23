@@ -79,6 +79,18 @@ pub fn normalized_output(path: &Path, format: ExportFormat) -> PathBuf {
     }
 }
 
+/// Ruta con extensión `.png`.
+pub fn normalized_png(path: &Path) -> PathBuf {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some(e) if e.eq_ignore_ascii_case("png") => path.to_path_buf(),
+        _ => {
+            let mut p = path.as_os_str().to_owned();
+            p.push(".png");
+            PathBuf::from(p)
+        }
+    }
+}
+
 const KNOWN_EXTENSIONS: &[&str] = &["mp4", "mov", "webm", "mkv", "m4v", "avi", "m4a", "mp3", "wav", "aac", "flac", "ogg"];
 
 fn same_file(a: &Path, b: &Path) -> bool {

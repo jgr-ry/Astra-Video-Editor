@@ -134,6 +134,9 @@ pub struct Clip {
     /// Encuadre, transformación, opacidad, color y animaciones.
     #[serde(default, skip_serializing_if = "Look::is_neutral")]
     pub look: Look,
+    /// Fotograma congelado: muestra siempre el fotograma de `source_in_us`, sin sonido.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub freeze: bool,
 }
 
 fn is_zero(v: &Frame) -> bool {
@@ -150,6 +153,16 @@ impl Clip {
         match &self.source {
             ClipSource::Media { media_id } => Some(*media_id),
             ClipSource::Text { .. } => None,
+        }
+    }
+
+    /// Material de origen (µs) que avanza el clip en `frames` fotogramas
+    /// (cero en un fotograma congelado).
+    pub fn source_advance(&self, tb: TimeBase, frames: Frame) -> i64 {
+        if self.freeze {
+            0
+        } else {
+            tb.source_span_us(frames, self.speed)
         }
     }
 
@@ -449,7 +462,7 @@ impl Timeline {
                 if let Some(total) = limits.duration_us {
                     // Margen de medio fotograma por la conversión fotogramas ↔ µs.
                     let slack = tb.frames_to_us(1) / 2 + 1;
-                    if c.source_in_us + tb.source_span_us(c.duration, c.speed) > total + slack {
+                    if c.source_in_us + c.source_advance(tb, c.duration) > total + slack {
                         return bad("El clip es más largo que su medio de origen.".into());
                     }
                 }

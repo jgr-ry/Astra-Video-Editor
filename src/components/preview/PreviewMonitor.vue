@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue"
 import {
   ChevronFirst,
   ChevronLast,
+  Camera,
   Expand,
   Frame,
   LoaderCircle,
@@ -17,7 +18,7 @@ import {
 } from "@lucide/vue";
 import { logError } from "@/lib/log";
 import { combo, isTyping, modalOpen } from "@/lib/keys";
-import { frameAt, formatFps, secondsForFrame } from "@/lib/timecode";
+import { frameAt, formatFps, formatTimecode, secondsForFrame } from "@/lib/timecode";
 import { displaySize } from "@/lib/format";
 import { mediaErrorReason, pickSource } from "@/lib/mediaSource";
 import type { Rational } from "@/lib/types";
@@ -31,6 +32,7 @@ import { usePlayback } from "@/stores/playback";
 import Timecode from "./Timecode.vue";
 import Scrubber from "./Scrubber.vue";
 import ProgramView from "./ProgramView.vue";
+import AudioMeter from "./AudioMeter.vue";
 import WaveformCanvas from "@/components/common/WaveformCanvas.vue";
 import AstraMark from "@/components/shell/AstraMark.vue";
 
@@ -453,6 +455,17 @@ const canPreferProxy = computed(() =>
           <button type="button" :aria-pressed="zoom === 'fill'" title="Rellenar el monitor" @click="zoom = 'fill'">Rellenar</button>
           <button type="button" :aria-pressed="zoom === 'actual'" title="Tamaño real (1:1 píxeles)" @click="zoom = 'actual'">100 %</button>
         </div>
+        <button
+          v-if="program"
+          type="button"
+          class="icon-btn"
+          title="Capturar este fotograma como imagen"
+          aria-label="Capturar fotograma"
+          :disabled="tl.duration <= 0"
+          @click="flows.captureFrameDialog(tl.playhead, formatTimecode(tl.playhead / tl.fps, tl.rate))"
+        >
+          <Camera />
+        </button>
         <button type="button" class="icon-btn" :aria-pressed="ui.safeAreas" title="Guías de zona segura" aria-label="Guías de zona segura" @click="ui.safeAreas = !ui.safeAreas">
           <Frame />
         </button>
@@ -582,6 +595,7 @@ const canPreferProxy = computed(() =>
               @input="playback.setVolume(Number(($event.target as HTMLInputElement).value))"
             />
           </div>
+          <AudioMeter v-if="program" class="meter" />
           <span v-if="zoomPercent" class="zoom faint num" title="Escala de la imagen">{{ zoomPercent }} %</span>
           <Timecode :seconds="ctl.duration" :rate="ctl.rate" class="tc-total" label="Duración" />
         </div>
@@ -889,6 +903,7 @@ h2 {
 
 /* El monitor se adapta a su propio ancho, no al de la ventana. */
 @container (max-width: 760px) {
+  .meter,
   .head .badge,
   .zoom,
   .volume input {
