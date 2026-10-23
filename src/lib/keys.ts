@@ -1,0 +1,26 @@
+// Utilidades de teclado.
+
+/** `true` si el usuario está escribiendo (no deben dispararse atajos de una tecla). */
+export function isTyping(e: KeyboardEvent): boolean {
+  const t = e.target as HTMLElement | null;
+  if (!t) return false;
+  return t.isContentEditable || t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT";
+}
+
+/** Combinación normalizada: «Ctrl+Shift+S», «Space», «ArrowLeft»… */
+export function combo(e: KeyboardEvent): string {
+  const parts: string[] = [];
+  if (e.ctrlKey || e.metaKey) parts.push("Ctrl");
+  if (e.altKey) parts.push("Alt");
+  if (e.shiftKey) parts.push("Shift");
+  let key = e.key;
+  if (key === " ") key = "Space";
+  else if (key.length === 1) key = key.toUpperCase();
+  parts.push(key);
+  return parts.join("+");
+}
+
+/** `true` si hay un diálogo modal abierto (los atajos del espacio de trabajo se pausan). */
+export function modalOpen(): boolean {
+  return document.querySelector("[data-modal]") != null;
+}

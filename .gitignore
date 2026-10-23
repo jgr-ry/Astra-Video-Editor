@@ -11,8 +11,9 @@ src-tauri/binaries/ffmpeg/*
 # Esquemas generados por tauri-build
 src-tauri/gen/schemas/
 
-# Medios de prueba generados por las pruebas
-crates/astra-core/tests/.media/
+# Datos y resultados de las pruebas de extremo a extremo
+e2e/.fixture/
+e2e/.artifacts/
 
 # Editores y sistema
 .vscode/*

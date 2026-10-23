@@ -1,0 +1,125 @@
+# Guía de uso de Astra Video Editor
+
+Esta guía explica cómo hacer un vídeo de principio a fin y dónde está cada herramienta.
+Para ver todos los atajos dentro de la aplicación, pulsa **F1**.
+
+## 1. Crear un proyecto
+
+1. Abre Astra y pulsa **Nuevo proyecto**.
+2. Escribe un nombre y elige el formato:
+   - **Full HD 16:9** (1920×1080): YouTube y televisión;
+   - **4K UHD**: máxima calidad;
+   - **Vertical 9:16**: TikTok, Reels y Shorts;
+   - **Cuadrado 1:1**: publicaciones de Instagram.
+3. Elige dónde guardarlo. El proyecto es un archivo `.astra`. Haz doble clic en él para abrirlo.
+
+Astra guarda una copia de recuperación cada pocos minutos (puedes cambiar el intervalo en
+**Editar → Preferencias → Proyectos**). Si el equipo se apaga de golpe, al volver a abrir
+Astra te ofrecerá recuperar el trabajo.
+
+## 2. Importar tus archivos
+
+- Arrastra vídeos, fotos, música o carpetas enteras a la ventana.
+- O usa **Archivo → Importar medios** (Ctrl+I) o **Importar carpeta**.
+
+Astra **nunca modifica tus archivos originales**: solo los lee. Si un formato no se puede
+reproducir con fluidez (por ejemplo ProRes o vídeo de 10 bits), Astra prepara una copia
+ligera para la vista previa. La exportación siempre usa el original a calidad completa.
+
+En la biblioteca puedes crear carpetas, marcar favoritos (estrella), buscar y filtrar por
+tipo. Si mueves los archivos de sitio, Astra te avisa al abrir el proyecto y te ayuda a
+encontrarlos. **Archivo → Recopilar medios** copia todo lo que usa el proyecto a una
+carpeta junto a él, ideal para llevarlo a otro equipo.
+
+## 3. Montar en la línea de tiempo
+
+- Pulsa **+** en una miniatura para añadirla donde está el cabezal, o arrástrala a una pista.
+- Arrastra un clip para moverlo (también a otra pista). El **imán** lo pega a los cortes y al
+  cabezal; pulsa **N** para activarlo o desactivarlo, o mantén **Alt** mientras arrastras.
+- **Recortar**: arrastra el borde izquierdo o derecho de un clip. Con **Ctrl**, lo que viene
+  detrás se desplaza para no dejar huecos.
+- **Dividir**: coloca el cabezal y pulsa **S**.
+- **Borrar**: **Supr** deja el hueco; **Mayús+Supr** lo cierra.
+- **Deshacer**: Ctrl+Z, siempre, para cualquier cambio.
+
+Trucos de montaje:
+
+- **Alt + arrastrar un corte** entre dos clips mueve el corte sin cambiar la duración total.
+- **Alt + arrastrar un clip** cambia qué parte del vídeo se ve, sin moverlo.
+- **I** y **O** marcan la entrada y la salida para exportar solo un tramo.
+- **M** añade un marcador.
+- Clic derecho sobre un clip: separar el audio, congelar fotograma, dividir por cambios de plano…
+
+Las pistas se pueden bloquear (candado), ocultar (ojo) y silenciar (altavoz) desde su cabecera.
+
+## 4. Títulos, transiciones y efectos
+
+En la parte superior izquierda, junto a **Medios**, hay tres pestañas más:
+
+- **Títulos**: arrastra una plantilla a la línea de tiempo. Haz clic en el título para cambiar
+  el texto, la tipografía, el color, el contorno, la sombra o la caja de fondo en el inspector.
+- **Transiciones**: arrastra una sobre el corte entre dos clips. Para cambiar su duración,
+  selecciónala (el distintivo sobre el corte) y ajusta su duración en el inspector.
+- **Efectos**: arrastra un filtro sobre un clip para aplicarlo.
+
+## 5. Retocar un clip (inspector)
+
+Selecciona un clip y usa las pestañas de la derecha:
+
+- **Vídeo**: posición, escala, rotación, volteo, opacidad, encuadre (ajustar, rellenar, estirar),
+  máscara rectangular o elíptica, velocidad (de 0,1× a 16×), fundidos y animaciones de entrada
+  y salida. También puedes mover, escalar y girar el clip arrastrando directamente en el monitor.
+- **Color**: brillo, contraste, saturación, temperatura, matiz, tono, sepia, desenfoque y viñeta.
+- **Audio**: volumen (hasta +12 dB), fundidos de sonido y dos herramientas automáticas:
+  - **Normalizar**: deja el clip a una sonoridad estándar;
+  - **Quitar silencios**: corta las pausas y cierra los huecos.
+
+Al pie del inspector están las acciones rápidas: **Dividir**, **Separar audio**,
+**Congelar fotograma** (inserta 2 s del fotograma del cabezal como imagen fija) y
+**Dividir por planos** (corta el vídeo en cada cambio de plano).
+
+Las herramientas automáticas funcionan en tu equipo, sin internet, y se deshacen con un solo Ctrl+Z.
+
+## 6. Subtítulos
+
+- **Archivo → Importar subtítulos** carga un archivo SRT o WebVTT como títulos editables en
+  una pista nueva.
+- **Archivo → Exportar subtítulos** guarda los textos de una pista como SRT.
+
+## 7. Exportar
+
+1. Pulsa **Exportar** (arriba a la derecha) o Ctrl+E.
+2. Elige el formato:
+   - **MP4 H.264**: funciona en todas partes (redes sociales, móviles, televisores);
+   - **MP4 HEVC**: la misma calidad en menos espacio;
+   - **WebM VP9**: para la web;
+   - **MOV ProRes**: para seguir editando en otro programa;
+   - **Solo audio**: M4A, MP3 o WAV.
+3. Elige la resolución y la calidad (**Alta**, **Equilibrada** o **Archivo pequeño**). Astra muestra el tamaño aproximado y comprueba que haya
+   espacio en el disco.
+4. Pulsa **Exportar**. Puedes seguir editando mientras tanto; el progreso aparece abajo.
+
+Si el equipo tiene tarjeta gráfica compatible (NVIDIA, Intel o AMD), Astra la usa para
+exportar más rápido. El archivo final solo aparece cuando está completo, y Astra nunca te deja
+sobrescribir uno de tus originales.
+
+## 8. Capturar un fotograma
+
+En el monitor de programa, pulsa el botón de la cámara para guardar el fotograma actual como
+PNG. La imagen se añade también a la biblioteca.
+
+## Privacidad
+
+- Todo el procesamiento ocurre en tu equipo.
+- Astra no envía estadísticas ni datos de uso.
+- Solo se conecta a internet si pulsas **Buscar actualizaciones** (en **Ayuda**) o abres un
+  enlace de ayuda; esa consulta a GitHub es anónima.
+
+## Problemas frecuentes
+
+| Qué pasa | Qué hacer |
+| --- | --- |
+| Un medio aparece en rojo («ausente») | Lo moviste o borraste. Pulsa **Buscar en una carpeta…** en el aviso y elige dónde está ahora. |
+| La vista previa va a tirones | Espera a que termine la copia de previsualización (lo indica el panel de tareas) o reduce el zoom del monitor. |
+| La exportación tarda mucho | Elige calidad **Equilibrada** o **Archivo pequeño**, o una resolución menor; comprueba en **Preferencias → Acerca de** si hay aceleración por hardware. |
+| La caché ocupa mucho | **Preferencias → Almacenamiento → Vaciar caché**. Se vuelve a generar cuando haga falta. |

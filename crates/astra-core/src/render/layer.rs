@@ -1,0 +1,363 @@
+//! Dibujo de una capa con su aspecto: encuadre, transformación (desplazamiento,
+//! escala, giro), opacidad, color, viñeta, máscaras de transición.
+//!
+//! Equivale a lo que hace la vista previa con CSS (`transform`, `opacity`,
+//! `clip-path`) y SVG (`feColorMatrix`, `feGaussianBlur`) sobre cada elemento.
+
+use super::compose::Canvas;
+use crate::timeline::style::{ColorMatrix, Fit};
+
+/// Tamaño (en píxeles del lienzo) del encuadre de un medio de tamaño `src`.
+pub fn fit_size(src: (u32, u32), canvas: (u32, u32), fit: Fit) -> (f64, f64) {
+    let (sw, sh) = (src.0.max(1) as f64, src.1.max(1) as f64);
+    let (cw, ch) = (canvas.0 as f64, canvas.1 as f64);
+    match fit {
+        Fit::Contain => {
+            let s = (cw / sw).min(ch / sh);
+            (sw * s, sh * s)
+        }
+        Fit::Cover => {
+            let s = (cw / sw).max(ch / sh);
+            (sw * s, sh * s)
+        }
+        Fit::Stretch => (cw, ch),
+    }
+}
+
+/// Reparte filas entre varios hilos (las operaciones por píxel son independientes).
+fn parallel_rows<F>(data: &mut [u8], row_bytes: usize, f: F)
+where
+    F: Fn(usize, &mut [u8]) + Sync,
+{
+    let rows = data.len() / row_bytes.max(1);
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8);
+    if threads == 1 || rows < 64 {
+        for (y, row) in data.chunks_mut(row_bytes).enumerate() {
+            f(y, row);
+        }
+        return;
+    }
+    let per = rows.div_ceil(threads);
+    std::thread::scope(|s| {
+        for (i, chunk) in data.chunks_mut(per * row_bytes).enumerate() {
+            let f = &f;
+            s.spawn(move || {
+                for (j, row) in chunk.chunks_mut(row_bytes).enumerate() {
+                    f(i * per + j, row);
+                }
+            });
+        }
+    });
+}
+
+/// Aplica una matriz de color (sRGB) a una imagen RGBA, sin tocar el alfa.
+pub fn apply_color(buf: &mut [u8], width: u32, m: &ColorMatrix) {
+    // Tablas por coeficiente: 9 consultas y 3 sumas por píxel.
+    let mut t = [[[0f32; 256]; 3]; 3];
+    for (i, ti) in t.iter_mut().enumerate() {
+        for (j, tij) in ti.iter_mut().enumerate() {
+            for (v, slot) in tij.iter_mut().enumerate() {
+                *slot = m[i][j] as f32 * v as f32;
+            }
+        }
+    }
+    let off = [m[0][4] as f32 * 255.0, m[1][4] as f32 * 255.0, m[2][4] as f32 * 255.0];
+    parallel_rows(buf, width as usize * 4, |_, row| {
+        for px in row.chunks_exact_mut(4) {
+            let (r, g, b) = (px[0] as usize, px[1] as usize, px[2] as usize);
+            for i in 0..3 {
+                let v = t[i][0][r] + t[i][1][g] + t[i][2][b] + off[i];
+                px[i] = v.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    });
+}
+
+/// Viñeta como un degradado radial de transparente (50 %) a negro con opacidad
+/// `strength` (100 %), con la forma `ellipse farthest-corner` de CSS.
+pub fn apply_vignette(buf: &mut [u8], width: u32, height: u32, strength: f64) {
+    if strength <= 0.0 {
+        return;
+    }
+    let (w, h) = (width as f64, height as f64);
+    let s = strength.clamp(0.0, 1.0) as f32;
+    parallel_rows(buf, width as usize * 4, |y, row| {
+        let dy = (y as f64 + 0.5 - h / 2.0) / (h / 2.0);
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let dx = (x as f64 + 0.5 - w / 2.0) / (w / 2.0);
+            // Radio normalizado respecto a la esquina más lejana (√2 en estas unidades).
+            let d = ((dx * dx + dy * dy).sqrt() / std::f64::consts::SQRT_2) as f32;
+            let t = ((d - 0.5) / 0.5).clamp(0.0, 1.0);
+            let k = 1.0 - s * t;
+            for c in px.iter_mut().take(3) {
+                *c = (*c as f32 * k).round() as u8;
+            }
+        }
+    });
+}
+
+/// Multiplica el alfa por la máscara (coordenadas del propio clip).
+pub fn apply_mask(buf: &mut [u8], width: u32, height: u32, mask: &crate::timeline::style::Mask) {
+    if mask.is_none() {
+        return;
+    }
+    let (w, h) = (width as f64, height as f64);
+    parallel_rows(buf, width as usize * 4, |y, row| {
+        let v = (y as f64 + 0.5) / h;
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let a = mask.alpha((x as f64 + 0.5) / w, v);
+            px[3] = (px[3] as f64 * a).round() as u8;
+        }
+    });
+}
+
+/// Desenfoque gaussiano de una imagen RGBA (en premultiplicado, para no oscurecer bordes).
+pub fn blur_rgba(buf: &mut [u8], width: u32, height: u32, sigma: f64) {
+    if sigma < 0.3 {
+        return;
+    }
+    let (w, h) = (width as usize, height as usize);
+    let mut planes: Vec<Vec<f32>> = (0..4).map(|_| vec![0.0; w * h]).collect();
+    for (i, px) in buf.chunks_exact(4).enumerate() {
+        let a = px[3] as f32 / 255.0;
+        for c in 0..3 {
+            planes[c][i] = px[c] as f32 / 255.0 * a;
+        }
+        planes[3][i] = a;
+    }
+    std::thread::scope(|s| {
+        for p in planes.iter_mut() {
+            s.spawn(move || super::text::blur_mask(p, w, h, sigma as f32));
+        }
+    });
+    for (i, px) in buf.chunks_exact_mut(4).enumerate() {
+        let a = planes[3][i];
+        if a <= 0.0 {
+            px.copy_from_slice(&[0, 0, 0, 0]);
+            continue;
+        }
+        for c in 0..3 {
+            px[c] = ((planes[c][i] / a).clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+        px[3] = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+    }
+}
+
+/// Voltea una imagen RGBA.
+pub fn flip(buf: &mut [u8], width: u32, height: u32, horizontal: bool, vertical: bool) {
+    let (w, h) = (width as usize, height as usize);
+    if horizontal {
+        for row in buf.chunks_exact_mut(w * 4) {
+            for x in 0..w / 2 {
+                for c in 0..4 {
+                    row.swap(x * 4 + c, (w - 1 - x) * 4 + c);
+                }
+            }
+        }
+    }
+    if vertical {
+        for y in 0..h / 2 {
+            let (a, b) = buf.split_at_mut((h - 1 - y) * w * 4);
+            a[y * w * 4..(y + 1) * w * 4].swap_with_slice(&mut b[..w * 4]);
+        }
+    }
+}
+
+/// Cómo colocar una capa en el lienzo.
+#[derive(Debug, Clone, Copy)]
+pub struct Placement {
+    /// Centro de la capa en píxeles del lienzo.
+    pub cx: f64,
+    pub cy: f64,
+    /// Tamaño final (antes de girar) en píxeles del lienzo.
+    pub w: f64,
+    pub h: f64,
+    /// Giro en grados (sentido horario).
+    pub rotation: f64,
+    pub opacity: f64,
+    /// Solo se dibuja dentro de este rectángulo del lienzo (x0, y0, x1, y1).
+    pub clip: Option<(f64, f64, f64, f64)>,
+    /// Solo dentro de este círculo (cx, cy, r).
+    pub circle: Option<(f64, f64, f64)>,
+}
+
+/// Dibuja `src` (RGBA de `sw`×`sh`) en el lienzo según `p`.
+pub fn draw(canvas: &mut Canvas, src: &[u8], sw: u32, sh: u32, p: &Placement) {
+    if p.opacity <= 0.0 || p.w <= 0.0 || p.h <= 0.0 {
+        return;
+    }
+    let x0f = p.cx - p.w / 2.0;
+    let y0f = p.cy - p.h / 2.0;
+    // Atajo: sin giro, sin escalado, en píxel entero y sin máscaras.
+    let exact = p.rotation.rem_euclid(360.0) == 0.0
+        && (p.w - sw as f64).abs() < 0.01
+        && (p.h - sh as f64).abs() < 0.01
+        && (x0f - x0f.round()).abs() < 0.01
+        && (y0f - y0f.round()).abs() < 0.01
+        && p.clip.is_none()
+        && p.circle.is_none();
+    if exact {
+        canvas.draw(src, sw, sh, x0f.round() as i32, y0f.round() as i32, p.opacity as f32);
+        return;
+    }
+    let (sin, cos) = p.rotation.to_radians().sin_cos();
+    let (hw, hh) = (p.w / 2.0, p.h / 2.0);
+    // Caja envolvente del rectángulo girado.
+    let ex = hw * cos.abs() + hh * sin.abs();
+    let ey = hw * sin.abs() + hh * cos.abs();
+    let (cw, ch) = (canvas.width as f64, canvas.height as f64);
+    let mut bx0 = (p.cx - ex).floor().max(0.0);
+    let mut by0 = (p.cy - ey).floor().max(0.0);
+    let mut bx1 = (p.cx + ex).ceil().min(cw);
+    let mut by1 = (p.cy + ey).ceil().min(ch);
+    if let Some((cx0, cy0, cx1, cy1)) = p.clip {
+        bx0 = bx0.max(cx0.floor());
+        by0 = by0.max(cy0.floor());
+        bx1 = bx1.min(cx1.ceil());
+        by1 = by1.min(cy1.ceil());
+    }
+    if bx1 <= bx0 || by1 <= by0 {
+        return;
+    }
+    let sx_scale = sw as f64 / p.w;
+    let sy_scale = sh as f64 / p.h;
+    let op = p.opacity.clamp(0.0, 1.0) as f32;
+    let (bx0, by0, bx1, by1) = (bx0 as usize, by0 as usize, bx1 as usize, by1 as usize);
+    let width = canvas.width as usize;
+    let sample = |x: f64, y: f64| -> [f32; 4] {
+        // Bilineal con bordes transparentes (como el navegador al escalar).
+        let fx = x - 0.5;
+        let fy = y - 0.5;
+        let x0 = fx.floor();
+        let y0 = fy.floor();
+        let (tx, ty) = ((fx - x0) as f32, (fy - y0) as f32);
+        let mut acc = [0f32; 4];
+        for (dy, wy) in [(0, 1.0 - ty), (1, ty)] {
+            for (dx, wx) in [(0, 1.0 - tx), (1, tx)] {
+                let (ix, iy) = (x0 as i64 + dx, y0 as i64 + dy);
+                if ix < 0 || iy < 0 || ix >= sw as i64 || iy >= sh as i64 {
+                    continue;
+                }
+                let i = (iy as usize * sw as usize + ix as usize) * 4;
+                let wgt = wx * wy;
+                let a = src[i + 3] as f32 / 255.0 * wgt;
+                acc[0] += src[i] as f32 * a;
+                acc[1] += src[i + 1] as f32 * a;
+                acc[2] += src[i + 2] as f32 * a;
+                acc[3] += a;
+            }
+        }
+        acc
+    };
+    let rows = &mut canvas.data[by0 * width * 4..by1 * width * 4];
+    parallel_rows(rows, width * 4, |ry, row| {
+        let y = by0 + ry;
+        let py = y as f64 + 0.5 - p.cy;
+        for x in bx0..bx1 {
+            let px = x as f64 + 0.5 - p.cx;
+            if let Some((ccx, ccy, r)) = p.circle {
+                let (dx, dy) = (x as f64 + 0.5 - ccx, y as f64 + 0.5 - ccy);
+                if dx * dx + dy * dy > r * r {
+                    continue;
+                }
+            }
+            if let Some((cx0, cy0, cx1, cy1)) = p.clip {
+                let (fx, fy) = (x as f64 + 0.5, y as f64 + 0.5);
+                if fx < cx0 || fx >= cx1 || fy < cy0 || fy >= cy1 {
+                    continue;
+                }
+            }
+            // Coordenadas locales (giro inverso) → píxel de origen.
+            let lx = px * cos + py * sin;
+            let ly = -px * sin + py * cos;
+            if lx < -hw - 1.0 || lx > hw + 1.0 || ly < -hh - 1.0 || ly > hh + 1.0 {
+                continue;
+            }
+            let s = sample((lx + hw) * sx_scale, (ly + hh) * sy_scale);
+            let a = s[3] * op;
+            if a <= 0.0 {
+                continue;
+            }
+            let d = &mut row[x * 4..x * 4 + 4];
+            let ia = 1.0 - a;
+            let inv = if s[3] > 0.0 { 1.0 / s[3] } else { 0.0 };
+            for c in 0..3 {
+                let v = s[c] * inv * a + d[c] as f32 * ia;
+                d[c] = v.round().clamp(0.0, 255.0) as u8;
+            }
+            d[3] = 255;
+        }
+    });
+}
+
+/// Cubre todo el lienzo con un color (0–1) y opacidad (fundidos a negro o blanco).
+pub fn fill(canvas: &mut Canvas, color: f64, alpha: f64) {
+    if alpha <= 0.0 {
+        return;
+    }
+    let a = alpha.clamp(0.0, 1.0) as f32;
+    let c = color.clamp(0.0, 1.0) as f32 * 255.0;
+    let width = canvas.width as usize;
+    parallel_rows(&mut canvas.data, width * 4, |_, row| {
+        for px in row.chunks_exact_mut(4) {
+            for v in px.iter_mut().take(3) {
+                *v = (c * a + *v as f32 * (1.0 - a)).round() as u8;
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::timeline::style::ColorAdjust;
+
+    fn at(c: &Canvas, x: u32, y: u32) -> [u8; 4] {
+        let i = ((y * c.width + x) * 4) as usize;
+        c.data[i..i + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn fit_modes() {
+        assert_eq!(fit_size((1000, 1000), (1920, 1080), Fit::Contain), (1080.0, 1080.0));
+        assert_eq!(fit_size((1000, 1000), (1920, 1080), Fit::Cover), (1920.0, 1920.0));
+        assert_eq!(fit_size((1000, 1000), (1920, 1080), Fit::Stretch), (1920.0, 1080.0));
+    }
+
+    #[test]
+    fn scaled_rotated_and_masked_drawing() {
+        let white = [255u8; 4].repeat(4);
+        // Imagen de 2×2 ampliada a 4×4 centrada en un lienzo de 8×8.
+        let mut c = Canvas::new(8, 8);
+        draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 4.0, h: 4.0, rotation: 0.0, opacity: 1.0, clip: None, circle: None });
+        assert_eq!(at(&c, 4, 4), [255, 255, 255, 255]);
+        assert_eq!(at(&c, 1, 1), [0, 0, 0, 255]);
+        // Girada 90° sigue cubriendo el centro.
+        let mut c = Canvas::new(8, 8);
+        draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 6.0, h: 2.0, rotation: 90.0, opacity: 1.0, clip: None, circle: None });
+        assert_eq!(at(&c, 4, 2)[0], 255, "en vertical tras girar");
+        assert_eq!(at(&c, 1, 4)[0], 0);
+        // Máscara de cortinilla: solo la mitad izquierda.
+        let mut c = Canvas::new(8, 8);
+        draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 8.0, h: 8.0, rotation: 0.0, opacity: 0.5, clip: Some((0.0, 0.0, 4.0, 8.0)), circle: None });
+        assert_eq!(at(&c, 2, 4)[0], 128);
+        assert_eq!(at(&c, 6, 4)[0], 0);
+    }
+
+    #[test]
+    fn color_vignette_flip_and_fill() {
+        let mut px = vec![200u8, 100, 50, 255];
+        apply_color(&mut px, 1, &ColorAdjust { saturation: 0.0, ..Default::default() }.matrix());
+        assert!(px[0] == px[1] && px[1] == px[2], "{px:?}");
+        let mut img = [255u8; 4 * 9].to_vec();
+        apply_vignette(&mut img, 3, 3, 1.0);
+        assert_eq!(&img[16..20], &[255, 255, 255, 255], "el centro no cambia");
+        assert!(img[0] < 200, "las esquinas se oscurecen");
+        let mut row = vec![1u8, 0, 0, 255, 2, 0, 0, 255];
+        flip(&mut row, 2, 1, true, false);
+        assert_eq!((row[0], row[4]), (2, 1));
+        let mut c = Canvas::new(1, 1);
+        fill(&mut c, 1.0, 0.5);
+        assert_eq!(at(&c, 0, 0)[0], 128);
+    }
+}

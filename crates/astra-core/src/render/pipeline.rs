@@ -1,0 +1,759 @@
+//! Ejecución de una exportación: mezcla de audio, decodificación de cada clip,
+//! composición de capas y codificación final con FFmpeg.
+//!
+//! ```text
+//!  clip A ─ ffmpeg (RGBA) ─┐
+//!  clip B ─ ffmpeg (RGBA) ─┼─ Canvas (Rust) ─► ffmpeg (códec) ─► archivo temporal ─► archivo final
+//!  imagen ─ 1 fotograma  ──┘                        ▲
+//!  audio  ─ ffmpeg (f32) ─► mezcla en disco ────────┘
+//! ```
+
+use super::compose::Canvas;
+use super::layer::{self, Placement};
+use super::plan::{RenderPlan, VideoSegment, VisualSource};
+use super::text;
+use crate::timeline::style::{animate, transition_frame, ColorMatrix, Look};
+use crate::timeline::Frame;
+use super::presets::{audio_args, container_args, video_args, ExportFormat, Quality};
+use crate::cancel::CancelToken;
+use crate::ffmpeg::{run, run_streaming, stderr_tail, FfmpegTools};
+use crate::rational::Rational;
+use crate::{AstraError, Result};
+use parking_lot::Mutex;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Stdio};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// Todo lo necesario para exportar, ya validado.
+#[derive(Debug, Clone)]
+pub struct ExportSpec {
+    pub plan: RenderPlan,
+    pub output: PathBuf,
+    pub format: ExportFormat,
+    /// Codificador de vídeo (en formatos con vídeo).
+    pub video_encoder: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub rate: Rational,
+    pub sample_rate: u32,
+    pub channels: u32,
+    pub quality: Quality,
+    /// Carpeta para archivos intermedios (se borra al terminar).
+    pub work_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportReport {
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub frames: i64,
+    pub seconds: f64,
+}
+
+/// Fotogramas de antelación con que se arranca la decodificación de un clip.
+const PREFETCH_FRAMES: i64 = 6;
+
+/// Borra la carpeta de trabajo y el archivo temporal pase lo que pase.
+struct Cleanup {
+    work_dir: PathBuf,
+    temp_output: PathBuf,
+    keep_output: bool,
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.work_dir);
+        if !self.keep_output {
+            let _ = std::fs::remove_file(&self.temp_output);
+        }
+    }
+}
+
+pub fn temp_output_path(output: &Path) -> PathBuf {
+    let stem = output.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "export".into());
+    let ext = output.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    output.with_file_name(format!(".{stem}.astra-parcial.{ext}"))
+}
+
+/// Exporta. `progress(fracción, mensaje)` informa del avance real.
+pub fn run_export(tools: &FfmpegTools, spec: &ExportSpec, cancel: &CancelToken, progress: &dyn Fn(f64, Option<String>)) -> Result<ExportReport> {
+    let started = Instant::now();
+    std::fs::create_dir_all(&spec.work_dir)?;
+    let temp_output = temp_output_path(&spec.output);
+    let mut cleanup = Cleanup { work_dir: spec.work_dir.clone(), temp_output: temp_output.clone(), keep_output: false };
+
+    let total = spec.plan.range.len();
+    let video = spec.format.has_video();
+    let audio_weight = if video { 0.08 } else { 0.9 };
+
+    progress(0.0, Some("Mezclando el audio…".into()));
+    let mix_path = spec.work_dir.join("mezcla.f32");
+    mix_audio(tools, spec, &mix_path, cancel, &|f| progress(f * audio_weight, None))?;
+    cancel.check()?;
+
+    if video {
+        render_video(tools, spec, &mix_path, &temp_output, cancel, &|done| {
+            let f = audio_weight + (1.0 - audio_weight) * (done as f64 / total.max(1) as f64);
+            let msg = (done % 15 == 0).then(|| format!("Fotograma {} de {}", done, total));
+            progress(f.min(0.999), msg);
+        })?;
+    } else {
+        progress(audio_weight, Some("Codificando el audio…".into()));
+        let mut cmd = tools.ffmpeg_cmd();
+        cmd.args(["-v", "error", "-y"]);
+        cmd.args(raw_audio_input(spec, &mix_path));
+        cmd.args(audio_args(spec.format, spec.quality, spec.sample_rate, spec.channels));
+        cmd.args(container_args(spec.format));
+        cmd.arg(&temp_output);
+        let secs = total as f64 / spec.rate.as_f64();
+        run(&mut cmd, cancel, Duration::from_secs_f64(secs * 2.0 + 120.0))?;
+    }
+    cancel.check()?;
+
+    // Solo se reemplaza el archivo final cuando el temporal está completo.
+    let bytes = std::fs::metadata(&temp_output).map(|m| m.len()).unwrap_or(0);
+    if bytes == 0 {
+        return Err(AstraError::Ffmpeg("el archivo exportado está vacío".into()));
+    }
+    std::fs::rename(&temp_output, &spec.output)?;
+    cleanup.keep_output = true;
+    progress(1.0, Some("Exportación terminada".into()));
+    Ok(ExportReport { path: spec.output.clone(), bytes, frames: total, seconds: started.elapsed().as_secs_f64() })
+}
+
+fn raw_audio_input(spec: &ExportSpec, mix: &Path) -> Vec<String> {
+    vec![
+        "-f".into(),
+        "f32le".into(),
+        "-ar".into(),
+        spec.sample_rate.to_string(),
+        "-ac".into(),
+        spec.channels.to_string(),
+        "-i".into(),
+        mix.to_string_lossy().into_owned(),
+    ]
+}
+
+// --- Audio --------------------------------------------------------------------
+
+/// Muestras (por canal) que dura `frames` fotogramas.
+fn frames_to_samples(frames: i64, rate: Rational, sample_rate: u32) -> u64 {
+    let num = frames as i128 * sample_rate as i128 * rate.den as i128;
+    let den = rate.num as i128;
+    ((num + den / 2) / den).max(0) as u64
+}
+
+/// Cadena de `atempo` para cambiar la velocidad sin alterar el tono.
+fn atempo_chain(speed: f64) -> Option<String> {
+    if (speed - 1.0).abs() < 1e-6 || speed <= 0.0 {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut s = speed;
+    while s > 2.0 {
+        parts.push("atempo=2.0".to_string());
+        s /= 2.0;
+    }
+    while s < 0.5 {
+        parts.push("atempo=0.5".to_string());
+        s /= 0.5;
+    }
+    parts.push(format!("atempo={s:.6}"));
+    Some(parts.join(","))
+}
+
+/// Mezcla en un archivo de muestras f32 intercaladas, sumando clip a clip.
+struct MixFile {
+    file: File,
+    channels: usize,
+    total: u64,
+    scratch: Vec<u8>,
+}
+
+impl MixFile {
+    fn create(path: &Path, total_samples: u64, channels: usize) -> Result<Self> {
+        let file = File::options().read(true).write(true).create(true).truncate(true).open(path)?;
+        file.set_len(total_samples * channels as u64 * 4)?;
+        Ok(Self { file, channels, total: total_samples, scratch: Vec::new() })
+    }
+
+    /// Suma `data` (intercalado) a partir de la muestra `at`.
+    fn add(&mut self, at: u64, data: &[f32], gain: f32) -> Result<()> {
+        if at >= self.total {
+            return Ok(());
+        }
+        let max = ((self.total - at) as usize) * self.channels;
+        let data = &data[..data.len().min(max)];
+        let offset = at * self.channels as u64 * 4;
+        self.scratch.resize(data.len() * 4, 0);
+        self.file.seek(SeekFrom::Start(offset))?;
+        self.file.read_exact(&mut self.scratch)?;
+        for (i, v) in data.iter().enumerate() {
+            let b = &mut self.scratch[i * 4..i * 4 + 4];
+            let cur = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            b.copy_from_slice(&(cur + v * gain).to_le_bytes());
+        }
+        self.file.seek(SeekFrom::Start(offset))?;
+        self.file.write_all(&self.scratch)?;
+        Ok(())
+    }
+}
+
+fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &CancelToken, progress: &dyn Fn(f64)) -> Result<()> {
+    let total = frames_to_samples(spec.plan.range.len(), spec.rate, spec.sample_rate);
+    let ch = spec.channels.max(1) as usize;
+    let mut mix = MixFile::create(path, total, ch)?;
+    let segments = &spec.plan.audio;
+    for (i, seg) in segments.iter().enumerate() {
+        cancel.check()?;
+        let at = frames_to_samples(seg.out_start, spec.rate, spec.sample_rate);
+        let wanted = frames_to_samples(seg.frames, spec.rate, spec.sample_rate).min(total.saturating_sub(at));
+        if wanted == 0 {
+            continue;
+        }
+        let mut cmd = tools.ffmpeg_cmd();
+        cmd.args(["-v", "error", "-nostdin"]);
+        cmd.args(["-ss", &format!("{:.6}", seg.source_start_us as f64 / 1e6)]);
+        cmd.arg("-i").arg(&seg.path);
+        cmd.args(["-vn", "-sn", "-dn"]);
+        let mut filters: Vec<String> = Vec::new();
+        // Un audio mono suena igual de fuerte por los dos altavoces, como en la
+        // vista previa (FFmpeg, por defecto, lo repartiría a −3 dB).
+        if seg.source_channels == Some(1) && ch == 2 {
+            filters.push("pan=stereo|c0=c0|c1=c0".into());
+        }
+        if let Some(chain) = atempo_chain(seg.speed) {
+            filters.push(chain);
+        }
+        if !filters.is_empty() {
+            cmd.args(["-af", &filters.join(",")]);
+        }
+        cmd.args(["-ar", &spec.sample_rate.to_string(), "-ac", &ch.to_string()]);
+        cmd.args(["-t", &format!("{:.6}", wanted as f64 / spec.sample_rate as f64)]);
+        cmd.args(["-f", "f32le", "pipe:1"]);
+
+        let mut pending: Vec<u8> = Vec::new();
+        let mut written: u64 = 0;
+        let mut floats: Vec<f32> = Vec::new();
+        let gain = seg.gain as f32;
+        let has_fades = seg.fade_in > 0 || seg.fade_out > 0;
+        let frames_per_sample = spec.rate.as_f64() / spec.sample_rate as f64;
+        let frame_bytes = ch * 4;
+        let secs = wanted as f64 / spec.sample_rate as f64;
+        run_streaming(&mut cmd, cancel, Duration::from_secs_f64(secs * 4.0 + 120.0), |bytes| {
+            pending.extend_from_slice(bytes);
+            let whole = pending.len() / frame_bytes * frame_bytes;
+            if whole == 0 || written >= wanted {
+                pending.drain(..whole);
+                return Ok(());
+            }
+            floats.clear();
+            floats.extend(pending[..whole].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+            let samples = (floats.len() / ch) as u64;
+            let take = samples.min(wanted - written) as usize * ch;
+            if has_fades {
+                // Envolvente de los fundidos, muestra a muestra.
+                for (j, frame) in floats[..take].chunks_exact_mut(ch).enumerate() {
+                    let pos = seg.clip_offset as f64 + (written + j as u64) as f64 * frames_per_sample;
+                    let g = seg.fade_gain(pos) as f32;
+                    for v in frame {
+                        *v *= g;
+                    }
+                }
+            }
+            mix.add(at + written, &floats[..take], gain)?;
+            written += samples.min(wanted - written);
+            pending.drain(..whole);
+            Ok(())
+        })
+        .map_err(|e| match e {
+            AstraError::Ffmpeg(msg) => AstraError::Ffmpeg(format!("audio de {}: {msg}", file_name(&seg.path))),
+            other => other,
+        })?;
+        progress((i + 1) as f64 / segments.len() as f64);
+    }
+    progress(1.0);
+    Ok(())
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| p.display().to_string())
+}
+
+// --- Vídeo --------------------------------------------------------------------
+
+/// Proceso de FFmpeg que entrega los fotogramas RGBA de un fragmento de clip.
+struct FrameStream {
+    rx: Receiver<Vec<u8>>,
+    child: Arc<Mutex<Option<Child>>>,
+    stderr: Arc<Mutex<Vec<u8>>>,
+    last: Option<Vec<u8>>,
+    /// Veces que aún hay que repetir el primer fotograma.
+    hold: i64,
+    name: String,
+}
+
+/// Filtros comunes tras escalar: volteos y desenfoque.
+fn finishing_filters(look: &Look, blur_sigma: f64) -> String {
+    let mut f = String::new();
+    if look.transform.flip_h {
+        f.push_str(",hflip");
+    }
+    if look.transform.flip_v {
+        f.push_str(",vflip");
+    }
+    if blur_sigma >= 0.3 {
+        f.push_str(&format!(",gblur=sigma={blur_sigma:.3}"));
+    }
+    f
+}
+
+impl FrameStream {
+    fn spawn(tools: &FfmpegTools, path: &Path, seg: &VideoSegment, size: (u32, u32), rate: Rational, blur_sigma: f64) -> Result<Self> {
+        let (w, h) = size;
+        let mut cmd = tools.ffmpeg_cmd();
+        cmd.args(["-v", "error", "-nostdin"]);
+        cmd.args(["-ss", &format!("{:.6}", seg.source_start_us as f64 / 1e6)]);
+        cmd.arg("-i").arg(path);
+        cmd.args(["-an", "-sn", "-dn"]);
+        let speed = if seg.speed > 0.0 { seg.speed } else { 1.0 };
+        let vf = format!(
+            "setpts=(PTS-STARTPTS)/{speed:.6},fps={}/{},scale={w}:{h}:flags=bicubic,setsar=1,format=rgba{}",
+            rate.num,
+            rate.den,
+            finishing_filters(&seg.look, blur_sigma)
+        );
+        cmd.args(["-vf", &vf]);
+        let frames = (seg.frames - seg.hold_head).max(1);
+        cmd.args(["-frames:v", &frames.to_string(), "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
+        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                AstraError::FfmpegMissing
+            } else {
+                AstraError::Io(e)
+            }
+        })?;
+        let mut stdout = child.stdout.take().expect("stdout");
+        let mut stderr_pipe = child.stderr.take().expect("stderr");
+        let stderr = Arc::new(Mutex::new(Vec::new()));
+        let err_sink = stderr.clone();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr_pipe.read_to_end(&mut buf);
+            *err_sink.lock() = buf;
+        });
+        let frame_len = w as usize * h as usize * 4;
+        let (tx, rx) = sync_channel::<Vec<u8>>(3);
+        std::thread::spawn(move || loop {
+            let mut buf = vec![0u8; frame_len];
+            if stdout.read_exact(&mut buf).is_err() || tx.send(buf).is_err() {
+                break;
+            }
+        });
+        Ok(Self { rx, child: Arc::new(Mutex::new(Some(child))), stderr, last: None, hold: seg.hold_head, name: file_name(path) })
+    }
+
+    /// Siguiente fotograma; si el medio se acaba antes, repite el último.
+    fn next(&mut self, cancel: &CancelToken) -> Result<&[u8]> {
+        if self.last.is_some() && self.hold > 0 {
+            self.hold -= 1;
+            return Ok(self.last.as_deref().expect("fotograma"));
+        }
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            match self.rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(buf) => {
+                    self.last = Some(buf);
+                    break;
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    if self.last.is_none() {
+                        // Esperar a que el hilo de stderr termine de recoger el mensaje.
+                        std::thread::sleep(Duration::from_millis(50));
+                        let msg = stderr_tail(&self.stderr.lock());
+                        return Err(AstraError::Ffmpeg(format!("no se pudo decodificar {}: {msg}", self.name)));
+                    }
+                    break;
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    cancel.check()?;
+                    if Instant::now() > deadline {
+                        return Err(AstraError::Timeout(format!("decodificación de {}", self.name)));
+                    }
+                }
+            }
+        }
+        Ok(self.last.as_deref().expect("fotograma"))
+    }
+}
+
+impl Drop for FrameStream {
+    fn drop(&mut self) {
+        if let Some(mut c) = self.child.lock().take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+enum LayerSource {
+    Stream(FrameStream),
+    /// Imagen fija o texto, ya con color, viñeta y volteo aplicados.
+    Still(Vec<u8>),
+}
+
+struct ActiveLayer {
+    seg: VideoSegment,
+    source: LayerSource,
+    /// Tamaño de la imagen decodificada.
+    w: u32,
+    h: u32,
+    /// Encuadre (antes de la escala del usuario), en píxeles del lienzo.
+    base: (f64, f64),
+    /// Procesado por fotograma (vídeos): matriz de color, viñeta y máscara.
+    matrix: Option<ColorMatrix>,
+    vignette: f64,
+    mask: crate::timeline::style::Mask,
+    scratch: Vec<u8>,
+}
+
+fn decode_still(tools: &FfmpegTools, path: &Path, w: u32, h: u32, look: &Look, blur_sigma: f64, cancel: &CancelToken) -> Result<Vec<u8>> {
+    let mut cmd = tools.ffmpeg_cmd();
+    cmd.args(["-v", "error", "-nostdin"]);
+    cmd.arg("-i").arg(path);
+    let vf = format!("scale={w}:{h}:flags=bicubic,setsar=1,format=rgba{}", finishing_filters(look, blur_sigma));
+    cmd.args(["-frames:v", "1", "-vf", &vf]);
+    cmd.args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
+    let out = run(&mut cmd, cancel, Duration::from_secs(60))?;
+    let len = w as usize * h as usize * 4;
+    if out.stdout.len() < len {
+        return Err(AstraError::Ffmpeg(format!("no se pudo leer la imagen {}", file_name(path))));
+    }
+    Ok(out.stdout[..len].to_vec())
+}
+
+/// Prepara una capa: decodificador (vídeo) o imagen ya procesada (foto, texto).
+fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: Rational, cancel: &CancelToken) -> Result<ActiveLayer> {
+    let look = seg.look.clone();
+    let scale = look.transform.scale.max(0.01);
+    let matrix = look.color.has_color().then(|| look.color.matrix());
+    let vignette = look.color.vignette;
+    let decoded = |base: (f64, f64)| -> (u32, u32) {
+        (((base.0 * scale).round() as u32).clamp(1, 8192), ((base.1 * scale).round() as u32).clamp(1, 8192))
+    };
+    let blur_sigma = look.color.blur * canvas.1 as f64 * scale;
+    let mask = look.mask;
+    let finish_still = |mut px: Vec<u8>, w: u32, h: u32| -> Vec<u8> {
+        if let Some(m) = &matrix {
+            layer::apply_color(&mut px, w, m);
+        }
+        layer::apply_vignette(&mut px, w, h, vignette);
+        layer::apply_mask(&mut px, w, h, &mask);
+        px
+    };
+    let none = crate::timeline::style::Mask::default();
+    match &seg.source {
+        VisualSource::File { path, is_image, display } => {
+            let base = layer::fit_size(*display, canvas, look.fit);
+            let (w, h) = decoded(base);
+            if *is_image {
+                let px = decode_still(tools, path, w, h, &look, blur_sigma, cancel)?;
+                let px = finish_still(px, w, h);
+                Ok(ActiveLayer { seg, source: LayerSource::Still(px), w, h, base, matrix: None, vignette: 0.0, mask: none, scratch: Vec::new() })
+            } else {
+                let path = path.clone();
+                let stream = FrameStream::spawn(tools, &path, &seg, (w, h), rate, blur_sigma)?;
+                Ok(ActiveLayer { seg, source: LayerSource::Stream(stream), w, h, base, matrix, vignette, mask, scratch: Vec::new() })
+            }
+        }
+        VisualSource::Text(spec) => {
+            // Se rasteriza ya a la escala final para que el texto quede nítido.
+            let img = text::render_text(spec, ((canvas.1 as f64) * scale).round().max(1.0) as u32);
+            let (w, h) = (img.width, img.height);
+            let mut px = img.rgba;
+            layer::flip(&mut px, w, h, look.transform.flip_h, look.transform.flip_v);
+            layer::blur_rgba(&mut px, w, h, blur_sigma);
+            let px = finish_still(px, w, h);
+            let base = (w as f64 / scale, h as f64 / scale);
+            Ok(ActiveLayer { seg, source: LayerSource::Still(px), w, h, base, matrix: None, vignette: 0.0, mask: none, scratch: Vec::new() })
+        }
+    }
+}
+
+/// Dibuja una capa en el fotograma `f` (relativo al rango).
+fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &CancelToken) -> Result<()> {
+    let (cw, ch) = (canvas.width as f64, canvas.height as f64);
+    let s = &layer.seg;
+    let look = &s.look;
+    let st = animate((f - s.clip_start) as f64, s.clip_duration as f64, look.fade_in, look.fade_out, look.anim_in, look.anim_out);
+    let mut opacity = look.opacity * st.opacity;
+    let (mut dx, mut dy, mut k) = (st.dx, st.dy, st.scale);
+    let mut clip = None;
+    let mut circle = None;
+    let mut dip = None;
+    if let Some(p) = s.tr_out.and_then(|w| w.progress(f).map(|p| (w.kind, p))) {
+        let t = transition_frame(p.0, p.1);
+        opacity *= t.out_opacity;
+        dx += t.out_offset.0;
+        dy += t.out_offset.1;
+        dip = t.dip;
+    }
+    if let Some(p) = s.tr_in.and_then(|w| w.progress(f).map(|p| (w.kind, p))) {
+        let t = transition_frame(p.0, p.1);
+        opacity *= t.in_opacity;
+        dx += t.in_offset.0;
+        dy += t.in_offset.1;
+        k *= t.in_scale;
+        let (x0, y0, x1, y1) = t.in_rect;
+        if (x0, y0, x1, y1) != (0.0, 0.0, 1.0, 1.0) {
+            clip = Some((x0 * cw, y0 * ch, x1 * cw, y1 * ch));
+        }
+        if let Some(r) = t.in_iris {
+            circle = Some((cw / 2.0, ch / 2.0, r * (cw * cw + ch * ch).sqrt() / 2.0));
+        }
+    }
+    let scale = look.transform.scale * k;
+    let placement = Placement {
+        cx: cw / 2.0 + (look.transform.x + dx) * cw,
+        cy: ch / 2.0 + (look.transform.y + dy) * ch,
+        w: layer.base.0 * scale,
+        h: layer.base.1 * scale,
+        rotation: look.transform.rotation,
+        opacity,
+        clip,
+        circle,
+    };
+    let (w, h) = (layer.w, layer.h);
+    if opacity > 0.0 {
+        match &mut layer.source {
+            LayerSource::Still(px) => layer::draw(canvas, px, w, h, &placement),
+            LayerSource::Stream(stream) => {
+                let px = stream.next(cancel)?;
+                if layer.matrix.is_some() || layer.vignette > 0.0 || !layer.mask.is_none() {
+                    layer.scratch.clear();
+                    layer.scratch.extend_from_slice(px);
+                    if let Some(m) = &layer.matrix {
+                        layer::apply_color(&mut layer.scratch, w, m);
+                    }
+                    layer::apply_vignette(&mut layer.scratch, w, h, layer.vignette);
+                    layer::apply_mask(&mut layer.scratch, w, h, &layer.mask);
+                    layer::draw(canvas, &layer.scratch, w, h, &placement);
+                } else {
+                    layer::draw(canvas, px, w, h, &placement);
+                }
+            }
+        }
+    } else if let LayerSource::Stream(stream) = &mut layer.source {
+        // Invisible en este fotograma, pero el decodificador debe seguir al ritmo.
+        stream.next(cancel)?;
+    }
+    if let Some((color, alpha)) = dip {
+        layer::fill(canvas, color, alpha);
+    }
+    Ok(())
+}
+
+/// Proceso codificador: recibe fotogramas RGBA por stdin y el audio mezclado de un archivo.
+struct Encoder {
+    child: Option<Child>,
+    tx: Option<SyncSender<Vec<u8>>>,
+    writer: Option<JoinHandle<std::io::Result<()>>>,
+    recycle: Receiver<Vec<u8>>,
+    stderr: Arc<Mutex<Vec<u8>>>,
+    stderr_thread: Option<JoinHandle<()>>,
+}
+
+impl Encoder {
+    fn spawn(tools: &FfmpegTools, spec: &ExportSpec, mix: &Path, output: &Path) -> Result<Self> {
+        let encoder = spec.video_encoder.as_deref().ok_or_else(|| AstraError::InvalidInput("falta el codificador de vídeo".into()))?;
+        let mut cmd = tools.ffmpeg_cmd();
+        cmd.args(["-v", "error", "-y"]);
+        cmd.args(["-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{}x{}", spec.width, spec.height)]);
+        cmd.args(["-framerate", &format!("{}/{}", spec.rate.num, spec.rate.den), "-i", "pipe:0"]);
+        cmd.args(raw_audio_input(spec, mix));
+        cmd.args(["-map", "0:v:0", "-map", "1:a:0"]);
+        cmd.args(video_args(spec.format, encoder, spec.width, spec.height, spec.rate, spec.quality));
+        cmd.args(audio_args(spec.format, spec.quality, spec.sample_rate, spec.channels));
+        cmd.args(container_args(spec.format));
+        cmd.arg(output);
+        cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+        log::info!("Exportando con {encoder}: {:?}", cmd.get_args().collect::<Vec<_>>());
+        let mut child = cmd.spawn().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                AstraError::FfmpegMissing
+            } else {
+                AstraError::Io(e)
+            }
+        })?;
+        let mut stdin: ChildStdin = child.stdin.take().expect("stdin");
+        let mut stderr_pipe = child.stderr.take().expect("stderr");
+        let stderr = Arc::new(Mutex::new(Vec::new()));
+        let sink = stderr.clone();
+        let stderr_thread = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr_pipe.read_to_end(&mut buf);
+            *sink.lock() = buf;
+        });
+        let (tx, rx) = sync_channel::<Vec<u8>>(3);
+        let (recycle_tx, recycle) = sync_channel::<Vec<u8>>(4);
+        let writer = std::thread::spawn(move || -> std::io::Result<()> {
+            for buf in rx {
+                stdin.write_all(&buf)?;
+                let _ = recycle_tx.try_send(buf);
+            }
+            stdin.flush()?;
+            Ok(())
+        });
+        Ok(Self { child: Some(child), tx: Some(tx), writer: Some(writer), recycle, stderr, stderr_thread: Some(stderr_thread) })
+    }
+
+    fn buffer(&self) -> Vec<u8> {
+        self.recycle.try_recv().unwrap_or_default()
+    }
+
+    fn failure(&mut self) -> AstraError {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        if let Some(t) = self.stderr_thread.take() {
+            let _ = t.join();
+        }
+        AstraError::Ffmpeg(stderr_tail(&self.stderr.lock()))
+    }
+
+    fn write(&mut self, frame: Vec<u8>) -> Result<()> {
+        let tx = self.tx.as_ref().expect("codificador abierto");
+        if tx.send(frame).is_err() {
+            return Err(self.failure());
+        }
+        Ok(())
+    }
+
+    fn finish(mut self, cancel: &CancelToken) -> Result<()> {
+        drop(self.tx.take());
+        let written = self.writer.take().map(|w| w.join());
+        if !matches!(written, Some(Ok(Ok(())))) {
+            return Err(self.failure());
+        }
+        let mut child = self.child.take().expect("proceso");
+        let status = loop {
+            if let Some(s) = child.try_wait()? {
+                break s;
+            }
+            if cancel.is_cancelled() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(AstraError::Cancelled);
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        };
+        if let Some(t) = self.stderr_thread.take() {
+            let _ = t.join();
+        }
+        if !status.success() {
+            return Err(AstraError::Ffmpeg(stderr_tail(&self.stderr.lock())));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        drop(self.tx.take());
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+/// Compone un único fotograma (el primero de `plan`) y devuelve sus píxeles RGBA.
+pub fn render_still(tools: &FfmpegTools, plan: &RenderPlan, size: (u32, u32), rate: Rational, cancel: &CancelToken) -> Result<Vec<u8>> {
+    let mut canvas = Canvas::new(size.0, size.1);
+    let mut layers: Vec<ActiveLayer> = Vec::new();
+    for seg in plan.video.iter().filter(|s| s.out_start == 0 && s.frames > 0) {
+        layers.push(open_layer(tools, seg.clone(), size, rate, cancel)?);
+    }
+    layers.sort_by_key(|l| l.seg.z);
+    for layer in layers.iter_mut() {
+        draw_layer(&mut canvas, layer, 0, cancel)?;
+    }
+    Ok(canvas.data)
+}
+
+fn render_video(tools: &FfmpegTools, spec: &ExportSpec, mix: &Path, output: &Path, cancel: &CancelToken, progress: &dyn Fn(i64)) -> Result<()> {
+    let total = spec.plan.range.len();
+    let canvas_size = (spec.width, spec.height);
+    let mut encoder = Encoder::spawn(tools, spec, mix, output)?;
+    let segments = &spec.plan.video;
+    let mut order: Vec<usize> = (0..segments.len()).collect();
+    order.sort_by_key(|&i| segments[i].out_start);
+    let mut next = 0usize;
+    let mut active: Vec<ActiveLayer> = Vec::new();
+
+    for f in 0..total {
+        cancel.check()?;
+        // Arranca con antelación los clips que van a empezar.
+        while next < order.len() && segments[order[next]].out_start <= f + PREFETCH_FRAMES {
+            let seg = segments[order[next]].clone();
+            active.push(open_layer(tools, seg, canvas_size, spec.rate, cancel)?);
+            active.sort_by_key(|l| l.seg.z);
+            next += 1;
+        }
+        let mut canvas = Canvas::from_buffer(spec.width, spec.height, encoder.buffer());
+        for layer in active.iter_mut() {
+            let s = &layer.seg;
+            if f < s.out_start || f >= s.out_start + s.frames {
+                continue;
+            }
+            draw_layer(&mut canvas, layer, f, cancel)?;
+        }
+        // Los clips terminados liberan su proceso de inmediato.
+        active.retain(|l| f + 1 < l.seg.out_start + l.seg.frames);
+        encoder.write(canvas.data)?;
+        progress(f + 1);
+    }
+    drop(active);
+    encoder.finish(cancel)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn samples_and_tempo_are_exact() {
+        assert_eq!(frames_to_samples(30, Rational::integer(30), 48000), 48000);
+        assert_eq!(frames_to_samples(30000, Rational { num: 30000, den: 1001 }, 48000), 48_048_000);
+        assert_eq!(atempo_chain(1.0), None);
+        assert_eq!(atempo_chain(4.0).unwrap(), "atempo=2.0,atempo=2.000000");
+        assert_eq!(atempo_chain(0.25).unwrap(), "atempo=0.5,atempo=0.500000");
+    }
+
+    #[test]
+    fn mix_file_adds_with_gain_and_clips_at_the_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("m.f32");
+        let mut m = MixFile::create(&p, 4, 2).unwrap();
+        m.add(1, &[0.5, 0.5, 0.25, 0.25], 1.0).unwrap();
+        m.add(2, &[0.5, 0.5, 1.0, 1.0, 9.0, 9.0], 2.0).unwrap(); // lo que sobra se ignora
+        drop(m);
+        let bytes = std::fs::read(&p).unwrap();
+        let v: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+        assert_eq!(v, vec![0.0, 0.0, 0.5, 0.5, 1.25, 1.25, 2.0, 2.0]);
+    }
+
+    #[test]
+    fn temp_output_sits_next_to_the_final_file() {
+        let t = temp_output_path(Path::new("/x/Mi vídeo.mp4"));
+        assert_eq!(t, PathBuf::from("/x/.Mi vídeo.astra-parcial.mp4"));
+    }
+}

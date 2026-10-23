@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Fuente del icono de Astra Video Editor. Regenerar los PNG/ICO con:
+       rsvg-convert -w 1024 -h 1024 astra-icon.svg -o ../icon-source.png && pnpm tauri icon src-tauri/icons/icon-source.png -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1c2340"/>
+      <stop offset="1" stop-color="#090c17"/>
+    </linearGradient>
+    <linearGradient id="star" x1="0.15" y1="0.1" x2="0.85" y2="0.95">
+      <stop offset="0" stop-color="#9cc0ff"/>
+      <stop offset="0.5" stop-color="#5b8cff"/>
+      <stop offset="1" stop-color="#a06bff"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#5b8cff" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#5b8cff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.02"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="208" fill="url(#bg)"/>
+  <rect x="65.5" y="65.5" width="893" height="893" rx="206.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+  <circle cx="512" cy="512" r="340" fill="url(#glow)"/>
+  <path d="M512 196 C538 424 600 486 828 512 C600 538 538 600 512 828 C486 600 424 538 196 512 C424 486 486 424 512 196 Z" fill="url(#star)"/>
+  <path d="M742 250 C748 300 762 314 812 320 C762 326 748 340 742 390 C736 340 722 326 672 320 C722 314 736 300 742 250 Z" fill="#cfe0ff" opacity="0.85"/>
+</svg>

@@ -1,0 +1,42 @@
+import type { VisualItem } from "@/lib/timeline";
+import type { Clip, Look, Uuid } from "@/lib/types";
+
+/** Elemento del monitor de programa para un clip (activo o precargado). */
+export interface Slot {
+  clip: Clip;
+  mediaId: Uuid;
+  kind: "video" | "image" | "audio" | "text";
+  /** Capa visual (null en los clips que solo suenan). */
+  visual: VisualItem | null;
+  /** Se ve en el fotograma actual. */
+  visible: boolean;
+  /** El elemento aporta sonido. */
+  audible: boolean;
+  src: string | null;
+  proxy: boolean;
+  offline: boolean;
+  preparing: boolean;
+}
+
+/** Cómo se dibuja una capa en el fotograma actual (en píxeles del monitor). */
+export interface LayerView {
+  slot: Slot;
+  look: Look;
+  /** Máscara de la transición (en coordenadas del cuadro). */
+  clipPath: string | undefined;
+  /** Caja del encuadre, antes de transformar. */
+  box: { left: number; top: number; width: number; height: number };
+  /** Centro tras desplazar y escala total. */
+  center: [number, number];
+  scale: number;
+  transform: string;
+  opacity: number;
+  z: number;
+  filter: string | undefined;
+  filterDef: { id: string; matrix: string | null; blur: number } | null;
+  vignette: number;
+  dip: { color: number; alpha: number } | null;
+  textUrl: string | null;
+  /** Imagen de la máscara (`mask-image`), si la hay. */
+  maskUrl: string | null;
+}
