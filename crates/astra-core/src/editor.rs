@@ -1,0 +1,1365 @@
+//! Fachada del núcleo: todo lo que la interfaz puede hacer pasa por aquí.
+//!
+//! `Editor` es barato de clonar y seguro entre hilos. La capa de Tauri expone
+//! sus métodos como comandos; las pruebas de integración lo usan directamente.
+
+use crate::cancel::CancelToken;
+use crate::events::{EventSink, Notice, NoticeLevel, ProjectChanged};
+use crate::ffmpeg::{EncoderCatalog, FfmpegTools};
+use crate::jobs::{JobId, JobInfo, JobKind, JobManager};
+use crate::media::assets::{self, CacheDirs};
+use crate::media::{probe, relink, scan, Fingerprint, MediaItem, MediaKind, MediaRuntime, PreviewSupport};
+use crate::project::{format, templates, Bin, Collection, Project, ProjectSettings};
+use crate::recent::{RecentProject, RecentStore};
+use crate::recovery::{RecoveryInfo, RecoveryStore};
+use crate::session::{ProjectSnapshot, Session};
+use crate::settings::{AppSettings, SettingsStore};
+use crate::{AstraError, Result};
+use chrono::Utc;
+use parking_lot::Mutex;
+use serde::Serialize;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+pub const UNTITLED_NAME: &str = "Proyecto sin título";
+
+/// Carpetas que usa la aplicación.
+#[derive(Debug, Clone)]
+pub struct AppPaths {
+    /// Ajustes y proyectos recientes.
+    pub config_dir: PathBuf,
+    /// Copias de recuperación y registros.
+    pub data_dir: PathBuf,
+    /// Miniaturas, formas de onda y proxies (se puede borrar sin perder nada).
+    pub cache_dir: PathBuf,
+    /// Carpetas donde buscar FFmpeg antes que en el PATH (recursos de la app…).
+    pub ffmpeg_search_dirs: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Capabilities {
+    pub app_version: String,
+    pub ffmpeg_version: Option<String>,
+    pub ffmpeg_error: Option<String>,
+    /// `None` mientras se detectan los codificadores en segundo plano.
+    pub encoders: Option<EncoderCatalog>,
+    pub cache_dir: PathBuf,
+    pub data_dir: PathBuf,
+}
+
+/// Resultado de abrir un proyecto.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenReport {
+    pub snapshot: ProjectSnapshot,
+    /// Medios cuyo archivo no se encuentra.
+    pub missing: Vec<Uuid>,
+    /// Medios reubicados automáticamente (se movió la carpeta del proyecto).
+    pub relocated: Vec<Uuid>,
+    /// Copia de recuperación más reciente que el archivo, si existe.
+    pub recovery: Option<RecoveryInfo>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheInfo {
+    pub path: PathBuf,
+    pub bytes: u64,
+}
+
+struct Shared {
+    paths: AppPaths,
+    cache: CacheDirs,
+    sink: Arc<dyn EventSink>,
+    jobs: JobManager,
+    tools: Option<FfmpegTools>,
+    tools_error: Option<String>,
+    encoders: OnceLock<EncoderCatalog>,
+    session: Mutex<Option<Session>>,
+    settings_store: SettingsStore,
+    settings: Mutex<AppSettings>,
+    recent: RecentStore,
+    recovery: RecoveryStore,
+    shutdown: AtomicBool,
+}
+
+#[derive(Clone)]
+pub struct Editor(Arc<Shared>);
+
+impl Editor {
+    /// Crea el editor. No falla si falta FFmpeg: la aplicación arranca y lo explica.
+    pub fn new(paths: AppPaths, sink: Arc<dyn EventSink>) -> Self {
+        let (tools, tools_error) = match FfmpegTools::locate(&paths.ffmpeg_search_dirs) {
+            Ok(t) => {
+                log::info!("FFmpeg: {} ({})", t.version, t.ffmpeg.display());
+                (Some(t), None)
+            }
+            Err(e) => {
+                log::error!("{e}");
+                (None, Some(e.to_string()))
+            }
+        };
+        Self::with_tools(paths, sink, tools, tools_error)
+    }
+
+    pub fn with_tools(paths: AppPaths, sink: Arc<dyn EventSink>, tools: Option<FfmpegTools>, tools_error: Option<String>) -> Self {
+        let settings_store = SettingsStore::new(&paths.config_dir);
+        let settings = settings_store.load();
+        let editor = Self(Arc::new(Shared {
+            cache: CacheDirs::new(&paths.cache_dir),
+            recent: RecentStore::new(&paths.config_dir),
+            recovery: RecoveryStore::new(&paths.data_dir),
+            jobs: JobManager::new(sink.clone()),
+            settings: Mutex::new(settings),
+            settings_store,
+            session: Mutex::new(None),
+            encoders: OnceLock::new(),
+            shutdown: AtomicBool::new(false),
+            tools,
+            tools_error,
+            sink,
+            paths,
+        }));
+        editor.start_encoder_detection();
+        editor.start_autosave_loop();
+        editor
+    }
+
+    fn start_encoder_detection(&self) {
+        let shared = Arc::downgrade(&self.0);
+        std::thread::Builder::new()
+            .name("astra-encoders".into())
+            .spawn(move || {
+                let Some(s) = shared.upgrade() else { return };
+                let catalog = match &s.tools {
+                    Some(tools) => EncoderCatalog::detect(tools),
+                    None => EncoderCatalog::default(),
+                };
+                let _ = s.encoders.set(catalog);
+            })
+            .expect("hilo de detección de codificadores");
+    }
+
+    /// Hilo de autoguardado: escribe una copia de recuperación cuando hay cambios.
+    fn start_autosave_loop(&self) {
+        let weak: Weak<Shared> = Arc::downgrade(&self.0);
+        std::thread::Builder::new()
+            .name("astra-autosave".into())
+            .spawn(move || {
+                let mut last = Instant::now();
+                let mut last_revision = 0u64;
+                loop {
+                    std::thread::sleep(Duration::from_secs(1));
+                    let Some(shared) = weak.upgrade() else { return };
+                    if shared.shutdown.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let (enabled, interval) = {
+                        let s = shared.settings.lock();
+                        (s.autosave_enabled, s.autosave_interval_secs)
+                    };
+                    if !enabled || last.elapsed() < Duration::from_secs(interval as u64) {
+                        continue;
+                    }
+                    last = Instant::now();
+                    let editor = Editor(shared);
+                    match editor.autosave_if_needed(last_revision) {
+                        Ok(Some(rev)) => last_revision = rev,
+                        Ok(None) => {}
+                        Err(e) => log::error!("Autoguardado fallido: {e}"),
+                    }
+                }
+            })
+            .expect("hilo de autoguardado");
+    }
+
+    /// Detiene los hilos auxiliares y cancela los trabajos. Llamar al cerrar la app.
+    pub fn shutdown(&self) {
+        self.0.shutdown.store(true, Ordering::SeqCst);
+        self.0.jobs.cancel_all();
+    }
+
+    // -----------------------------------------------------------------------
+    // Utilidades internas
+    // -----------------------------------------------------------------------
+
+    fn tools(&self) -> Result<&FfmpegTools> {
+        self.0.tools.as_ref().ok_or(AstraError::FfmpegMissing)
+    }
+
+    fn emit_changed(&self, revision: u64) {
+        self.0.sink.project_changed(ProjectChanged { revision });
+    }
+
+    fn notice(&self, level: NoticeLevel, title: impl Into<String>, detail: Option<String>) {
+        self.0.sink.notice(Notice {
+            level,
+            title: title.into(),
+            detail,
+        });
+    }
+
+    fn with_session<T>(&self, f: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
+        let mut guard = self.0.session.lock();
+        let session = guard.as_mut().ok_or(AstraError::NoProject)?;
+        f(session)
+    }
+
+    /// Aplica un cambio deshacible y devuelve la instantánea resultante.
+    fn edit<T>(&self, label: &str, f: impl FnOnce(&mut Project) -> Result<T>) -> Result<(T, ProjectSnapshot)> {
+        let cache = self.0.cache.clone();
+        let (value, snapshot) = self.with_session(|s| {
+            let v = s.mutate(label, None, f)?;
+            s.fill_missing_runtime(&cache);
+            Ok((v, s.snapshot()))
+        })?;
+        self.emit_changed(snapshot.revision);
+        Ok((value, snapshot))
+    }
+
+    fn ensure_can_replace_session(&self) -> Result<()> {
+        if let Some(s) = self.0.session.lock().as_ref() {
+            if s.is_dirty() {
+                return Err(AstraError::UnsavedChanges);
+            }
+        }
+        Ok(())
+    }
+
+    /// Sustituye la sesión actual, cancelando los trabajos de la anterior.
+    fn install_session(&self, mut session: Session) -> ProjectSnapshot {
+        self.0.jobs.cancel_all();
+        session.refresh_runtime(&self.0.cache);
+        let previous = self.0.session.lock().replace(session);
+        if let Some(prev) = previous {
+            // Cierre limpio del proyecto anterior: su copia de recuperación ya no hace falta.
+            self.0.recovery.remove(prev.project.id);
+        }
+        let snapshot = self.snapshot().expect("sesión recién instalada");
+        self.emit_changed(snapshot.revision);
+        snapshot
+    }
+
+    // -----------------------------------------------------------------------
+    // Información general
+    // -----------------------------------------------------------------------
+
+    pub fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            app_version: crate::APP_VERSION.to_string(),
+            ffmpeg_version: self.0.tools.as_ref().map(|t| t.version.clone()),
+            ffmpeg_error: self.0.tools_error.clone(),
+            encoders: self.0.encoders.get().cloned(),
+            cache_dir: self.0.paths.cache_dir.clone(),
+            data_dir: self.0.paths.data_dir.clone(),
+        }
+    }
+
+    pub fn templates(&self) -> Vec<templates::ProjectTemplate> {
+        templates::templates()
+    }
+
+    pub fn settings(&self) -> AppSettings {
+        self.0.settings.lock().clone()
+    }
+
+    pub fn update_settings(&self, settings: AppSettings) -> Result<AppSettings> {
+        let settings = settings.sanitized();
+        self.0.settings_store.save(&settings)?;
+        *self.0.settings.lock() = settings.clone();
+        Ok(settings)
+    }
+
+    pub fn recent_projects(&self) -> Vec<RecentProject> {
+        self.0.recent.list()
+    }
+
+    pub fn remove_recent(&self, path: &Path) -> Result<Vec<RecentProject>> {
+        self.0.recent.remove(path)?;
+        Ok(self.0.recent.list())
+    }
+
+    pub fn jobs(&self) -> Vec<JobInfo> {
+        self.0.jobs.list()
+    }
+
+    pub fn cancel_job(&self, id: JobId) -> bool {
+        self.0.jobs.cancel(id)
+    }
+
+    pub fn job_manager(&self) -> &JobManager {
+        &self.0.jobs
+    }
+
+    pub fn cache_dirs(&self) -> &CacheDirs {
+        &self.0.cache
+    }
+
+    pub fn cache_info(&self) -> CacheInfo {
+        CacheInfo {
+            path: self.0.paths.cache_dir.clone(),
+            bytes: self.0.cache.size_bytes(),
+        }
+    }
+
+    /// Vacía la caché y regenera las miniaturas y formas de onda del proyecto abierto.
+    pub fn clear_cache(&self) -> Result<CacheInfo> {
+        self.0.jobs.cancel_all();
+        self.0.jobs.wait_idle(Duration::from_secs(10));
+        self.0.cache.clear()?;
+        let cache = self.0.cache.clone();
+        let revision = self.with_session(|s| {
+            s.refresh_runtime(&cache);
+            s.touch();
+            Ok(s.revision())
+        });
+        if let Ok(rev) = revision {
+            self.emit_changed(rev);
+            self.schedule_assets_for_all();
+        }
+        Ok(self.cache_info())
+    }
+
+    // -----------------------------------------------------------------------
+    // Proyectos
+    // -----------------------------------------------------------------------
+
+    pub fn snapshot(&self) -> Result<ProjectSnapshot> {
+        self.with_session(|s| Ok(s.snapshot()))
+    }
+
+    pub fn has_project(&self) -> bool {
+        self.0.session.lock().is_some()
+    }
+
+    pub fn new_project(&self, name: &str, settings: ProjectSettings) -> Result<ProjectSnapshot> {
+        settings.validate()?;
+        self.ensure_can_replace_session()?;
+        let name = if name.trim().is_empty() { UNTITLED_NAME } else { name.trim() };
+        let project = Project::new(name, settings);
+        // Un proyecto recién creado no tiene cambios: cerrarlo no debe pedir confirmación.
+        Ok(self.install_session(Session::new(project, None, true)))
+    }
+
+    pub fn open_project(&self, path: &Path) -> Result<OpenReport> {
+        self.ensure_can_replace_session()?;
+        let project = format::load(path)?;
+        let project_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let mut session = Session::new(project, Some(path.to_path_buf()), true);
+
+        // Medios ausentes: intenta reubicarlos por ruta relativa (carpeta movida).
+        let mut relocated = Vec::new();
+        let mut missing = Vec::new();
+        let candidates: Vec<(Uuid, Option<PathBuf>)> = session
+            .project
+            .media
+            .iter()
+            .filter(|m| !m.path.is_file())
+            .map(|m| (m.id, relink::resolve_relative(m, &project_dir)))
+            .collect();
+        for (id, found) in candidates {
+            match found {
+                Some(new_path) => relocated.push((id, new_path)),
+                None => missing.push(id),
+            }
+        }
+        if !relocated.is_empty() {
+            session.mutate_untracked(|p| {
+                for (id, new_path) in &relocated {
+                    if let Some(m) = p.media_mut(*id) {
+                        m.path = new_path.clone();
+                    }
+                }
+            });
+        }
+
+        let recovery = self
+            .0
+            .recovery
+            .get(session.project.id)
+            .filter(crate::recovery::is_newer_than_original);
+        let name = session.project.name.clone();
+        let snapshot = self.install_session(session);
+        if let Err(e) = self.0.recent.add(path, &name) {
+            log::warn!("No se pudo actualizar la lista de recientes: {e}");
+        }
+        self.schedule_assets_for_all();
+        Ok(OpenReport {
+            snapshot,
+            missing,
+            relocated: relocated.into_iter().map(|(id, _)| id).collect(),
+            recovery,
+        })
+    }
+
+    /// Guarda en el archivo actual. Falla con `ProjectNotSaved` si nunca se guardó
+    /// (la interfaz debe pedir una ruta y llamar a [`Editor::save_project_as`]).
+    pub fn save_project(&self) -> Result<ProjectSnapshot> {
+        let path = self
+            .with_session(|s| Ok(s.path.clone()))?
+            .ok_or(AstraError::ProjectNotSaved)?;
+        self.save_to(&path, false)
+    }
+
+    pub fn save_project_as(&self, path: &Path) -> Result<ProjectSnapshot> {
+        let path = format::with_project_extension(path);
+        self.save_to(&path, true)
+    }
+
+    fn save_to(&self, path: &Path, rename_untitled: bool) -> Result<ProjectSnapshot> {
+        let project_dir = path
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| AstraError::InvalidInput("ruta de guardado inválida".into()))?;
+        let (snapshot, id, name) = self.with_session(|s| {
+            let mut to_save = s.project.clone();
+            if rename_untitled && to_save.name == UNTITLED_NAME {
+                if let Some(stem) = path.file_stem() {
+                    to_save.name = stem.to_string_lossy().into_owned();
+                }
+            }
+            prepare_for_save(&mut to_save, &project_dir);
+            format::save(&to_save, path, true)?;
+            // El contenido guardado (nombre, rutas relativas) pasa a ser el actual.
+            s.project.name = to_save.name.clone();
+            s.project.modified_at = to_save.modified_at;
+            s.project.app_version = to_save.app_version.clone();
+            for (live, saved) in s.project.media.iter_mut().zip(&to_save.media) {
+                live.relative_path = saved.relative_path.clone();
+            }
+            s.path = Some(path.to_path_buf());
+            s.mark_saved();
+            Ok((s.snapshot(), s.project.id, s.project.name.clone()))
+        })?;
+        self.0.recovery.remove(id);
+        if let Err(e) = self.0.recent.add(path, &name) {
+            log::warn!("No se pudo actualizar la lista de recientes: {e}");
+        }
+        self.emit_changed(snapshot.revision);
+        Ok(snapshot)
+    }
+
+    /// Guarda una copia independiente del proyecto (nuevo identificador) sin cambiar el abierto.
+    pub fn duplicate_project(&self, path: &Path) -> Result<PathBuf> {
+        let path = format::with_project_extension(path);
+        let project_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let mut copy = self.with_session(|s| Ok(s.project.clone()))?;
+        copy.id = Uuid::new_v4();
+        copy.name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| format!("{} (copia)", copy.name));
+        copy.created_at = Utc::now();
+        prepare_for_save(&mut copy, &project_dir);
+        format::save(&copy, &path, false)?;
+        Ok(path)
+    }
+
+    /// Cierra el proyecto. Con `discard = false` falla si hay cambios sin guardar.
+    pub fn close_project(&self, discard: bool) -> Result<()> {
+        let mut guard = self.0.session.lock();
+        if let Some(s) = guard.as_ref() {
+            if s.is_dirty() && !discard {
+                return Err(AstraError::UnsavedChanges);
+            }
+            self.0.recovery.remove(s.project.id);
+        }
+        *guard = None;
+        drop(guard);
+        self.0.jobs.cancel_all();
+        self.emit_changed(0);
+        Ok(())
+    }
+
+    pub fn update_project_settings(&self, settings: ProjectSettings) -> Result<ProjectSnapshot> {
+        settings.validate()?;
+        Ok(self
+            .edit("Cambiar ajustes del proyecto", |p| {
+                p.settings = settings;
+                Ok(())
+            })?
+            .1)
+    }
+
+    pub fn rename_project(&self, name: &str) -> Result<ProjectSnapshot> {
+        let name = non_empty(name, "El nombre del proyecto no puede estar vacío.")?;
+        Ok(self
+            .edit("Renombrar proyecto", |p| {
+                p.name = name;
+                Ok(())
+            })?
+            .1)
+    }
+
+    pub fn undo(&self) -> Result<ProjectSnapshot> {
+        self.history_step(Session::undo)
+    }
+
+    pub fn redo(&self) -> Result<ProjectSnapshot> {
+        self.history_step(Session::redo)
+    }
+
+    fn history_step(&self, step: fn(&mut Session) -> bool) -> Result<ProjectSnapshot> {
+        let cache = self.0.cache.clone();
+        let snapshot = self.with_session(|s| {
+            step(s);
+            s.fill_missing_runtime(&cache);
+            Ok(s.snapshot())
+        })?;
+        self.emit_changed(snapshot.revision);
+        Ok(snapshot)
+    }
+
+    // -----------------------------------------------------------------------
+    // Recuperación
+    // -----------------------------------------------------------------------
+
+    /// Escribe la copia de recuperación si el proyecto cambió desde `last_revision`.
+    /// Devuelve la revisión guardada o `None` si no hacía falta.
+    pub fn autosave_if_needed(&self, last_revision: u64) -> Result<Option<u64>> {
+        let pending = {
+            let guard = self.0.session.lock();
+            match guard.as_ref() {
+                Some(s) if s.is_dirty() && s.revision() != last_revision => {
+                    Some((s.project.clone(), s.path.clone(), s.revision()))
+                }
+                _ => None,
+            }
+        };
+        let Some((project, path, revision)) = pending else {
+            return Ok(None);
+        };
+        self.0.recovery.write(&project, path.as_deref())?;
+        log::debug!("Copia de recuperación escrita (revisión {revision})");
+        Ok(Some(revision))
+    }
+
+    /// Copias de recuperación pendientes (tras un cierre inesperado).
+    pub fn recoveries(&self) -> Vec<RecoveryInfo> {
+        let open = self.0.session.lock().as_ref().map(|s| s.project.id);
+        self.0.recovery.list_offerable(open)
+    }
+
+    /// Abre una copia de recuperación. Queda marcada con cambios sin guardar y,
+    /// al guardar, sustituye al archivo original.
+    pub fn recover(&self, project_id: Uuid) -> Result<OpenReport> {
+        self.ensure_can_replace_session()?;
+        let (project, info) = self.0.recovery.load(project_id)?;
+        let session = Session::new(project, info.original_path.clone(), false);
+        let snapshot = self.install_session(session);
+        // install_session borra la copia de la sesión anterior, no la de esta. Se
+        // conserva hasta que el usuario guarde, por si vuelve a fallar algo.
+        let missing = snapshot
+            .media_runtime
+            .iter()
+            .filter(|(_, r)| !r.online)
+            .map(|(id, _)| *id)
+            .collect();
+        self.schedule_assets_for_all();
+        Ok(OpenReport {
+            snapshot,
+            missing,
+            relocated: Vec::new(),
+            recovery: None,
+        })
+    }
+
+    pub fn discard_recovery(&self, project_id: Uuid) {
+        self.0.recovery.remove(project_id);
+    }
+
+    // -----------------------------------------------------------------------
+    // Importación
+    // -----------------------------------------------------------------------
+
+    /// Importa archivos y carpetas en segundo plano. Los medios aparecen en la
+    /// biblioteca a medida que se analizan; toda la importación es un único paso
+    /// de deshacer.
+    pub fn import(&self, paths: Vec<PathBuf>, bin_id: Option<Uuid>) -> Result<JobId> {
+        self.tools()?;
+        let project_id = self.with_session(|s| {
+            if let Some(b) = bin_id {
+                s.project.bin(b).ok_or_else(|| AstraError::UnknownId(b.to_string()))?;
+            }
+            Ok(s.project.id)
+        })?;
+        if paths.is_empty() {
+            return Err(AstraError::InvalidInput("No se seleccionó ningún archivo.".into()));
+        }
+        let editor = self.clone();
+        let label = if paths.len() == 1 {
+            format!("Importando {}", display_name(&paths[0]))
+        } else {
+            format!("Importando {} elementos", paths.len())
+        };
+        Ok(self
+            .0
+            .jobs
+            .spawn(JobKind::Import, label, None, move |ctx| editor.run_import(ctx, paths, bin_id, project_id)))
+    }
+
+    fn run_import(&self, ctx: &crate::jobs::JobContext, paths: Vec<PathBuf>, bin_id: Option<Uuid>, project_id: Uuid) -> Result<()> {
+        let tools = self.tools()?.clone();
+        let absolute: Vec<PathBuf> = paths.iter().map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone())).collect();
+        let (files, truncated) = scan::expand_import_paths(&absolute);
+        let group = format!("import-{}", ctx.id);
+        let total = files.len().max(1);
+        let mut imported = 0usize;
+        let mut duplicates: Vec<String> = Vec::new();
+        let mut failures: Vec<String> = Vec::new();
+
+        for (i, file) in files.iter().enumerate() {
+            ctx.check()?;
+            let name = display_name(file);
+            ctx.progress(Some(i as f64 / total as f64), Some(name.clone()));
+
+            let result = (|| -> Result<Option<MediaItem>> {
+                let fingerprint = Fingerprint::compute(file)?;
+                let already = self.with_session(|s| {
+                    if s.project.id != project_id {
+                        return Err(AstraError::Cancelled); // el proyecto cambió durante la importación
+                    }
+                    Ok(s.project.media.iter().any(|m| m.fingerprint == fingerprint || same_file(&m.path, file)))
+                })?;
+                if already {
+                    return Ok(None);
+                }
+                let probed = probe::probe(&tools, file, &ctx.cancel)?;
+                Ok(Some(MediaItem {
+                    id: Uuid::new_v4(),
+                    name: name.clone(),
+                    path: file.clone(),
+                    relative_path: None,
+                    kind: probed.kind,
+                    fingerprint,
+                    info: probed.info,
+                    bin_id,
+                    favorite: false,
+                    imported_at: Utc::now(),
+                }))
+            })();
+
+            match result {
+                Ok(Some(item)) => {
+                    let cache = self.0.cache.clone();
+                    let item_id = item.id;
+                    let added = self.with_session(|s| {
+                        if s.project.id != project_id {
+                            return Err(AstraError::Cancelled);
+                        }
+                        s.mutate("Importar medios", Some(&group), |p| {
+                            // La carpeta pudo borrarse mientras se importaba.
+                            let mut item = item;
+                            if item.bin_id.is_some_and(|b| p.bin(b).is_none()) {
+                                item.bin_id = None;
+                            }
+                            p.media.push(item);
+                            Ok(())
+                        })?;
+                        s.refresh_media_runtime(item_id, &cache);
+                        Ok(s.revision())
+                    })?;
+                    imported += 1;
+                    self.emit_changed(added);
+                    self.schedule_assets(item_id);
+                }
+                Ok(None) => duplicates.push(name),
+                Err(AstraError::Cancelled) => return Err(AstraError::Cancelled),
+                Err(e) => failures.push(format!("{name}: {e}")),
+            }
+        }
+        ctx.progress(Some(1.0), None);
+        self.report_import(imported, &duplicates, &failures, truncated);
+        Ok(())
+    }
+
+    fn report_import(&self, imported: usize, duplicates: &[String], failures: &[String], truncated: bool) {
+        if !duplicates.is_empty() {
+            self.notice(
+                NoticeLevel::Info,
+                format!("{} archivo(s) ya estaban en la biblioteca", duplicates.len()),
+                Some(summarize(duplicates)),
+            );
+        }
+        if !failures.is_empty() {
+            self.notice(
+                NoticeLevel::Warning,
+                format!("No se pudieron importar {} archivo(s)", failures.len()),
+                Some(summarize(failures)),
+            );
+        }
+        if truncated {
+            self.notice(
+                NoticeLevel::Warning,
+                "La carpeta tenía demasiados archivos",
+                Some(format!("Solo se importaron los primeros {}.", scan::MAX_FILES_PER_FOLDER_IMPORT)),
+            );
+        }
+        log::info!("Importación terminada: {imported} nuevos, {} duplicados, {} fallidos", duplicates.len(), failures.len());
+    }
+
+    // -----------------------------------------------------------------------
+    // Recursos derivados (miniaturas, formas de onda, proxies)
+    // -----------------------------------------------------------------------
+
+    fn schedule_assets_for_all(&self) {
+        let ids: Vec<Uuid> = self
+            .0
+            .session
+            .lock()
+            .as_ref()
+            .map(|s| s.project.media.iter().map(|m| m.id).collect())
+            .unwrap_or_default();
+        for id in ids {
+            self.schedule_assets(id);
+        }
+    }
+
+    /// Lanza los trabajos que falten para un medio (sin duplicar los que ya estén en marcha).
+    pub fn schedule_assets(&self, media_id: Uuid) {
+        if self.0.tools.is_none() {
+            return;
+        }
+        let Some((item, runtime)) = self.media_with_runtime(media_id) else { return };
+        if !runtime.online {
+            return;
+        }
+        let auto_proxy = self.0.settings.lock().auto_proxy;
+        if item.kind != MediaKind::Audio && runtime.thumbnail.is_none() {
+            self.spawn_thumbnail(&item);
+        }
+        if item.info.audio.is_some() && item.kind != MediaKind::Image && runtime.waveform.is_none() {
+            self.spawn_waveform(&item);
+        }
+        if auto_proxy && runtime.preview == PreviewSupport::NeedsProxy && runtime.proxy.is_none() {
+            self.spawn_proxy(&item);
+        }
+    }
+
+    fn media_with_runtime(&self, id: Uuid) -> Option<(MediaItem, MediaRuntime)> {
+        let guard = self.0.session.lock();
+        let s = guard.as_ref()?;
+        let item = s.project.media(id)?.clone();
+        let runtime = s.runtime.get(&id).cloned().unwrap_or_else(|| crate::session::compute_runtime(&item, &self.0.cache));
+        Some((item, runtime))
+    }
+
+    /// Tras generar un recurso: actualiza el estado del medio y avisa a la interfaz.
+    fn asset_ready(&self, media_id: Uuid) {
+        let cache = self.0.cache.clone();
+        if let Ok(rev) = self.with_session(|s| {
+            s.refresh_media_runtime(media_id, &cache);
+            s.touch();
+            Ok(s.revision())
+        }) {
+            self.emit_changed(rev);
+        }
+    }
+
+    fn spawn_thumbnail(&self, item: &MediaItem) {
+        if self.0.jobs.is_active(JobKind::Thumbnail, item.id) {
+            return;
+        }
+        let (editor, item) = (self.clone(), item.clone());
+        self.0.jobs.spawn(JobKind::Thumbnail, format!("Miniatura de {}", item.name), Some(item.id), move |ctx| {
+            let dest = editor.0.cache.thumbnail_path(&item.fingerprint);
+            assets::generate_thumbnail(editor.tools()?, &item.path, item.kind, &item.info, &dest, &ctx.cancel)?;
+            editor.asset_ready(item.id);
+            Ok(())
+        });
+    }
+
+    fn spawn_waveform(&self, item: &MediaItem) {
+        if self.0.jobs.is_active(JobKind::Waveform, item.id) {
+            return;
+        }
+        let (editor, item) = (self.clone(), item.clone());
+        self.0.jobs.spawn(JobKind::Waveform, format!("Forma de onda de {}", item.name), Some(item.id), move |ctx| {
+            let dest = editor.0.cache.waveform_path(&item.fingerprint);
+            assets::generate_waveform(editor.tools()?, &item.path, item.info.duration, &dest, &ctx.cancel, |f| {
+                ctx.progress(Some(f), None)
+            })?;
+            editor.asset_ready(item.id);
+            Ok(())
+        });
+    }
+
+    fn spawn_proxy(&self, item: &MediaItem) -> JobId {
+        if let Some(existing) = self
+            .0
+            .jobs
+            .list()
+            .into_iter()
+            .find(|j| j.kind == JobKind::Proxy && j.media_id == Some(item.id) && matches!(j.state, crate::jobs::JobState::Queued | crate::jobs::JobState::Running))
+        {
+            return existing.id;
+        }
+        let (editor, item) = (self.clone(), item.clone());
+        self.0.jobs.spawn(JobKind::Proxy, format!("Proxy de {}", item.name), Some(item.id), move |ctx| {
+            let encoders = editor.wait_for_encoders(&ctx.cancel)?;
+            assets::generate_proxy(
+                editor.tools()?,
+                encoders.proxy.as_ref(),
+                assets::AssetSource::of(&item),
+                &editor.0.cache.proxies(),
+                &ctx.cancel,
+                |f| ctx.progress(Some(f), None),
+            )?;
+            editor.asset_ready(item.id);
+            Ok(())
+        })
+    }
+
+    fn wait_for_encoders(&self, cancel: &CancelToken) -> Result<EncoderCatalog> {
+        loop {
+            if let Some(c) = self.0.encoders.get() {
+                return Ok(c.clone());
+            }
+            cancel.check()?;
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Genera (o regenera) el proxy de previsualización de un medio.
+    pub fn generate_proxy(&self, media_id: Uuid) -> Result<JobId> {
+        self.tools()?;
+        let (item, runtime) = self.media_with_runtime(media_id).ok_or_else(|| AstraError::UnknownId(media_id.to_string()))?;
+        if !runtime.online {
+            return Err(AstraError::NotFound(item.path));
+        }
+        Ok(self.spawn_proxy(&item))
+    }
+
+    /// Lee la forma de onda de un medio (formato binario `AWF1`, ver `docs/PROJECT_FORMAT.md`).
+    pub fn waveform_bytes(&self, media_id: Uuid) -> Result<Vec<u8>> {
+        let (item, _) = self.media_with_runtime(media_id).ok_or_else(|| AstraError::UnknownId(media_id.to_string()))?;
+        let path = self.0.cache.waveform_path(&item.fingerprint);
+        std::fs::read(&path).map_err(|_| AstraError::NotFound(path))
+    }
+
+    // -----------------------------------------------------------------------
+    // Biblioteca: medios
+    // -----------------------------------------------------------------------
+
+    pub fn rename_media(&self, id: Uuid, name: &str) -> Result<ProjectSnapshot> {
+        let name = non_empty(name, "El nombre no puede estar vacío.")?;
+        Ok(self
+            .edit("Renombrar medio", |p| {
+                p.media_mut(id).ok_or_else(|| AstraError::UnknownId(id.to_string()))?.name = name;
+                Ok(())
+            })?
+            .1)
+    }
+
+    pub fn set_favorite(&self, ids: &[Uuid], favorite: bool) -> Result<ProjectSnapshot> {
+        let label = if favorite { "Marcar como favorito" } else { "Quitar de favoritos" };
+        Ok(self
+            .edit(label, |p| {
+                for id in ids {
+                    p.media_mut(*id).ok_or_else(|| AstraError::UnknownId(id.to_string()))?.favorite = favorite;
+                }
+                Ok(())
+            })?
+            .1)
+    }
+
+    pub fn move_media_to_bin(&self, ids: &[Uuid], bin_id: Option<Uuid>) -> Result<ProjectSnapshot> {
+        Ok(self
+            .edit("Mover a carpeta", |p| {
+                if let Some(b) = bin_id {
+                    p.bin(b).ok_or_else(|| AstraError::UnknownId(b.to_string()))?;
+                }
+                for id in ids {
+                    p.media_mut(*id).ok_or_else(|| AstraError::UnknownId(id.to_string()))?.bin_id = bin_id;
+                }
+                Ok(())
+            })?
+            .1)
+    }
+
+    /// Quita medios de la biblioteca (el archivo original no se toca).
+    pub fn remove_media(&self, ids: &[Uuid]) -> Result<ProjectSnapshot> {
+        for id in ids {
+            self.0.jobs.cancel_for_media(*id);
+        }
+        let label = if ids.len() == 1 { "Quitar medio" } else { "Quitar medios" };
+        Ok(self
+            .edit(label, |p| {
+                let before = p.media.len();
+                p.media.retain(|m| !ids.contains(&m.id));
+                if p.media.len() == before {
+                    return Err(AstraError::UnknownId("medios".into()));
+                }
+                for c in &mut p.collections {
+                    c.media_ids.retain(|m| !ids.contains(m));
+                }
+                Ok(())
+            })?
+            .1)
+    }
+
+    // -----------------------------------------------------------------------
+    // Biblioteca: carpetas y colecciones
+    // -----------------------------------------------------------------------
+
+    pub fn create_bin(&self, name: &str, parent_id: Option<Uuid>) -> Result<(Uuid, ProjectSnapshot)> {
+        let name = non_empty(name, "El nombre de la carpeta no puede estar vacío.")?;
+        self.edit("Nueva carpeta", |p| {
+            if let Some(parent) = parent_id {
+                p.bin(parent).ok_or_else(|| AstraError::UnknownId(parent.to_string()))?;
+            }
+            let id = Uuid::new_v4();
+            p.bins.push(Bin { id, name, parent_id });
+            Ok(id)
+        })
+    }
+
+    pub fn rename_bin(&self, id: Uuid, name: &str) -> Result<ProjectSnapshot> {
+        let name = non_empty(name, "El nombre de la carpeta no puede estar vacío.")?;
+        Ok(self
+            .edit("Renombrar carpeta", |p| {
+                p.bins
+                    .iter_mut()
+                    .find(|b| b.id == id)
+                    .ok_or_else(|| AstraError::UnknownId(id.to_string()))?
+                    .name = name;
+                Ok(())
+            })?
+            .1)
+    }
+
+    pub fn move_bin(&self, id: Uuid, new_parent: Option<Uuid>) -> Result<ProjectSnapshot> {
+        Ok(self
+            .edit("Mover carpeta", |p| {
+                p.bin(id).ok_or_else(|| AstraError::UnknownId(id.to_string()))?;
+                if let Some(parent) = new_parent {
+                    p.bin(parent).ok_or_else(|| AstraError::UnknownId(parent.to_string()))?;
+                    if p.bin_is_within(parent, id) {
+                        return Err(AstraError::InvalidInput("No se puede mover una carpeta dentro de sí misma.".into()));
+                    }
+                }
+                p.bins.iter_mut().find(|b| b.id == id).expect("comprobada").parent_id = new_parent;
+                Ok(())
+            })?
+            .1)
+    }
+
+    /// Elimina una carpeta; su contenido (medios y subcarpetas) pasa a la carpeta superior.
+    pub fn delete_bin(&self, id: Uuid) -> Result<ProjectSnapshot> {
+        Ok(self
+            .edit("Eliminar carpeta", |p| {
+                let parent = p.bin(id).ok_or_else(|| AstraError::UnknownId(id.to_string()))?.parent_id;
+                for b in &mut p.bins {
+                    if b.parent_id == Some(id) {
+                        b.parent_id = parent;
+                    }
+                }
+                for m in &mut p.media {
+                    if m.bin_id == Some(id) {
+                        m.bin_id = parent;
+                    }
+                }
+                p.bins.retain(|b| b.id != id);
+                Ok(())
+            })?
+            .1)
+    }
+
+    pub fn create_collection(&self, name: &str, media_ids: &[Uuid]) -> Result<(Uuid, ProjectSnapshot)> {
+        let name = non_empty(name, "El nombre de la colección no puede estar vacío.")?;
+        self.edit("Nueva colección", |p| {
+            let valid: Vec<Uuid> = media_ids.iter().copied().filter(|id| p.media(*id).is_some()).collect();
+            let id = Uuid::new_v4();
+            p.collections.push(Collection { id, name, media_ids: valid });
+            Ok(id)
+        })
+    }
+
+    pub fn rename_collection(&self, id: Uuid, name: &str) -> Result<ProjectSnapshot> {
+        let name = non_empty(name, "El nombre de la colección no puede estar vacío.")?;
+        Ok(self
+            .edit("Renombrar colección", |p| {
+                collection_mut(p, id)?.name = name;
+                Ok(())
+            })?
+            .1)
+    }
+
+    pub fn delete_collection(&self, id: Uuid) -> Result<ProjectSnapshot> {
+        Ok(self
+            .edit("Eliminar colección", |p| {
+                collection_mut(p, id)?;
+                p.collections.retain(|c| c.id != id);
+                Ok(())
+            })?
+            .1)
+    }
+
+    pub fn add_to_collection(&self, id: Uuid, media_ids: &[Uuid]) -> Result<ProjectSnapshot> {
+        Ok(self
+            .edit("Añadir a colección", |p| {
+                let valid: Vec<Uuid> = media_ids.iter().copied().filter(|m| p.media(*m).is_some()).collect();
+                let c = collection_mut(p, id)?;
+                for m in valid {
+                    if !c.media_ids.contains(&m) {
+                        c.media_ids.push(m);
+                    }
+                }
+                Ok(())
+            })?
+            .1)
+    }
+
+    pub fn remove_from_collection(&self, id: Uuid, media_ids: &[Uuid]) -> Result<ProjectSnapshot> {
+        Ok(self
+            .edit("Quitar de colección", |p| {
+                collection_mut(p, id)?.media_ids.retain(|m| !media_ids.contains(m));
+                Ok(())
+            })?
+            .1)
+    }
+
+    // -----------------------------------------------------------------------
+    // Medios ausentes
+    // -----------------------------------------------------------------------
+
+    /// Reubica un medio en una ruta nueva. Si el archivo no coincide con el
+    /// original, falla con `FingerprintMismatch` salvo que `force` sea verdadero
+    /// (en cuyo caso se vuelve a analizar el archivo nuevo).
+    pub fn relink_media(&self, id: Uuid, new_path: &Path, force: bool) -> Result<ProjectSnapshot> {
+        if !new_path.is_file() {
+            return Err(AstraError::NotFound(new_path.to_path_buf()));
+        }
+        let current = self
+            .with_session(|s| Ok(s.project.media(id).cloned()))?
+            .ok_or_else(|| AstraError::UnknownId(id.to_string()))?;
+        let fingerprint = Fingerprint::compute(new_path)?;
+        let replacement = if fingerprint == current.fingerprint {
+            None
+        } else if force {
+            Some(probe::probe(self.tools()?, new_path, &CancelToken::new())?)
+        } else {
+            return Err(AstraError::FingerprintMismatch);
+        };
+        let new_path = new_path.to_path_buf();
+        let (_, snapshot) = self.edit("Reubicar medio", move |p| {
+            let m = p.media_mut(id).ok_or_else(|| AstraError::UnknownId(id.to_string()))?;
+            m.path = new_path;
+            m.relative_path = None;
+            if let Some(probed) = replacement {
+                m.fingerprint = fingerprint;
+                m.kind = probed.kind;
+                m.info = probed.info;
+            }
+            Ok(())
+        })?;
+        self.refresh_runtime_of(id);
+        self.schedule_assets(id);
+        self.snapshot().or(Ok(snapshot))
+    }
+
+    fn refresh_runtime_of(&self, id: Uuid) {
+        let cache = self.0.cache.clone();
+        if let Ok(rev) = self.with_session(|s| {
+            s.refresh_media_runtime(id, &cache);
+            s.touch();
+            Ok(s.revision())
+        }) {
+            self.emit_changed(rev);
+        }
+    }
+
+    /// Busca en una carpeta todos los medios ausentes y los reubica (trabajo en segundo plano).
+    pub fn search_missing_in_folder(&self, folder: PathBuf) -> Result<JobId> {
+        if !folder.is_dir() {
+            return Err(AstraError::NotFound(folder));
+        }
+        let missing: Vec<MediaItem> = self.with_session(|s| {
+            Ok(s.project
+                .media
+                .iter()
+                .filter(|m| s.runtime.get(&m.id).is_some_and(|r| !r.online))
+                .cloned()
+                .collect())
+        })?;
+        let editor = self.clone();
+        Ok(self.0.jobs.spawn(JobKind::Relink, "Buscando medios ausentes", None, move |ctx| {
+            ctx.progress(None, Some(folder.display().to_string()));
+            let refs: Vec<&MediaItem> = missing.iter().collect();
+            let found = relink::search_folder(&refs, &folder, &ctx.cancel)?;
+            if !found.is_empty() {
+                let cache = editor.0.cache.clone();
+                let rev = editor.with_session(|s| {
+                    s.mutate("Reubicar medios", None, |p| {
+                        for (id, path) in &found {
+                            if let Some(m) = p.media_mut(*id) {
+                                m.path = path.clone();
+                                m.relative_path = None;
+                            }
+                        }
+                        Ok(())
+                    })?;
+                    s.refresh_runtime(&cache);
+                    Ok(s.revision())
+                })?;
+                editor.emit_changed(rev);
+                for id in found.keys() {
+                    editor.schedule_assets(*id);
+                }
+            }
+            let still = missing.len() - found.len();
+            let level = if still == 0 { NoticeLevel::Info } else { NoticeLevel::Warning };
+            editor.notice(
+                level,
+                format!("Se reubicaron {} de {} medios ausentes", found.len(), missing.len()),
+                (still > 0).then(|| format!("Siguen sin encontrarse {still}.")),
+            );
+            Ok(())
+        }))
+    }
+
+    // -----------------------------------------------------------------------
+    // Recopilar medios
+    // -----------------------------------------------------------------------
+
+    /// Copia los medios originales a una carpeta junto al proyecto y actualiza
+    /// las rutas. Los originales no se mueven ni se borran.
+    pub fn collect_media(&self, dest: Option<PathBuf>) -> Result<JobId> {
+        let (project_path, project_name, items) = self.with_session(|s| {
+            let path = s.path.clone().ok_or(AstraError::ProjectNotSaved)?;
+            let online: Vec<MediaItem> = s
+                .project
+                .media
+                .iter()
+                .filter(|m| s.runtime.get(&m.id).is_some_and(|r| r.online))
+                .cloned()
+                .collect();
+            Ok((path, s.project.name.clone(), online))
+        })?;
+        let dest = dest.unwrap_or_else(|| {
+            project_path
+                .parent()
+                .unwrap_or(Path::new("."))
+                .join(format!("{} - Medios", sanitize_file_name(&project_name)))
+        });
+        let editor = self.clone();
+        Ok(self.0.jobs.spawn(JobKind::Collect, "Recopilando medios", None, move |ctx| editor.run_collect(ctx, &dest, items)))
+    }
+
+    fn run_collect(&self, ctx: &crate::jobs::JobContext, dest: &Path, items: Vec<MediaItem>) -> Result<()> {
+        std::fs::create_dir_all(dest)?;
+        let to_copy: Vec<&MediaItem> = items.iter().filter(|m| !m.path.starts_with(dest)).collect();
+        let needed: u64 = to_copy.iter().map(|m| m.fingerprint.size).sum();
+        if let Ok(available) = fs4::available_space(dest) {
+            // Margen del 2 % para no dejar el disco completamente lleno.
+            if needed + needed / 50 > available {
+                return Err(AstraError::InsufficientSpace { needed, available });
+            }
+        }
+
+        let mut copied_bytes = 0u64;
+        let mut new_paths: Vec<(Uuid, PathBuf)> = Vec::new();
+        for item in to_copy {
+            ctx.check()?;
+            ctx.progress(Some(progress_of(copied_bytes, needed)), Some(item.name.clone()));
+            let target = unique_target(dest, &item.path, &item.fingerprint)?;
+            if !target.exists() {
+                let temp = target.with_file_name(format!(
+                    ".{}.part",
+                    target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                ));
+                let base = copied_bytes;
+                let res = copy_with_progress(&item.path, &temp, &ctx.cancel, |n| {
+                    ctx.progress(Some(progress_of(base + n, needed)), None);
+                });
+                if let Err(e) = res {
+                    let _ = std::fs::remove_file(&temp);
+                    return Err(e);
+                }
+                if std::fs::metadata(&temp)?.len() != item.fingerprint.size {
+                    let _ = std::fs::remove_file(&temp);
+                    return Err(AstraError::InvalidInput(format!("La copia de «{}» no está completa.", item.name)));
+                }
+                std::fs::rename(&temp, &target)?;
+            }
+            copied_bytes += item.fingerprint.size;
+            new_paths.push((item.id, target));
+        }
+
+        let cache = self.0.cache.clone();
+        let rev = self.with_session(|s| {
+            s.mutate("Recopilar medios", None, |p| {
+                for (id, path) in &new_paths {
+                    if let Some(m) = p.media_mut(*id) {
+                        m.path = path.clone();
+                        m.relative_path = None;
+                    }
+                }
+                Ok(())
+            })?;
+            s.refresh_runtime(&cache);
+            Ok(s.revision())
+        })?;
+        self.emit_changed(rev);
+        self.notice(
+            NoticeLevel::Info,
+            format!("{} medios copiados a la carpeta del proyecto", new_paths.len()),
+            Some(dest.display().to_string()),
+        );
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Funciones auxiliares
+// ---------------------------------------------------------------------------
+
+fn collection_mut(p: &mut Project, id: Uuid) -> Result<&mut Collection> {
+    p.collections
+        .iter_mut()
+        .find(|c| c.id == id)
+        .ok_or_else(|| AstraError::UnknownId(id.to_string()))
+}
+
+fn non_empty(s: &str, message: &str) -> Result<String> {
+    let t = s.trim();
+    if t.is_empty() {
+        Err(AstraError::InvalidInput(message.into()))
+    } else {
+        Ok(t.chars().take(200).collect())
+    }
+}
+
+fn display_name(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.display().to_string())
+}
+
+fn summarize(items: &[String]) -> String {
+    let mut s = items.iter().take(5).cloned().collect::<Vec<_>>().join("\n");
+    if items.len() > 5 {
+        s.push_str(&format!("\n… y {} más", items.len() - 5));
+    }
+    s
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    if cfg!(windows) {
+        a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+    } else {
+        a == b
+    }
+}
+
+fn progress_of(done: u64, total: u64) -> f64 {
+    if total == 0 {
+        1.0
+    } else {
+        done as f64 / total as f64
+    }
+}
+
+/// Actualiza metadatos y rutas relativas antes de escribir en disco.
+fn prepare_for_save(project: &mut Project, project_dir: &Path) {
+    project.modified_at = Utc::now();
+    project.app_version = crate::APP_VERSION.to_string();
+    for m in &mut project.media {
+        m.relative_path = relative_to(&m.path, project_dir);
+    }
+}
+
+/// Ruta de `path` relativa a `base`, si comparten unidad o raíz.
+pub fn relative_to(path: &Path, base: &Path) -> Option<PathBuf> {
+    let p: Vec<Component> = path.components().collect();
+    let b: Vec<Component> = base.components().collect();
+    if p.is_empty() || b.is_empty() || p.first() != b.first() {
+        return None;
+    }
+    let common = p.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut out = PathBuf::new();
+    for _ in common..b.len() {
+        out.push("..");
+    }
+    for c in &p[common..] {
+        out.push(c.as_os_str());
+    }
+    Some(out)
+}
+
+fn sanitize_file_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() { '_' } else { c })
+        .collect();
+    let trimmed = cleaned.trim().trim_end_matches('.').to_string();
+    if trimmed.is_empty() {
+        "Proyecto".into()
+    } else {
+        trimmed
+    }
+}
+
+/// Destino dentro de `dest` para copiar `src`. Si ya existe un archivo con el
+/// mismo nombre y el mismo contenido, se reutiliza; si es distinto, se numera.
+fn unique_target(dest: &Path, src: &Path, fp: &Fingerprint) -> Result<PathBuf> {
+    let file_name = src
+        .file_name()
+        .ok_or_else(|| AstraError::InvalidInput("ruta sin nombre de archivo".into()))?;
+    let candidate = dest.join(file_name);
+    if !candidate.exists() || Fingerprint::compute(&candidate).ok().as_ref() == Some(fp) {
+        return Ok(candidate);
+    }
+    let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = src.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    for n in 2..10_000 {
+        let c = dest.join(format!("{stem} ({n}){ext}"));
+        if !c.exists() || Fingerprint::compute(&c).ok().as_ref() == Some(fp) {
+            return Ok(c);
+        }
+    }
+    Err(AstraError::InvalidInput("demasiados archivos con el mismo nombre".into()))
+}
+
+fn copy_with_progress(src: &Path, dst: &Path, cancel: &CancelToken, mut on_bytes: impl FnMut(u64)) -> Result<()> {
+    use std::io::{Read, Write};
+    let mut input = std::fs::File::open(src)?;
+    let mut output = std::fs::File::create(dst)?;
+    let mut buf = vec![0u8; 4 * 1024 * 1024];
+    let mut total = 0u64;
+    loop {
+        cancel.check()?;
+        let n = input.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        output.write_all(&buf[..n])?;
+        total += n as u64;
+        on_bytes(total);
+    }
+    output.sync_all()?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_paths() {
+        let base = Path::new("/home/u/Proyectos/Viaje");
+        assert_eq!(relative_to(Path::new("/home/u/Proyectos/Viaje/media/a.mp4"), base), Some(PathBuf::from("media/a.mp4")));
+        assert_eq!(relative_to(Path::new("/home/u/Vídeos/b.mp4"), base), Some(PathBuf::from("../../Vídeos/b.mp4")));
+        assert_eq!(relative_to(Path::new("relativo/b.mp4"), base), None);
+    }
+
+    #[test]
+    fn file_names_are_sanitized() {
+        assert_eq!(sanitize_file_name("Mi: viaje?"), "Mi_ viaje_");
+        assert_eq!(sanitize_file_name("  ...  "), "Proyecto");
+    }
+}

@@ -1,0 +1,22 @@
+[package]
+name = "astra-core"
+description = "Núcleo de Astra Video Editor: proyectos, biblioteca multimedia, FFmpeg y trabajos en segundo plano. No depende de la interfaz."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+thiserror.workspace = true
+log.workspace = true
+parking_lot.workspace = true
+xxhash-rust.workspace = true
+fs4 = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
