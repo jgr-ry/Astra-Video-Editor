@@ -13,6 +13,7 @@ import { useJobs } from "@/stores/jobs";
 import { useNotices } from "@/stores/notices";
 import { useProject } from "@/stores/project";
 import { useUi } from "@/stores/ui";
+import { useTimeline } from "@/stores/timeline";
 
 const PROJECT_FILTER = [{ name: "Proyecto de Astra", extensions: ["astra"] }];
 
@@ -363,7 +364,6 @@ export async function importSubtitlesDialog(): Promise<void> {
   try {
     const r = await api.importSubtitles(file);
     useProject().apply(r.snapshot);
-    const { useTimeline } = await import("@/stores/timeline");
     useTimeline().monitor = "program";
     useNotices().push({ level: "success", title: `${r.outcome.selection.length} subtítulos importados`, detail: "Están en una pista nueva; edítalos como cualquier texto." });
   } catch (e) {
