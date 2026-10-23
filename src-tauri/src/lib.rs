@@ -134,6 +134,7 @@ pub fn run() {
             commands::relink_media,
             commands::search_missing,
             commands::collect_media,
+            commands::timeline_edit,
             commands::create_bin,
             commands::rename_bin,
             commands::move_bin,

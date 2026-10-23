@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { AudioLines, Film, Image as ImageIcon, LoaderCircle, Star, Unlink } from "@lucide/vue";
+import { AudioLines, Film, Image as ImageIcon, LoaderCircle, Plus, Star, Unlink } from "@lucide/vue";
 import type { MediaItem, MediaRuntime } from "@/lib/types";
 import { fileUrl } from "@/lib/api";
 import { formatDuration } from "@/lib/timecode";
@@ -15,7 +15,7 @@ const props = defineProps<{
   previewing: boolean;
   renaming: boolean;
 }>();
-const emit = defineEmits<{ rename: [name: string]; cancelRename: [] }>();
+const emit = defineEmits<{ rename: [name: string]; cancelRename: []; add: [] }>();
 
 const jobs = useJobs();
 const proxyJob = computed(() => jobs.forMedia(props.item.id, "proxy"));
@@ -46,6 +46,17 @@ const kindIcon = computed(() => (props.item.kind === "video" ? Film : props.item
       <span v-if="item.info.duration" class="dur num">{{ formatDuration(item.info.duration) }}</span>
       <span class="kind"><component :is="kindIcon" :size="12" /></span>
 
+      <button
+        v-if="!offline"
+        type="button"
+        class="add"
+        title="Añadir a la línea de tiempo en el cabezal"
+        aria-label="Añadir a la línea de tiempo"
+        @pointerdown.stop
+        @click.stop="emit('add')"
+      >
+        <Plus :size="14" :stroke-width="2.5" />
+      </button>
       <div v-if="offline" class="offline-veil">
         <Unlink :size="18" />
         <span>Archivo no encontrado</span>
@@ -151,13 +162,42 @@ img {
 
 .fav {
   top: 5px;
-  right: 5px;
+  left: 5px;
   padding: 0 4px;
   color: #ffd166;
 }
 
 .fav svg {
   fill: currentColor;
+}
+
+.add {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.45);
+  opacity: 0;
+  transform: scale(0.85);
+  transition: opacity var(--dur-fast), transform var(--dur-fast);
+}
+
+.card:hover .add,
+.add:focus-visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.add:hover {
+  background: var(--accent-hover);
 }
 
 .offline-veil {

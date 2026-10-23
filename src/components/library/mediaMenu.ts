@@ -4,6 +4,7 @@ import { useProject } from "@/stores/project";
 import { useJobs } from "@/stores/jobs";
 import { binTree } from "@/lib/library";
 import * as flows from "@/lib/workflows";
+import { useTimeline } from "@/stores/timeline";
 
 /** Menú contextual de uno o varios medios seleccionados. */
 export function mediaMenu(items: MediaItem[]): MenuItem[] {
@@ -36,9 +37,13 @@ export function mediaMenu(items: MediaItem[]): MenuItem[] {
     },
   ];
 
+  const timeline = useTimeline();
+  const usable = items.filter((m) => project.runtime[m.id]?.online !== false);
   const menu: MenuItem[] = [];
+  menu.push({ id: "add-playhead", label: "Añadir en el cabezal", shortcut: "+", disabled: !usable.length, run: () => void timeline.addMedia(usable.map((m) => m.id), "playhead") });
+  menu.push({ id: "add-end", label: "Añadir al final de la línea de tiempo", disabled: !usable.length, run: () => void timeline.addMedia(usable.map((m) => m.id), "end") });
   if (single) {
-    menu.push({ id: "preview", label: "Ver en el monitor", shortcut: "Intro", run: () => project.preview(single.id) });
+    menu.push({ id: "preview", label: "Ver en el monitor", shortcut: "Intro", separatorBefore: true, run: () => project.preview(single.id) });
     menu.push({ id: "rename", label: "Cambiar nombre", shortcut: "F2", run: () => (project.renamingId = single.id) });
   }
   menu.push({

@@ -6,7 +6,7 @@ import type { MediaItem } from "@/lib/types";
 
 // Dibuja la forma de onda precalculada de un medio. `ready` indica que el
 // núcleo ya la generó (si no, se muestra vacía hasta que esté).
-const props = defineProps<{ item: MediaItem; ready: boolean; progress?: number | null }>();
+const props = defineProps<{ item: MediaItem; ready: boolean; progress?: number | null; start?: number; end?: number; color?: string }>();
 const emit = defineEmits<{ seek: [fraction: number] }>();
 
 const canvas = ref<HTMLCanvasElement | null>(null);
@@ -19,9 +19,11 @@ function color(name: string): string {
 
 function draw() {
   if (!canvas.value || !wave.value) return;
-  drawWaveform(canvas.value, wave.value, color("--wave"), {
+  drawWaveform(canvas.value, wave.value, props.color ?? color("--wave"), {
     progress: props.progress ?? undefined,
     progressColor: color("--accent"),
+    start: props.start,
+    end: props.end,
   });
 }
 
@@ -44,7 +46,7 @@ function click(e: MouseEvent) {
 }
 
 watch(() => [props.item.fingerprint.hash, props.ready], load);
-watch(() => props.progress, draw);
+watch(() => [props.progress, props.start, props.end, props.color], draw);
 
 onMounted(() => {
   void load();

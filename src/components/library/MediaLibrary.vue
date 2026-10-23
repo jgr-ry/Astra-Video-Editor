@@ -5,6 +5,7 @@ import { useProject } from "@/stores/project";
 import { useLayout } from "@/stores/layout";
 import { useUi } from "@/stores/ui";
 import { useJobs } from "@/stores/jobs";
+import { useTimeline } from "@/stores/timeline";
 import { combo, isTyping } from "@/lib/keys";
 import type { SortKey } from "@/lib/library";
 import type { MediaItem, Uuid } from "@/lib/types";
@@ -20,6 +21,7 @@ const project = useProject();
 const layout = useLayout();
 const ui = useUi();
 const jobs = useJobs();
+const timeline = useTimeline();
 const s = layout.sizes;
 
 const content = ref<HTMLElement | null>(null);
@@ -76,6 +78,7 @@ function onItemClick(e: MouseEvent, m: MediaItem) {
     project.select(m.id);
     // Un clic muestra el medio en el monitor (como en los editores profesionales).
     project.preview(m.id);
+    timeline.monitor = "source";
   }
 }
 
@@ -145,6 +148,8 @@ function onKey(e: KeyboardEvent) {
     F: sel.length ? () => void project.setFavorite(sel.map((m) => m.id), !sel.every((m) => m.favorite)) : undefined,
     Delete: sel.length ? () => void project.removeMedia(sel.map((m) => m.id)) : undefined,
     "Ctrl+F": () => searchInput.value?.focus(),
+    "+": sel.length ? () => void timeline.addMedia(sel.map((m) => m.id), "playhead") : undefined,
+    "=": sel.length ? () => void timeline.addMedia(sel.map((m) => m.id), "playhead") : undefined,
   };
   const h = handlers[k];
   if (h) {
@@ -272,6 +277,7 @@ watch(
                 @contextmenu="onItemContext($event, m)"
                 @rename="(n) => commitRename(m.id, n)"
                 @cancel-rename="project.renamingId = null"
+                @add="timeline.addMedia([m.id], 'playhead')"
               />
             </template>
             <template v-else>

@@ -3,12 +3,12 @@
 Un proyecto es un archivo JSON UTF-8 con sangría, legible y comparable con `diff`.
 Las claves usan `camelCase`.
 
-## Estructura (versión 1)
+## Estructura (versión 2)
 
 ```jsonc
 {
   "format": "astra-project",        // identifica el archivo
-  "formatVersion": 1,               // versión de esta estructura
+  "formatVersion": 2,               // versión de esta estructura
   "id": "3f0c…",                    // UUID del proyecto (cambia al duplicar)
   "name": "Viaje a Lisboa",
   "createdAt": "2026-10-23T00:51:00Z",
@@ -32,12 +32,41 @@ Las claves usan `camelCase`.
     }
   ],
   "bins": [ { "id": "…", "name": "Planos", "parentId": null } ],
-  "collections": [ { "id": "…", "name": "Para el corte", "mediaIds": ["…"] } ]
+  "collections": [ { "id": "…", "name": "Para el corte", "mediaIds": ["…"] } ],
+  "timeline": {
+    "tracks": [                     // de abajo arriba: la última pista de vídeo se ve encima
+      {
+        "id": "…", "kind": "video", "name": "Vídeo 1",
+        "locked": false, "hidden": false, "muted": false, "height": "normal",
+        "clips": [
+          {
+            "id": "…",
+            "source": { "type": "media", "mediaId": "…" },
+            "start": 0,               // posición en fotogramas del proyecto (entero)
+            "duration": 120,          // duración en fotogramas del proyecto
+            "sourceInUs": 2500000,    // punto de entrada en el medio, en microsegundos
+            "speed": 1.0,
+            "linkId": "…",            // opcional: clips enlazados (vídeo + su audio separado)
+            "enabled": true, "muted": false,
+            "audioDetached": false,   // el audio del vídeo se ha separado a otra pista
+            "volume": 1.0             // ganancia lineal (0–4, es decir, hasta +12 dB)
+          }
+        ]
+      }
+    ],
+    "markers": [ { "id": "…", "frame": 90, "name": "", "color": "#f5a524" } ]
+  }
 }
 ```
 
-La línea de tiempo se añadirá en la fase 2 como campo nuevo (`timeline`). Los campos
-nuevos con valor por defecto no requieren migración: los proyectos antiguos se abren igual.
+Las posiciones son fotogramas enteros del proyecto para que no haya errores de redondeo
+acumulados; el punto de entrada en el medio va en microsegundos porque cada medio puede
+tener su propia frecuencia (o una variable). Si cambia la frecuencia del proyecto, la línea
+de tiempo se reescala conservando los tiempos reales. Tras cada edición se comprueban las
+invariantes (sin solapes en una pista, sin salirse del medio, tipos de pista correctos).
+
+La versión 1 no tenía `timeline`; la migración `v1 → v2` añade una línea de tiempo vacía
+con una pista de vídeo y una de audio.
 
 ## Garantías
 

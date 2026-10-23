@@ -16,6 +16,8 @@ import type {
   ProjectTemplate,
   RecentProject,
   RecoveryInfo,
+  TimelineEditResult,
+  TimelineOp,
   Uuid,
 } from "./types";
 
@@ -92,6 +94,9 @@ export const api = {
   relinkMedia: (id: Uuid, path: string, force: boolean) => call<ProjectSnapshot>("relink_media", { id, path, force }),
   searchMissing: (folder: string) => call<Uuid>("search_missing", { folder }),
   collectMedia: (dest: string | null) => call<Uuid>("collect_media", { dest }),
+
+  // Línea de tiempo
+  timelineEdit: (op: TimelineOp) => call<TimelineEditResult>("timeline_edit", { op }),
 
   // Carpetas y colecciones
   createBin: (name: string, parentId: Uuid | null) => call<Created>("create_bin", { name, parentId }),

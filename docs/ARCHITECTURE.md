@@ -51,16 +51,40 @@ borrar sin perder nada.
 
 **Deshacer por instantáneas.** Cada cambio guarda una copia del proyecto anterior
 (máx. 100 pasos), de modo que deshacer restaura exactamente el estado previo. Los
-cambios de una importación se agrupan en un solo paso. Con la línea de tiempo (fase 2)
-se valorará pasar a comandos con diferencias si el tamaño lo requiere.
+cambios de una importación se agrupan en un solo paso. Cada edición de la línea de tiempo
+es un paso con nombre («Dividir», «Mover clips»…). Si los proyectos crecen mucho se
+pasará a comandos con diferencias.
+
+**Ediciones como operaciones del núcleo.** La línea de tiempo se edita solo con
+`TimelineOp` (`timeline/ops.rs`): añadir, mover, recortar, dividir, borrar con ripple,
+rodar, deslizar, pegar, separar audio, pistas y marcadores. La interfaz calcula la vista
+previa del arrastre (con la misma lógica de límites, `lib/timeline.ts`) y envía una sola
+operación al soltar; el núcleo la aplica, normaliza y valida las invariantes, y devuelve
+la instantánea. Una operación inválida se rechaza sin tocar el proyecto.
 
 **Autoguardado que no sobrescribe.** Las copias de recuperación van a la carpeta de
 datos de la app; el archivo del usuario solo cambia cuando él guarda.
 
-**Previsualización.** Fase 1: el reproductor de WebView2 (Chromium) reproduce H.264,
+**Previsualización.** El reproductor de WebView2 (Chromium) reproduce H.264,
 VP8/VP9, AV1, AAC, Opus, MP3, FLAC y WAV. `media/support.rs` decide si un medio
 necesita proxy (ProRes, DNxHD, H.264 de 10 bits, AC-3, PCM en MOV…); si un formato
 «probable» (HEVC, MKV) falla en el equipo, la interfaz pasa sola al proxy.
+
+**Monitor de programa** (`ProgramView.vue`). Cada clip visible o audible tiene su
+elemento multimedia; los que empiezan en los próximos 2 s se precargan ya situados en su
+punto de entrada, de modo que los cortes no esperan a cargar. Un reloj maestro
+(`requestAnimationFrame`) avanza el cabezal y corrige la deriva de cada elemento
+(> 150 ms). Las capas de vídeo se encajan («contain») sobre negro respetando la
+transparencia, que es la misma regla que aplicará la exportación. El audio pasa por
+Web Audio (un nodo de ganancia por clip y un bus maestro con analizador), lo que permite
+ganancias de hasta +12 dB como en el render.
+
+**Exportación (fase 3).** Un compositor en Rust: FFmpeg decodifica cada fuente a
+fotogramas RGBA ya en la frecuencia del proyecto, Rust compone las capas con las mismas
+reglas que la vista previa y mezcla el audio, y FFmpeg codifica. Tener la composición en
+código propio (y no en un `filter_complex` gigante) permite que transformaciones,
+fotogramas clave, transiciones y efectos de la fase 4 se calculen igual en la vista previa
+y en el resultado.
 
 ## Concurrencia
 
@@ -92,6 +116,10 @@ software (`libopenh264`/`libvpx-vp9` con la compilación LGPL).
 - `cargo test -p astra-core`: unidad e integración con medios reales generados por FFmpeg
   (H.264, VP9, ProRes 29,97, frecuencia variable, rotación, WAV/MP3/FLAC, PNG y archivos dañados).
 - `pnpm test`: lógica pura de la interfaz (código de tiempo, filtros, formas de onda).
-- `pnpm test:e2e`: la interfaz real en Chromium (motor de WebView2), con la instantánea
-  generada por el núcleo; comprueba reproducción, fotograma a fotograma, encuadre, guías,
-  selección y menús. Solo se sustituye el puente IPC (`e2e/harness.ts`).
+- `pnpm test:e2e`: la interfaz real en Chromium (motor de WebView2) con el **núcleo real**:
+  `e2e/harness.ts` sustituye el puente IPC de Tauri por llamadas HTTP a
+  `crates/astra-core/examples/harness_server.rs`, que ejecuta los mismos métodos de
+  `Editor` que los comandos de Tauri y abre una copia limpia del proyecto de pruebas en
+  cada carga. Comprueba biblioteca, reproducción, fotograma a fotograma, encuadre, guías,
+  selección, menús y la línea de tiempo (añadir, arrastrar, mover, recortar, dividir,
+  deshacer, ripple, inspector y reproducción del programa).

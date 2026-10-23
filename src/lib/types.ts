@@ -77,6 +77,7 @@ export interface MediaRuntime {
   thumbnail: string | null;
   waveform: string | null;
   proxy: string | null;
+  filmstrip: string | null;
 }
 
 export interface Bin {
@@ -99,6 +100,94 @@ export interface ProjectSettings {
   audioChannels: number;
 }
 
+// --- Línea de tiempo ---------------------------------------------------------
+
+export type Frame = number;
+export type TrackKind = "video" | "audio";
+export type TrackHeight = "small" | "medium" | "large";
+
+export interface Clip {
+  id: Uuid;
+  source: { type: "media"; mediaId: Uuid };
+  start: Frame;
+  duration: Frame;
+  sourceInUs: number;
+  speed: number;
+  linkId?: Uuid;
+  enabled: boolean;
+  muted: boolean;
+  audioDetached: boolean;
+  volume: number;
+}
+
+export interface Track {
+  id: Uuid;
+  kind: TrackKind;
+  name: string;
+  locked: boolean;
+  hidden: boolean;
+  muted: boolean;
+  height: TrackHeight;
+  clips: Clip[];
+}
+
+export interface Marker {
+  id: Uuid;
+  frame: Frame;
+  name: string;
+  color: string;
+}
+
+export interface Timeline {
+  tracks: Track[];
+  markers: Marker[];
+}
+
+export type PlaceMode = "overwrite" | "insert";
+
+export interface NewClip {
+  mediaId: Uuid;
+  trackId?: Uuid | null;
+  start?: Frame | null;
+  sourceInUs?: number | null;
+  duration?: Frame | null;
+}
+
+export interface PasteClip {
+  trackId: Uuid;
+  trackKind: TrackKind;
+  offset: Frame;
+  clip: Clip;
+}
+
+export type TimelineOp =
+  | { op: "addClips"; items: NewClip[]; mode?: PlaceMode }
+  | { op: "moveClips"; clipIds: Uuid[]; delta: Frame; trackShift?: number; shiftKind?: TrackKind }
+  | { op: "trimClip"; clipId: Uuid; edge: "start" | "end"; frame: Frame; ripple?: boolean }
+  | { op: "split"; frame: Frame; clipIds?: Uuid[] | null }
+  | { op: "deleteClips"; clipIds: Uuid[]; ripple?: boolean }
+  | { op: "closeGap"; trackId: Uuid; frame: Frame }
+  | { op: "slip"; clipId: Uuid; deltaUs: number }
+  | { op: "roll"; leftClipId: Uuid; rightClipId: Uuid; frame: Frame }
+  | { op: "duplicateClips"; clipIds: Uuid[] }
+  | { op: "pasteClips"; clips: PasteClip[]; at: Frame }
+  | { op: "setClipProps"; clipIds: Uuid[]; enabled?: boolean; muted?: boolean; volume?: number; audioDetached?: boolean }
+  | { op: "separateAudio"; clipIds: Uuid[] }
+  | { op: "link"; clipIds: Uuid[] }
+  | { op: "unlink"; clipIds: Uuid[] }
+  | { op: "addTrack"; kind: TrackKind; index?: number | null }
+  | { op: "removeTrack"; trackId: Uuid }
+  | { op: "updateTrack"; trackId: Uuid; name?: string; locked?: boolean; hidden?: boolean; muted?: boolean; height?: TrackHeight }
+  | { op: "moveTrack"; trackId: Uuid; index: number }
+  | { op: "addMarker"; frame: Frame; name?: string; color?: string }
+  | { op: "updateMarker"; markerId: Uuid; frame?: Frame; name?: string; color?: string }
+  | { op: "removeMarker"; markerId: Uuid };
+
+export interface TimelineEditResult {
+  outcome: { label: string; selection: Uuid[] };
+  snapshot: ProjectSnapshot;
+}
+
 export interface Project {
   format: string;
   formatVersion: number;
@@ -111,6 +200,7 @@ export interface Project {
   media: MediaItem[];
   bins: Bin[];
   collections: Collection[];
+  timeline: Timeline;
 }
 
 export interface ProjectSnapshot {
@@ -190,7 +280,7 @@ export interface CacheInfo {
   bytes: number;
 }
 
-export type JobKind = "import" | "thumbnail" | "waveform" | "proxy" | "collect" | "relink";
+export type JobKind = "import" | "thumbnail" | "waveform" | "filmstrip" | "proxy" | "collect" | "relink";
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
 export interface ErrorPayload {

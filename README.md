@@ -8,8 +8,8 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
 | Fase | Contenido | Estado |
 | --- | --- | --- |
 | 1. Fundación | Proyectos, biblioteca multimedia, análisis con FFmpeg, miniaturas, formas de onda, proxies, previsualización, autoguardado y recuperación | Hecha |
-| 2. Edición real | Línea de tiempo multipista, recorte, división, ripple, deshacer | En desarrollo |
-| 3. Exportación | Render con FFmpeg, perfiles, progreso y cancelación | Pendiente |
+| 2. Edición real | Línea de tiempo multipista, recorte, división, ripple, deshacer | Hecha |
+| 3. Exportación | Render con FFmpeg, perfiles, progreso y cancelación | En desarrollo |
 | 4. Herramientas creativas | Transformaciones, transiciones, efectos, títulos, audio, color | Pendiente |
 | 5. Funciones avanzadas | Máscaras, subtítulos, IA local opcional | Pendiente |
 | 6. Estabilización | Instalador, actualizaciones, documentación de usuario | Pendiente |
@@ -32,7 +32,18 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
 - **Monitor de previsualización**: reproducción, código de tiempo por fotograma, avance
   fotograma a fotograma, J/K/L, velocidades, ajustar/rellenar/100 %, zonas seguras,
   pantalla completa; si un formato no se reproduce, pasa solo a un proxy.
-- **Deshacer y rehacer** fiables de todas las operaciones de la biblioteca.
+- **Línea de tiempo multipista**: añadir con un clic (`+` en la miniatura) o arrastrando,
+  mover entre pistas, recortar bordes (Ctrl = ripple), edición rodante (Alt en un corte),
+  deslizar el contenido (Alt en el clip), dividir (S / Ctrl+B), borrar con o sin cierre de
+  hueco, copiar/pegar/duplicar, imán con guía, selección por lazo, marcadores, rango de
+  entrada/salida (I/O), pistas con bloqueo, ocultar y silencio, y tiras de fotogramas y
+  formas de onda dentro de cada clip.
+- **Audio de los clips**: el vídeo lleva su audio y se puede separar a su propia pista
+  (enlazado); volumen por clip en dB, hasta +12 dB.
+- **Monitor de programa**: reproduce la secuencia con cortes sin saltos (los siguientes
+  clips se precargan), corrige la deriva y respeta capas y transparencia.
+- **Inspector del clip**: tiempos, activar/desactivar, volumen, separar audio.
+- **Deshacer y rehacer** fiables de todas las operaciones de la biblioteca y la edición.
 
 Astra **nunca modifica** los archivos originales.
 

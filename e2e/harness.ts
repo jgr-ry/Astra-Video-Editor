@@ -1,8 +1,31 @@
-// Sustituye el puente IPC de Tauri por la instantánea que generó astra-core
-// (ver global-setup.ts). Solo se usa en las pruebas de extremo a extremo.
+// Sustituye el puente IPC de Tauri: los comandos van al núcleo REAL a través
+// del servidor del arnés (crates/astra-core/examples/harness_server.rs), que
+// abre una copia limpia del proyecto de pruebas en cada carga de página.
+// Solo se usa en las pruebas de extremo a extremo.
 
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
+import { emit } from "@tauri-apps/api/event";
 import type { ProjectSnapshot } from "../src/lib/types";
+
+const CORE = "http://127.0.0.1:1431";
+
+async function core(path: string, args?: unknown): Promise<unknown> {
+  // text/plain evita la petición previa de CORS.
+  const r = await fetch(`${CORE}${path}`, { method: "POST", body: JSON.stringify(args ?? {}), headers: { "Content-Type": "text/plain" } });
+  const body = await r.json();
+  if (!r.ok) throw body;
+  return body;
+}
+
+async function pollEvents() {
+  try {
+    const events = (await (await fetch(`${CORE}/events`)).json()) as Array<{ event: string; payload: unknown }>;
+    for (const e of events) await emit(e.event, e.payload);
+  } catch {
+    // El servidor puede estar ocupado; se reintenta en la siguiente vuelta.
+  }
+  setTimeout(pollEvents, 120);
+}
 
 declare global {
   interface Window {
@@ -14,7 +37,7 @@ declare global {
 const fsUrl = (path: string) => `/@fs${path.startsWith("/") ? "" : "/"}${path}`;
 
 async function boot() {
-  const snapshot: ProjectSnapshot = await (await fetch("/e2e/.fixture/snapshot.json")).json();
+  let snapshot = (await core("/reset")) as ProjectSnapshot;
   window.__harnessCalls = [];
 
   mockWindows("main");
@@ -36,16 +59,10 @@ async function boot() {
           return { theme: "dark", accentColor: "#5b8cff", autosaveEnabled: true, autosaveIntervalSecs: 120, autoProxy: true, reduceMotion: true };
         case "update_settings":
           return args.settings;
-        case "list_templates":
-        case "recent_projects":
-        case "list_recoveries":
-        case "list_jobs":
-          return [];
         case "take_startup_file":
           return null;
-        case "project_snapshot":
-          return snapshot;
         case "media_waveform": {
+          snapshot = ((await core("/invoke/project_snapshot")) as ProjectSnapshot | null) ?? snapshot;
           const rt = snapshot.mediaRuntime[args.id as string];
           if (!rt?.waveform) throw { code: "not_found", message: "sin forma de onda" };
           return (await fetch(fsUrl(rt.waveform))).arrayBuffer();
@@ -56,12 +73,14 @@ async function boot() {
         case "plugin:log|log":
           return null;
         default:
-          throw { code: "harness", message: `Comando no simulado en las pruebas: ${cmd}` };
+          if (cmd.startsWith("plugin:")) throw { code: "harness", message: `Comando no simulado en las pruebas: ${cmd}` };
+          return core(`/invoke/${cmd}`, args);
       }
     },
     { shouldMockEvents: true },
   );
   window.__TAURI_INTERNALS__.convertFileSrc = (path: string) => fsUrl(path);
+  void pollEvents();
   await import("../src/main");
 }
 

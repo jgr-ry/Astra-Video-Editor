@@ -13,7 +13,7 @@ export const useJobs = defineStore("jobs", () => {
   const active = computed(() => [...jobs.value.values()].filter((j) => j.state === "queued" || j.state === "running"));
   const visible = computed(() =>
     // Las miniaturas y formas de onda son muy frecuentes y rápidas: no saturan la lista.
-    active.value.filter((j) => j.kind !== "thumbnail" && j.kind !== "waveform"),
+    active.value.filter((j) => j.kind !== "thumbnail" && j.kind !== "waveform" && j.kind !== "filmstrip"),
   );
   const backgroundCount = computed(() => active.value.length - visible.value.length);
 
@@ -52,7 +52,7 @@ export const useJobs = defineStore("jobs", () => {
             error: e.outcome.status === "failed" ? e.outcome.error : undefined,
           };
           map.delete(e.id);
-          if (done.kind !== "thumbnail" && done.kind !== "waveform") {
+          if (done.kind !== "thumbnail" && done.kind !== "waveform" && done.kind !== "filmstrip") {
             history.value = [done, ...history.value].slice(0, 20);
           }
           listeners.get(e.id)?.forEach((cb) => cb(done));

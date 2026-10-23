@@ -17,7 +17,7 @@ function media(id: string, name: string, extra: Partial<MediaItem> = {}): MediaI
   };
 }
 
-const online: MediaRuntime = { online: true, changed: false, preview: "native", thumbnail: null, waveform: null, proxy: null };
+const online: MediaRuntime = { online: true, changed: false, preview: "native", thumbnail: null, waveform: null, proxy: null, filmstrip: null };
 const bins: Bin[] = [
   { id: "b1", name: "Planos", parentId: null },
   { id: "b2", name: "Exteriores", parentId: "b1" },

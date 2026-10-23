@@ -2,7 +2,8 @@
 //! la lógica vive en el núcleo, donde está probada.
 
 use crate::AppState;
-use astra_core::editor::{CacheInfo, Capabilities, OpenReport};
+use astra_core::editor::{CacheInfo, Capabilities, OpenReport, TimelineEditResult};
+use astra_core::timeline::ops::TimelineOp;
 use astra_core::jobs::{JobId, JobInfo};
 use astra_core::project::templates::ProjectTemplate;
 use astra_core::project::ProjectSettings;
@@ -234,6 +235,21 @@ pub fn search_missing(state: State<AppState>, folder: PathBuf) -> CmdResult<JobI
 #[tauri::command]
 pub fn collect_media(state: State<AppState>, dest: Option<PathBuf>) -> CmdResult<JobId> {
     state.editor.collect_media(dest).map_err(err)
+}
+
+// --- Línea de tiempo ----------------------------------------------------------
+
+/// Aplica una edición de la línea de tiempo (cada una es un paso de deshacer).
+#[tauri::command]
+pub fn timeline_edit(app: AppHandle, state: State<AppState>, op: TimelineOp) -> CmdResult<TimelineEditResult> {
+    state
+        .editor
+        .timeline_edit(op)
+        .map(|mut r| {
+            r.snapshot = deliver(&app, r.snapshot);
+            r
+        })
+        .map_err(err)
 }
 
 // --- Carpetas y colecciones ---------------------------------------------------
