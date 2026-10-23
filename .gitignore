@@ -1,0 +1,23 @@
+# Dependencias y builds
+node_modules/
+dist/
+target/
+*.tsbuildinfo
+
+# Binarios de FFmpeg descargados por scripts/fetch-ffmpeg.ps1 (no se versionan)
+src-tauri/binaries/ffmpeg/*
+!src-tauri/binaries/ffmpeg/.gitkeep
+
+# Esquemas generados por tauri-build
+src-tauri/gen/schemas/
+
+# Medios de prueba generados por las pruebas
+crates/astra-core/tests/.media/
+
+# Editores y sistema
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+*.log
