@@ -27,12 +27,58 @@ pub enum JobKind {
     Proxy,
     Collect,
     Relink,
+    Export,
+}
+
+/// Grupo de concurrencia en el que espera turno un trabajo.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlotGroup {
+    /// Recursos de medios (miniaturas, ondas, proxies): varios a la vez.
+    Heavy,
+    /// Exportaciones: de una en una, en orden de llegada (la cola de exportación).
+    Export,
 }
 
 impl JobKind {
-    /// Los trabajos pesados esperan turno en el grupo limitado.
-    fn is_heavy(self) -> bool {
-        matches!(self, JobKind::Thumbnail | JobKind::Waveform | JobKind::Filmstrip | JobKind::Proxy)
+    fn slot_group(self) -> Option<SlotGroup> {
+        match self {
+            JobKind::Thumbnail | JobKind::Waveform | JobKind::Filmstrip | JobKind::Proxy => Some(SlotGroup::Heavy),
+            JobKind::Export => Some(SlotGroup::Export),
+            _ => None,
+        }
+    }
+}
+
+struct Slots {
+    running: Mutex<usize>,
+    freed: Condvar,
+    limit: usize,
+}
+
+impl Slots {
+    fn new(limit: usize) -> Self {
+        Self { running: Mutex::new(0), freed: Condvar::new(), limit: limit.max(1) }
+    }
+
+    fn acquire(&self, cancel: &CancelToken) -> bool {
+        let mut running = self.running.lock();
+        while *running >= self.limit {
+            if cancel.is_cancelled() {
+                return false;
+            }
+            self.freed.wait_for(&mut running, Duration::from_millis(200));
+        }
+        if cancel.is_cancelled() {
+            return false;
+        }
+        *running += 1;
+        true
+    }
+
+    fn release(&self) {
+        let mut running = self.running.lock();
+        *running = running.saturating_sub(1);
+        self.freed.notify_one();
     }
 }
 
@@ -108,9 +154,8 @@ impl JobContext {
 struct Inner {
     jobs: Mutex<HashMap<JobId, JobRecord>>,
     sink: Arc<dyn EventSink>,
-    heavy_running: Mutex<usize>,
-    heavy_slot_freed: Condvar,
-    heavy_limit: usize,
+    heavy: Slots,
+    export: Slots,
 }
 
 /// Gestor de trabajos. Clonarlo es barato (comparte el estado interno).
@@ -130,9 +175,8 @@ impl JobManager {
             inner: Arc::new(Inner {
                 jobs: Mutex::new(HashMap::new()),
                 sink,
-                heavy_running: Mutex::new(0),
-                heavy_slot_freed: Condvar::new(),
-                heavy_limit: heavy_limit.max(1),
+                heavy: Slots::new(heavy_limit),
+                export: Slots::new(1),
             }),
         }
     }
@@ -176,10 +220,15 @@ impl JobManager {
     where
         F: FnOnce(&JobContext) -> Result<()>,
     {
-        let heavy = kind.is_heavy();
-        if heavy && !self.acquire_heavy_slot(&cancel) {
-            self.finish(id, JobOutcome::Cancelled);
-            return;
+        let slots = kind.slot_group().map(|g| match g {
+            SlotGroup::Heavy => &self.inner.heavy,
+            SlotGroup::Export => &self.inner.export,
+        });
+        if let Some(slots) = slots {
+            if !slots.acquire(&cancel) {
+                self.finish(id, JobOutcome::Cancelled);
+                return;
+            }
         }
         self.set_state(id, JobState::Running);
         self.inner.sink.job(JobEvent::Started { id });
@@ -194,8 +243,8 @@ impl JobManager {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&ctx)))
             .unwrap_or_else(|_| Err(AstraError::InvalidInput("error interno inesperado en el trabajo".into())));
 
-        if heavy {
-            self.release_heavy_slot();
+        if let Some(slots) = slots {
+            slots.release();
         }
         let outcome = match result {
             Ok(()) => JobOutcome::Succeeded,
@@ -210,29 +259,6 @@ impl JobManager {
             }
         };
         self.finish(id, outcome);
-    }
-
-    fn acquire_heavy_slot(&self, cancel: &CancelToken) -> bool {
-        let mut running = self.inner.heavy_running.lock();
-        while *running >= self.inner.heavy_limit {
-            if cancel.is_cancelled() {
-                return false;
-            }
-            self.inner
-                .heavy_slot_freed
-                .wait_for(&mut running, Duration::from_millis(200));
-        }
-        if cancel.is_cancelled() {
-            return false;
-        }
-        *running += 1;
-        true
-    }
-
-    fn release_heavy_slot(&self) {
-        let mut running = self.inner.heavy_running.lock();
-        *running = running.saturating_sub(1);
-        self.inner.heavy_slot_freed.notify_one();
     }
 
     fn set_state(&self, id: JobId, state: JobState) {

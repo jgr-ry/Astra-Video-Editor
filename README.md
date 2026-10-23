@@ -9,8 +9,8 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
 | --- | --- | --- |
 | 1. Fundación | Proyectos, biblioteca multimedia, análisis con FFmpeg, miniaturas, formas de onda, proxies, previsualización, autoguardado y recuperación | Hecha |
 | 2. Edición real | Línea de tiempo multipista, recorte, división, ripple, deshacer | Hecha |
-| 3. Exportación | Render con FFmpeg, perfiles, progreso y cancelación | En desarrollo |
-| 4. Herramientas creativas | Transformaciones, transiciones, efectos, títulos, audio, color | Pendiente |
+| 3. Exportación | Render con FFmpeg, perfiles, progreso y cancelación | Hecha |
+| 4. Herramientas creativas | Transformaciones, transiciones, efectos, títulos, audio, color | En desarrollo |
 | 5. Funciones avanzadas | Máscaras, subtítulos, IA local opcional | Pendiente |
 | 6. Estabilización | Instalador, actualizaciones, documentación de usuario | Pendiente |
 
@@ -43,6 +43,13 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
 - **Monitor de programa**: reproduce la secuencia con cortes sin saltos (los siguientes
   clips se precargan), corrige la deriva y respeta capas y transparencia.
 - **Inspector del clip**: tiempos, activar/desactivar, volumen, separar audio.
+- **Exportación**: MP4 (H.264 o HEVC), WebM (VP9), MOV (ProRes 422) y solo audio (M4A,
+  MP3, WAV); resoluciones con la proporción del proyecto, tres niveles de calidad,
+  codificación por hardware (NVENC, Quick Sync, AMF, Media Foundation) si el equipo la
+  admite, exportar solo el tramo de entrada a salida, tamaño estimado y comprobación de
+  espacio libre, progreso real con tiempo restante, cancelación, cola (una exportación
+  tras otra) y escritura en un archivo temporal que solo sustituye al final cuando está
+  completo. Nunca permite sobrescribir un original.
 - **Deshacer y rehacer** fiables de todas las operaciones de la biblioteca y la edición.
 
 Astra **nunca modifica** los archivos originales.

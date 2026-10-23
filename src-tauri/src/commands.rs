@@ -2,7 +2,9 @@
 //! la lógica vive en el núcleo, donde está probada.
 
 use crate::AppState;
-use astra_core::editor::{CacheInfo, Capabilities, OpenReport, TimelineEditResult};
+use astra_core::editor::{CacheInfo, Capabilities, ExportStarted, OpenReport, TimelineEditResult};
+use astra_core::render::presets::ExportOption;
+use astra_core::render::{ExportCheck, ExportSettings};
 use astra_core::timeline::ops::TimelineOp;
 use astra_core::jobs::{JobId, JobInfo};
 use astra_core::project::templates::ProjectTemplate;
@@ -250,6 +252,23 @@ pub fn timeline_edit(app: AppHandle, state: State<AppState>, op: TimelineOp) -> 
             r
         })
         .map_err(err)
+}
+
+// --- Exportación ---------------------------------------------------------------
+
+#[tauri::command]
+pub async fn export_options(state: State<'_, AppState>) -> CmdResult<Vec<ExportOption>> {
+    state.editor.export_options().map_err(err)
+}
+
+#[tauri::command]
+pub async fn export_check(state: State<'_, AppState>, settings: ExportSettings) -> CmdResult<ExportCheck> {
+    state.editor.export_check(&settings).map_err(err)
+}
+
+#[tauri::command]
+pub async fn start_export(state: State<'_, AppState>, settings: ExportSettings) -> CmdResult<ExportStarted> {
+    state.editor.export(settings).map_err(err)
 }
 
 // --- Carpetas y colecciones ---------------------------------------------------

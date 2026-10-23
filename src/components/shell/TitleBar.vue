@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
-import { Redo2, Settings2, Undo2 } from "@lucide/vue";
+import { Redo2, Settings2, Undo2, Upload } from "@lucide/vue";
 import { useProject } from "@/stores/project";
 import { useUi } from "@/stores/ui";
 import MenuBar from "./MenuBar.vue";
@@ -92,6 +92,15 @@ async function commit() {
         <span class="divider" aria-hidden="true" />
       </template>
       <JobsMenu />
+      <button
+        v-if="project.isOpen"
+        type="button"
+        class="btn small primary export"
+        title="Exportar el vídeo (Ctrl+E)"
+        @click="ui.exportOpen = true"
+      >
+        <Upload :size="14" />Exportar
+      </button>
       <button type="button" class="icon-btn" title="Preferencias (Ctrl+,)" aria-label="Preferencias" @click="ui.openSettings()">
         <Settings2 />
       </button>
@@ -101,6 +110,13 @@ async function commit() {
 </template>
 
 <style scoped>
+.export {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 4px;
+}
+
 .titlebar {
   display: grid;
   grid-template-columns: 1fr auto 1fr;

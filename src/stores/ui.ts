@@ -23,6 +23,7 @@ export interface ContextMenuState {
 /** Estado transitorio de la interfaz (diálogos abiertos, menú contextual…). */
 export const useUi = defineStore("ui", () => {
   const newProjectOpen = ref(false);
+  const exportOpen = ref(false);
   const settingsOpen = ref(false);
   const settingsSection = ref<"appearance" | "projects" | "storage" | "about">("appearance");
   const missingDialog = ref<{ open: boolean; ids: Uuid[] }>({ open: false, ids: [] });
@@ -41,5 +42,5 @@ export const useUi = defineStore("ui", () => {
     settingsOpen.value = true;
   }
 
-  return { newProjectOpen, settingsOpen, settingsSection, missingDialog, contextMenu, safeAreas, busy, openContextMenu, openSettings };
+  return { newProjectOpen, exportOpen, settingsOpen, settingsSection, missingDialog, contextMenu, safeAreas, busy, openContextMenu, openSettings };
 });

@@ -18,6 +18,7 @@ pub mod project;
 pub mod rational;
 pub mod recent;
 pub mod recovery;
+pub mod render;
 pub mod session;
 pub mod settings;
 pub mod timeline;

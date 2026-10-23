@@ -280,7 +280,7 @@ export interface CacheInfo {
   bytes: number;
 }
 
-export type JobKind = "import" | "thumbnail" | "waveform" | "filmstrip" | "proxy" | "collect" | "relink";
+export type JobKind = "import" | "thumbnail" | "waveform" | "filmstrip" | "proxy" | "collect" | "relink" | "export";
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
 export interface ErrorPayload {
@@ -317,4 +317,53 @@ export interface Notice {
   level: NoticeLevel;
   title: string;
   detail: string | null;
+}
+
+// --- Exportación ---
+
+export type ExportFormat = "mp4H264" | "mp4Hevc" | "webmVp9" | "movProres" | "m4a" | "mp3" | "wav";
+export type ExportQuality = "high" | "balanced" | "small";
+
+export interface ExportSettings {
+  path: string;
+  format: ExportFormat;
+  width: number;
+  height: number;
+  quality: ExportQuality;
+  encoder?: string | null;
+  hardware: boolean;
+  range?: { start: Frame; end: Frame } | null;
+}
+
+export interface ExportEncoder {
+  name: string;
+  hardware: boolean;
+  label: string;
+}
+
+export interface ExportOption {
+  format: ExportFormat;
+  label: string;
+  description: string;
+  extension: string;
+  video: boolean;
+  encoders: ExportEncoder[];
+  available: boolean;
+}
+
+export interface ExportCheck {
+  error: string | null;
+  path: string;
+  frames: number;
+  durationSeconds: number;
+  estimatedBytes: number;
+  freeBytes: number | null;
+  encoder: string | null;
+  encoderLabel: string | null;
+  hardware: boolean;
+}
+
+export interface ExportStarted {
+  jobId: Uuid;
+  path: string;
 }

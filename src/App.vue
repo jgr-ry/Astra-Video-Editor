@@ -19,6 +19,7 @@ import ToastHost from "@/components/common/ToastHost.vue";
 import ContextMenu from "@/components/common/ContextMenu.vue";
 import NewProjectDialog from "@/components/welcome/NewProjectDialog.vue";
 import SettingsDialog from "@/components/settings/SettingsDialog.vue";
+import ExportDialog from "@/components/export/ExportDialog.vue";
 import MissingMediaDialog from "@/components/library/MissingMediaDialog.vue";
 import { FileDown, LoaderCircle } from "@lucide/vue";
 
@@ -47,6 +48,7 @@ function onKeydown(e: KeyboardEvent) {
     "Ctrl+O": () => void flows.openProjectDialog(),
     "Ctrl+S": open ? () => void flows.saveProject() : undefined,
     "Ctrl+Shift+S": open ? () => void flows.saveProjectAs() : undefined,
+    "Ctrl+E": open ? () => (ui.exportOpen = true) : undefined,
     "Ctrl+I": open ? () => void flows.importDialog() : undefined,
     "Ctrl+W": open ? () => void flows.closeProject() : undefined,
     "Ctrl+,": () => ui.openSettings(),
@@ -140,6 +142,7 @@ onBeforeUnmount(() => {
 
     <NewProjectDialog v-if="ui.newProjectOpen" @close="ui.newProjectOpen = false" />
     <SettingsDialog v-if="ui.settingsOpen" @close="ui.settingsOpen = false" />
+    <ExportDialog v-if="ui.exportOpen" @close="ui.exportOpen = false" />
     <MissingMediaDialog v-if="ui.missingDialog.open" />
     <DialogHost />
     <ContextMenu />

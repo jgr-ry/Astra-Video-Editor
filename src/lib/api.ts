@@ -18,6 +18,10 @@ import type {
   RecoveryInfo,
   TimelineEditResult,
   TimelineOp,
+  ExportCheck,
+  ExportOption,
+  ExportSettings,
+  ExportStarted,
   Uuid,
 } from "./types";
 
@@ -97,6 +101,11 @@ export const api = {
 
   // Línea de tiempo
   timelineEdit: (op: TimelineOp) => call<TimelineEditResult>("timeline_edit", { op }),
+
+  // Exportación
+  exportOptions: () => call<ExportOption[]>("export_options"),
+  exportCheck: (settings: ExportSettings) => call<ExportCheck>("export_check", { settings }),
+  startExport: (settings: ExportSettings) => call<ExportStarted>("start_export", { settings }),
 
   // Carpetas y colecciones
   createBin: (name: string, parentId: Uuid | null) => call<Created>("create_bin", { name, parentId }),

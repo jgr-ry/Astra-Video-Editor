@@ -40,6 +40,7 @@ const menus = computed<Array<{ id: string; label: string; items: MenuItem[] }>>(
         { id: "save", label: "Guardar", shortcut: "Ctrl+S", disabled: !open, separatorBefore: true, run: () => void flows.saveProject() },
         { id: "saveas", label: "Guardar como…", shortcut: "Ctrl+Mayús+S", disabled: !open, run: () => void flows.saveProjectAs() },
         { id: "dup", label: "Duplicar proyecto…", disabled: !open, run: () => void flows.duplicateProject() },
+        { id: "export", label: "Exportar…", shortcut: "Ctrl+E", disabled: !open, separatorBefore: true, run: () => (ui.exportOpen = true) },
         { id: "import", label: "Importar medios…", shortcut: "Ctrl+I", disabled: !open, separatorBefore: true, run: () => void flows.importDialog() },
         { id: "importdir", label: "Importar carpeta…", disabled: !open, run: () => void flows.importFolderDialog() },
         { id: "collect", label: "Recopilar medios en la carpeta del proyecto…", disabled: !open || !project.media.length, run: () => void flows.collectMedia() },

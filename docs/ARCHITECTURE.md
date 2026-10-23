@@ -79,12 +79,21 @@ transparencia, que es la misma regla que aplicará la exportación. El audio pas
 Web Audio (un nodo de ganancia por clip y un bus maestro con analizador), lo que permite
 ganancias de hasta +12 dB como en el render.
 
-**Exportación (fase 3).** Un compositor en Rust: FFmpeg decodifica cada fuente a
-fotogramas RGBA ya en la frecuencia del proyecto, Rust compone las capas con las mismas
-reglas que la vista previa y mezcla el audio, y FFmpeg codifica. Tener la composición en
-código propio (y no en un `filter_complex` gigante) permite que transformaciones,
-fotogramas clave, transiciones y efectos de la fase 4 se calculen igual en la vista previa
-y en el resultado.
+**Exportación** (`render/`). Un compositor en Rust: un proceso de FFmpeg por clip
+decodifica su tramo a fotogramas RGBA ya escalados y en la frecuencia del proyecto
+(arrancan unos fotogramas antes de hacer falta), Rust compone las capas con las mismas
+reglas que la vista previa (`render/plan.rs` replica `videoLayersAt`/`audibleClipsAt`) y
+otro proceso de FFmpeg codifica lo que recibe por la entrada estándar. El audio se mezcla
+antes, clip a clip, en un archivo de muestras f32 (no en memoria, para secuencias largas),
+con la ganancia de cada clip y el mono a nivel completo en ambos canales como en Web
+Audio. Se escribe en `.<nombre>.astra-parcial.<ext>` junto al destino y se renombra al
+terminar; cancelar mata todos los procesos y borra los temporales. Las exportaciones
+comparten un turno único (cola). Tener la composición en código propio (y no en un
+`filter_complex` gigante) permite que transformaciones, fotogramas clave, transiciones y
+efectos se calculen igual en la vista previa y en el resultado.
+
+Rendimiento medido (2 núcleos, sin GPU, x264 «medium»): 1080p30 a ~18 fps; con
+codificación por hardware el límite pasa a ser la decodificación.
 
 ## Concurrencia
 
@@ -115,6 +124,9 @@ software (`libopenh264`/`libvpx-vp9` con la compilación LGPL).
 
 - `cargo test -p astra-core`: unidad e integración con medios reales generados por FFmpeg
   (H.264, VP9, ProRes 29,97, frecuencia variable, rotación, WAV/MP3/FLAC, PNG y archivos dañados).
+  `tests/export.rs` exporta de verdad y comprueba con FFprobe y comparando píxeles: número
+  exacto de fotogramas, capas encajadas y superpuestas, etiquetas BT.709, mezcla con ganancia,
+  tramos, VP9/Opus, ProRes 4:2:2 10 bits, cancelación sin restos y validaciones.
 - `pnpm test`: lógica pura de la interfaz (código de tiempo, filtros, formas de onda).
 - `pnpm test:e2e`: la interfaz real en Chromium (motor de WebView2) con el **núcleo real**:
   `e2e/harness.ts` sustituye el puente IPC de Tauri por llamadas HTTP a

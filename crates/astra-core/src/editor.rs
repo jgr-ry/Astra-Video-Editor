@@ -12,6 +12,7 @@ use crate::media::{probe, relink, scan, Fingerprint, MediaItem, MediaKind, Media
 use crate::project::{format, templates, Bin, Collection, Project, ProjectSettings};
 use crate::recent::{RecentProject, RecentStore};
 use crate::recovery::{RecoveryInfo, RecoveryStore};
+use crate::render::{self, presets::ExportOption, ExportCheck, ExportSettings};
 use crate::session::{ProjectSnapshot, Session};
 use crate::settings::{AppSettings, SettingsStore};
 use crate::timeline::ops::{OpOutcome, TimelineOp};
@@ -74,6 +75,15 @@ pub struct TimelineEditResult {
     pub snapshot: ProjectSnapshot,
 }
 
+/// Exportación en marcha.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportStarted {
+    pub job_id: JobId,
+    /// Ruta final (con la extensión del formato).
+    pub path: PathBuf,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CacheInfo {
@@ -117,6 +127,8 @@ impl Editor {
     }
 
     pub fn with_tools(paths: AppPaths, sink: Arc<dyn EventSink>, tools: Option<FfmpegTools>, tools_error: Option<String>) -> Self {
+        // Restos de exportaciones interrumpidas (cierre inesperado).
+        let _ = std::fs::remove_dir_all(paths.cache_dir.join("export-tmp"));
         let settings_store = SettingsStore::new(&paths.config_dir);
         let settings = settings_store.load();
         let editor = Self(Arc::new(Shared {
@@ -887,6 +899,54 @@ impl Editor {
         let (item, _) = self.media_with_runtime(media_id).ok_or_else(|| AstraError::UnknownId(media_id.to_string()))?;
         let path = self.0.cache.waveform_path(&item.fingerprint);
         std::fs::read(&path).map_err(|_| AstraError::NotFound(path))
+    }
+
+    // -----------------------------------------------------------------------
+    // Exportación
+    // -----------------------------------------------------------------------
+
+    /// Formatos y codificadores disponibles en este equipo (espera a la detección).
+    pub fn export_options(&self) -> Result<Vec<ExportOption>> {
+        self.tools()?;
+        let catalog = self.wait_for_encoders(&CancelToken::new())?;
+        Ok(render::presets::export_options(&catalog))
+    }
+
+    fn prepare_export(&self, settings: &ExportSettings) -> Result<(render::pipeline::ExportSpec, ExportCheck)> {
+        self.tools()?;
+        let catalog = self.wait_for_encoders(&CancelToken::new())?;
+        let project = self.with_session(|s| Ok(s.project.clone()))?;
+        let work = self.0.paths.cache_dir.join("export-tmp").join(Uuid::new_v4().to_string());
+        render::prepare(&project, settings, &catalog, work, |m| m.path.is_file())
+    }
+
+    /// Comprueba unos ajustes sin exportar: duración, tamaño estimado, espacio libre y errores.
+    pub fn export_check(&self, settings: &ExportSettings) -> Result<ExportCheck> {
+        Ok(self.prepare_export(settings)?.1)
+    }
+
+    /// Lanza la exportación en segundo plano (las exportaciones se encolan de una en una).
+    /// Exporta el proyecto tal y como está ahora: se puede seguir editando mientras tanto.
+    pub fn export(&self, settings: ExportSettings) -> Result<ExportStarted> {
+        let (spec, check) = self.prepare_export(&settings)?;
+        if let Some(e) = check.error {
+            return Err(AstraError::InvalidInput(e));
+        }
+        let editor = self.clone();
+        let name = spec.output.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let path = spec.output.clone();
+        let job = self.0.jobs.spawn(JobKind::Export, format!("Exportar «{name}»"), None, move |ctx| {
+            let report = render::pipeline::run_export(editor.tools()?, &spec, &ctx.cancel, &|f, msg| ctx.progress(Some(f), msg))?;
+            log::info!(
+                "Exportado {} ({} fotogramas, {} bytes) en {:.1} s",
+                report.path.display(),
+                report.frames,
+                report.bytes,
+                report.seconds
+            );
+            Ok(())
+        });
+        Ok(ExportStarted { job_id: job, path })
     }
 
     // -----------------------------------------------------------------------
