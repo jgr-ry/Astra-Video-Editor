@@ -81,6 +81,8 @@ pub struct VideoSegment {
     /// Transición de entrada (el clip aparece) y de salida (el clip desaparece).
     pub tr_in: Option<TransitionWindow>,
     pub tr_out: Option<TransitionWindow>,
+    /// LUT 3D del clip (archivo e intensidad).
+    pub lut: Option<(PathBuf, f64)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -252,6 +254,16 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
             if to <= from {
                 continue;
             }
+            let lut = match &clip.look.lut {
+                None => None,
+                Some(r) => {
+                    let item = project.luts.iter().find(|l| l.id == r.id).ok_or_else(|| AstraError::InvalidInput("Un clip usa una LUT que ya no está en el proyecto.".into()))?;
+                    if !item.path.is_file() && !missing.contains(&item.name) {
+                        missing.push(item.name.clone());
+                    }
+                    Some((item.path.clone(), r.intensity))
+                }
+            };
             let mut source_start_us = clip.source_in_us + clip.source_advance(tb, from - clip.start);
             let mut hold_head = 0;
             if clip.freeze {
@@ -275,6 +287,7 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
                 clip_duration: clip.duration,
                 tr_in,
                 tr_out,
+                lut,
             });
         }
     }

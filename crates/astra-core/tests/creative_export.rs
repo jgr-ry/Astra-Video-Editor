@@ -351,3 +351,45 @@ fn color_and_gradient_backgrounds_are_exported() {
     let c = env.editor.snapshot().unwrap().project.timeline.find_clip(id).unwrap().1.clone();
     assert_eq!(c.fill().unwrap().kind, FillKind::Radial);
 }
+
+/// LUT que invierte los colores (2³).
+const INVERT_CUBE: &str = "TITLE \"Invertir\"\nLUT_3D_SIZE 2\n1 1 1\n0 1 1\n1 0 1\n0 0 1\n1 1 0\n0 1 0\n1 0 0\n0 0 0\n";
+
+#[test]
+fn luts_are_exported_before_the_color_adjustments() {
+    let (env, ids) = setup(&["red_2s.mp4", "still.png"]);
+    let cube = env.workdir("luts").join("Invertir.cube");
+    std::fs::write(&cube, INVERT_CUBE).unwrap();
+    let (lut, _) = env.editor.import_lut(&cube).unwrap();
+    // Importar el mismo archivo otra vez no lo duplica.
+    assert_eq!(env.editor.import_lut(&cube).unwrap().0, lut);
+    let table = env.editor.lut_table(lut).unwrap();
+    assert_eq!((table.size, table.rgb.len()), (2, 24));
+    let clip = add(&env, ids[0], 0, Some(30), None);
+    let set = |patch: serde_json::Value| env.editor.timeline_edit(TimelineOp::UpdateLook { clip_ids: vec![clip], patch, label: None }).unwrap();
+    set(json!({ "lut": { "id": lut, "intensity": 1.0 } }));
+    let inverted = frame(&export(&env, ExportFormat::Mp4H264), 10);
+    assert!(near(px(&inverted, W / 2, H / 2), [255 - RED[0], 255 - RED[1], 255 - RED[2]], 6), "{:?}", px(&inverted, W / 2, H / 2));
+    // A media intensidad, el gris medio (sea cual sea el color de entrada); el brillo
+    // va DESPUÉS de la LUT, así que lo aclara (antes, seguiría en el gris medio).
+    set(json!({ "lut": { "id": lut, "intensity": 0.5 }, "color": { "brightness": 1.5 } }));
+    let half = frame(&export(&env, ExportFormat::Mp4H264), 10);
+    assert!(near(px(&half, W / 2, H / 2), [192, 192, 192], 6), "{:?}", px(&half, W / 2, H / 2));
+    // Si falta el archivo, la exportación lo dice antes de empezar.
+    std::fs::remove_file(&cube).unwrap();
+    let out = env.workdir("out").join("sin-lut.mp4");
+    let s = ExportSettings { path: out, format: ExportFormat::Mp4H264, width: W as u32, height: H as u32, quality: Quality::High, encoder: None, hardware: false, range: None };
+    let e = env.editor.export(s).unwrap_err().to_string();
+    assert!(e.contains("Invertir"), "{e}");
+    // Quitar la LUT del proyecto la quita de los clips (en un paso de deshacer).
+    env.editor.remove_lut(lut).unwrap();
+    let snap = env.editor.snapshot().unwrap();
+    assert!(snap.project.luts.is_empty());
+    assert!(snap.project.timeline.find_clip(clip).unwrap().1.look.lut.is_none());
+    env.editor.undo().unwrap();
+    assert!(env.editor.snapshot().unwrap().project.timeline.find_clip(clip).unwrap().1.look.lut.is_some());
+    // Un archivo que no es una LUT 3D no se importa.
+    let bad = env.workdir("luts").join("mal.cube");
+    std::fs::write(&bad, "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n").unwrap();
+    assert!(env.editor.import_lut(&bad).unwrap_err().to_string().contains("1D"));
+}

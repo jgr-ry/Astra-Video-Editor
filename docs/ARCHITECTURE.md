@@ -52,6 +52,12 @@ recursos derivados en la caché, nombrados por la huella del archivo
 (XXH3-128 del tamaño + primer y último MiB). Se comparten entre proyectos y se pueden
 borrar sin perder nada.
 
+**LUT 3D.** El núcleo lee el `.cube` (`render/lut.rs`) y lo cuantiza a 8 bits; la
+vista previa recibe esa misma tabla y la sube como textura (las rebanadas de azul en una
+cuadrícula), y el sombreador interpola rojo y verde con el filtro lineal de la textura y el
+azul entre rebanadas: la misma interpolación trilineal, con los centros de celda en el
+mismo sitio, que `Lut3d::sample`. El orden es el de la exportación: clave → LUT → color.
+
 **Procesar en su sitio.** Lo que la vista previa no puede imitar en tiempo real (invertir,
 reducir ruido) se procesa con FFmpeg en un archivo nuevo (`media/process.rs`): ProRes 422 +
 PCM si hay imagen, WAV si no, con 2 s de margen a cada lado del clip. Ese archivo se añade a

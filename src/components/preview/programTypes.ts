@@ -1,5 +1,5 @@
 import type { VisualItem } from "@/lib/timeline";
-import type { ChromaParams } from "@/lib/look";
+import type { GlLook } from "@/lib/chromaGl";
 import type { Clip, Look, Transform, Uuid } from "@/lib/types";
 
 /** Elemento del monitor de programa para un clip (activo o precargado). */
@@ -52,6 +52,6 @@ export interface LayerView {
   blend: import("vue").CSSProperties["mixBlendMode"];
   /** Recorte (`clip-path`), si lo hay. */
   crop: string | undefined;
-  /** Clave de color, si la hay. */
-  chroma: ChromaParams | null;
+  /** Clave de color y LUT (se dibujan con WebGL), si las hay. */
+  gl: GlLook | null;
 }

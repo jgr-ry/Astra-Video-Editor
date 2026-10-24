@@ -17,7 +17,7 @@ export interface CopiedEffects {
 }
 
 /** Todas las propiedades del aspecto (para restablecerlas antes de pegar). */
-const LOOK_KEYS: Array<keyof LookData> = ["crop", "blend", "chroma", "keyframes", "fit", "transform", "opacity", "fadeIn", "fadeOut", "color", "animIn", "animOut", "mask"];
+const LOOK_KEYS: Array<keyof LookData> = ["lut", "crop", "blend", "chroma", "keyframes", "fit", "transform", "opacity", "fadeIn", "fadeOut", "color", "animIn", "animOut", "mask"];
 
 /** Estado de edición de la línea de tiempo (lo que no se guarda en el proyecto). */
 export const useTimeline = defineStore("timeline", () => {

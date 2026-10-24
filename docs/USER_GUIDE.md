@@ -89,7 +89,12 @@ Selecciona un clip y usa las pestañas de la derecha:
 - **Vídeo**: posición, escala, rotación, volteo, opacidad, encuadre (ajustar, rellenar, estirar),
   recorte de los bordes, máscara rectangular o elíptica, velocidad (de 0,1× a 16×), fundidos y animaciones de entrada
   y salida. También puedes mover, escalar y girar el clip arrastrando directamente en el monitor.
-- **Color**: brillo, contraste, saturación, temperatura, matiz, tono, sepia, desenfoque y viñeta.
+- **Color**: filtros, **LUT**, brillo, contraste, saturación, temperatura, matiz, tono, sepia,
+  desenfoque y viñeta. En **LUT** elige *Importar archivo .cube…* para añadir una LUT 3D (las
+  que dan un estilo de color de cine o convierten el perfil «log» de una cámara) y regula su
+  **intensidad**. La LUT se aplica antes de los ajustes de color, así que puedes corregir
+  encima. Las LUT importadas quedan en el proyecto para usarlas en otros clips y viajan con él
+  al **recopilar medios**.
 - **Audio**: volumen (hasta +12 dB), fundidos de sonido, **ecualizador** con preajustes
   (**Mejorar voz**, **Más graves**, **Quitar graves**, **Más agudos**, **Radio o teléfono**) y
   tres herramientas automáticas:

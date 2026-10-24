@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { ChromaRenderer } from "@/lib/chromaGl";
-import type { ChromaParams } from "@/lib/look";
+import { ChromaRenderer, type GlLook } from "@/lib/chromaGl";
 import { logError } from "@/lib/log";
 
-// Lienzo que muestra un vídeo o una imagen con la clave de color aplicada (WebGL).
-// Con vídeo se redibuja en cada fotograma presentado (reproduciendo o al buscar).
+// Lienzo que muestra un vídeo o una imagen con la clave de color y la LUT
+// aplicadas (WebGL). Con vídeo se redibuja en cada fotograma presentado
+// (reproduciendo o al buscar).
 
-const props = defineProps<{ source: HTMLVideoElement | HTMLImageElement | null; params: ChromaParams; filter?: string }>();
+const props = defineProps<{ source: HTMLVideoElement | HTMLImageElement | null; look: GlLook; filter?: string }>();
 
 const canvas = ref<HTMLCanvasElement | null>(null);
 let renderer: ChromaRenderer | null = null;
@@ -15,7 +15,7 @@ let frameHandle = 0;
 let observer: ResizeObserver | undefined;
 
 function draw() {
-  if (renderer && props.source) renderer.render(props.source, props.params);
+  if (renderer && props.source) renderer.render(props.source, props.look);
 }
 
 function loop() {
@@ -63,7 +63,7 @@ onMounted(() => {
   try {
     renderer = new ChromaRenderer(canvas.value);
   } catch (e) {
-    logError(`Clave de color: ${e instanceof Error ? e.message : String(e)}`);
+    logError(`Clave de color y LUT: ${e instanceof Error ? e.message : String(e)}`);
     return;
   }
   observer = new ResizeObserver(resize);
@@ -80,7 +80,7 @@ watch(
     attach(el, old);
   },
 );
-watch(() => props.params, draw, { deep: true });
+watch(() => [props.look.chroma, props.look.lut?.table.key, props.look.lut?.intensity], draw, { deep: true });
 
 onBeforeUnmount(() => {
   stopLoop();

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { acquireElement, releaseElement } from "@/lib/audioGraph";
-import type { ChromaParams } from "@/lib/look";
+import type { GlLook } from "@/lib/chromaGl";
 import ChromaCanvas from "./ChromaCanvas.vue";
 
 // Elemento <video>/<audio> reutilizable para el monitor de programa. Cada clip
@@ -15,8 +15,8 @@ const props = defineProps<{
   kind: "video" | "audio";
   src: string;
   filter?: string;
-  /** Clave de color: el vídeo se dibuja en un lienzo WebGL sin el color clave. */
-  chroma?: ChromaParams | null;
+  /** Clave de color o LUT: el vídeo se dibuja en un lienzo WebGL. */
+  gl?: GlLook | null;
   bindEl: (el: HTMLMediaElement | null) => void;
 }>();
 const emit = defineEmits<{ loadedmetadata: [Event]; error: [Event] }>();
@@ -25,11 +25,11 @@ const root = ref<HTMLElement | null>(null);
 let el: HTMLMediaElement | null = null;
 const video = shallowRef<HTMLVideoElement | null>(null);
 
-/** Con croma, el vídeo sigue decodificándose pero no se ve: lo muestra el lienzo. */
+/** Con croma o LUT, el vídeo sigue decodificándose pero no se ve: lo muestra el lienzo. */
 function applyLook() {
   if (!el) return;
-  el.style.filter = props.chroma ? "" : (props.filter ?? "");
-  el.style.opacity = props.chroma ? "0" : "";
+  el.style.filter = props.gl ? "" : (props.filter ?? "");
+  el.style.opacity = props.gl ? "0" : "";
 }
 const onMeta = (e: Event) => emit("loadedmetadata", e);
 const onErr = (e: Event) => emit("error", e);
@@ -53,7 +53,7 @@ watch(
   },
 );
 
-watch(() => [props.filter, !!props.chroma], applyLook);
+watch(() => [props.filter, !!props.gl], applyLook);
 
 onBeforeUnmount(() => {
   if (!el) return;
@@ -69,7 +69,7 @@ onBeforeUnmount(() => {
 
 <template>
   <span ref="root" class="pooled">
-    <ChromaCanvas v-if="chroma && video" :source="video" :params="chroma" :filter="filter" />
+    <ChromaCanvas v-if="gl && video" :source="video" :look="gl" :filter="filter" />
   </span>
 </template>
 

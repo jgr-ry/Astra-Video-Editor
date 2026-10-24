@@ -8,12 +8,32 @@ import { fileUrl } from "@/lib/api";
 import { useTimeline } from "@/stores/timeline";
 import { useProject } from "@/stores/project";
 import SliderField from "./SliderField.vue";
+import * as flows from "@/lib/workflows";
 
 const props = defineProps<{ items: Array<{ track: Track; clip: Clip }> }>();
 const tl = useTimeline();
 const project = useProject();
 
 const visual = computed(() => props.items.filter((x) => x.track.kind === "video"));
+// --- LUT (solo en clips de un medio, como en la exportación) ---
+const mediaIds = computed(() => visual.value.filter((x) => x.clip.source.type === "media").map((x) => x.clip.id));
+const luts = computed(() => project.project?.luts ?? []);
+const lut = computed(() => {
+  const c = visual.value.find((x) => x.clip.source.type === "media")?.clip;
+  return c ? lookOf(c.look).lut : null;
+});
+async function onLut(e: Event) {
+  const el = e.target as HTMLSelectElement;
+  let id: string | null = el.value || null;
+  if (id === "__import") {
+    id = await flows.importLut();
+    // Si se cancela, el desplegable vuelve a lo que había.
+    el.value = lut.value?.id ?? "";
+    if (!id) return;
+  }
+  const name = luts.value.find((l) => l.id === id)?.name;
+  await tl.updateLook(mediaIds.value, { lut: id ? { id, intensity: lut.value?.intensity ?? 1 } : null }, id ? `LUT: ${name ?? ""}` : "Quitar LUT");
+}
 const ids = computed(() => visual.value.map((x) => x.clip.id));
 const first = computed(() => visual.value[0]?.clip);
 const color = computed(() => lookOf(first.value?.look).color);
@@ -82,6 +102,30 @@ const SLIDERS: Array<{ key: keyof ColorAdjust; label: string; min: number; max: 
       </div>
     </section>
 
+    <section v-if="mediaIds.length" class="group">
+      <h3>LUT</h3>
+      <select class="select" aria-label="LUT" :value="lut?.id ?? ''" @change="onLut">
+        <option value="">Sin LUT</option>
+        <option v-for="l in luts" :key="l.id" :value="l.id">{{ l.name }}</option>
+        <option value="__import">Importar archivo .cube…</option>
+      </select>
+      <SliderField
+        v-if="lut"
+        label="Intensidad"
+        :model-value="lut.intensity"
+        :min="0"
+        :max="1"
+        :step="0.01"
+        :neutral="1"
+        :to-display="(v) => v * 100"
+        :from-display="(v) => v / 100"
+        unit=" %"
+        @preview="(v) => tl.previewLook(mediaIds, { lut: { id: lut!.id, intensity: v } })"
+        @commit="(v) => tl.updateLook(mediaIds, { lut: { id: lut!.id, intensity: v } }, 'Intensidad de la LUT')"
+      />
+      <p class="hint faint">Una LUT (.cube) da un estilo de color de cine o convierte el perfil «log» de una cámara. Se aplica antes de los ajustes de abajo.</p>
+    </section>
+
     <section class="group">
       <header class="g-head">
         <h3>Ajustes</h3>
@@ -139,6 +183,16 @@ const SLIDERS: Array<{ key: keyof ColorAdjust; label: string; min: number; max: 
 <style scoped>
 .defs {
   position: absolute;
+}
+
+.select {
+  height: 26px;
+  font-size: var(--fs-12);
+}
+
+.hint {
+  font-size: var(--fs-11);
+  line-height: 1.45;
 }
 
 .group {

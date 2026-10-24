@@ -2,7 +2,9 @@
 // buscar durante la reproducción y cancelar un arrastre con Escape.
 
 import { expect, test, type Page } from "@playwright/test";
-import { dirname, resolve } from "node:path";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ProjectSnapshot, Track } from "../src/lib/types";
 
@@ -178,4 +180,45 @@ test("bajar la música con la voz", async ({ page }) => {
     return s.project.timeline.tracks.filter((t) => t.kind === "audio").flatMap((t) => t.clips);
   };
   await expect.poll(async () => (await audioClips()).some((c) => (c.look?.keyframes?.volume?.length ?? 0) > 0), { timeout: 20_000 }).toBe(true);
+});
+
+/** Brillo medio (0–255) de un elemento en pantalla, decodificando su captura en la página. */
+async function meanOf(page: Page, selector: string): Promise<number> {
+  const png = (await page.locator(selector).screenshot()).toString("base64");
+  return page.evaluate(async (b64) => {
+    const bmp = await createImageBitmap(await (await fetch(`data:image/png;base64,${b64}`)).blob());
+    const c = new OffscreenCanvas(bmp.width, bmp.height);
+    const ctx = c.getContext("2d")!;
+    ctx.drawImage(bmp, 0, 0);
+    const d = ctx.getImageData(0, 0, bmp.width, bmp.height).data;
+    let sum = 0;
+    for (let i = 0; i < d.length; i += 4) sum += (d[i]! + d[i + 1]! + d[i + 2]!) / 3;
+    return sum / (d.length / 4);
+  }, png);
+}
+
+test("LUT 3D importada desde el inspector de color", async ({ page }) => {
+  // Una LUT que invierte los colores: la media de la imagen pasa a ser 255 − media.
+  const dir = mkdtempSync(join(tmpdir(), "astra-lut-"));
+  const cube = join(dir, "Invertir.cube");
+  writeFileSync(cube, "LUT_3D_SIZE 2\n1 1 1\n0 1 1\n1 0 1\n0 0 1\n1 1 0\n0 1 0\n1 0 0\n0 0 0\n");
+  await addWithPlus(page, "Imagen.png");
+  await page.locator(".row.video .clip").first().click();
+  await seekTo(page, 0.5);
+  const before = await meanOf(page, ".program .clipbox.shown img");
+  const inspector = page.locator(".inspector");
+  await inspector.getByRole("tab", { name: "Color" }).click();
+  await page.evaluate((p) => (window.__harnessDialog = p), cube);
+  await inspector.getByRole("combobox", { name: "LUT" }).selectOption("__import");
+  await expect.poll(async () => (await videoTrack()).clips[0]!.look?.lut?.intensity).toBe(1);
+  await expect(inspector.getByRole("combobox", { name: "LUT" }).locator("option", { hasText: "Invertir" })).toHaveCount(1);
+  // La imagen se dibuja con WebGL y la LUT aplicada.
+  const canvas = ".program .clipbox.shown canvas.chroma";
+  await expect(page.locator(canvas)).toHaveCount(1);
+  await expect.poll(async () => Math.abs((await meanOf(page, canvas)) - (255 - before)), { timeout: 5000 }).toBeLessThan(6);
+  await page.screenshot({ path: resolve(SHOTS, "lut.png") });
+  // Sin LUT, vuelve la imagen normal.
+  await inspector.getByRole("combobox", { name: "LUT" }).selectOption("");
+  await expect.poll(async () => (await videoTrack()).clips[0]!.look?.lut ?? null).toBeNull();
+  await expect(page.locator(canvas)).toHaveCount(0);
 });

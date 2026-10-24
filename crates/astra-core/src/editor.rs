@@ -416,6 +416,26 @@ impl Editor {
                 None => missing.push(id),
             }
         }
+        // Las LUT ausentes, igual (no cuentan como medios ausentes: se avisa al exportar).
+        let luts: Vec<(Uuid, PathBuf)> = session
+            .project
+            .luts
+            .iter()
+            .filter(|l| !l.path.is_file())
+            .filter_map(|l| {
+                let c = project_dir.join(l.relative_path.as_ref()?);
+                (c.is_file() && Fingerprint::compute(&c).ok().as_ref() == Some(&l.fingerprint)).then_some((l.id, c))
+            })
+            .collect();
+        if !luts.is_empty() {
+            session.mutate_untracked(|p| {
+                for (id, path) in &luts {
+                    if let Some(l) = p.luts.iter_mut().find(|l| l.id == *id) {
+                        l.path = path.clone();
+                    }
+                }
+            });
+        }
         if !relocated.is_empty() {
             session.mutate_untracked(|p| {
                 for (id, new_path) in &relocated {
@@ -478,6 +498,9 @@ impl Editor {
             s.project.modified_at = to_save.modified_at;
             s.project.app_version = to_save.app_version.clone();
             for (live, saved) in s.project.media.iter_mut().zip(&to_save.media) {
+                live.relative_path = saved.relative_path.clone();
+            }
+            for (live, saved) in s.project.luts.iter_mut().zip(&to_save.luts) {
                 live.relative_path = saved.relative_path.clone();
             }
             s.path = Some(path.to_path_buf());
@@ -1469,6 +1492,59 @@ impl Editor {
     }
 
     // -----------------------------------------------------------------------
+    // LUT 3D
+    // -----------------------------------------------------------------------
+
+    /// Añade una LUT (`.cube`) al proyecto, tras comprobar que se puede leer.
+    /// Si ya estaba (el mismo archivo), devuelve la existente.
+    pub fn import_lut(&self, path: &Path) -> Result<(Uuid, ProjectSnapshot)> {
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        render::lut::Lut3d::load(&path)?;
+        let fingerprint = Fingerprint::compute(&path)?;
+        let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "LUT".into());
+        let (id, snapshot) = self.with_session(|s| {
+            if let Some(l) = s.project.luts.iter().find(|l| l.fingerprint == fingerprint || same_file(&l.path, &path)) {
+                return Ok((l.id, s.snapshot()));
+            }
+            let id = Uuid::new_v4();
+            s.mutate("Importar LUT", None, |p| {
+                p.luts.push(crate::project::LutItem { id, name: name.clone(), path: path.clone(), relative_path: None, fingerprint: fingerprint.clone() });
+                Ok(())
+            })?;
+            Ok((id, s.snapshot()))
+        })?;
+        self.emit_changed(snapshot.revision);
+        Ok((id, snapshot))
+    }
+
+    /// Tabla de una LUT del proyecto, para la vista previa (la misma que usa la exportación).
+    pub fn lut_table(&self, id: Uuid) -> Result<render::lut::Lut3d> {
+        let path = self.with_session(|s| s.project.luts.iter().find(|l| l.id == id).map(|l| l.path.clone()).ok_or_else(|| AstraError::UnknownId(id.to_string())))?;
+        render::lut::Lut3d::load(&path)
+    }
+
+    /// Quita una LUT del proyecto (y de los clips que la usan), en un paso de deshacer.
+    pub fn remove_lut(&self, id: Uuid) -> Result<ProjectSnapshot> {
+        Ok(self
+            .edit("Quitar LUT", |p| {
+                let before = p.luts.len();
+                p.luts.retain(|l| l.id != id);
+                if p.luts.len() == before {
+                    return Err(AstraError::UnknownId(id.to_string()));
+                }
+                for t in &mut p.timeline.tracks {
+                    for c in &mut t.clips {
+                        if c.look.lut.as_ref().is_some_and(|l| l.id == id) {
+                            c.look.lut = None;
+                        }
+                    }
+                }
+                Ok(())
+            })?
+            .1)
+    }
+
+    // -----------------------------------------------------------------------
     // Exportación
     // -----------------------------------------------------------------------
 
@@ -1838,7 +1914,8 @@ impl Editor {
                 .filter(|m| s.runtime.get(&m.id).is_some_and(|r| r.online))
                 .cloned()
                 .collect();
-            Ok((path, s.project.name.clone(), online))
+            let luts: Vec<crate::project::LutItem> = s.project.luts.iter().filter(|l| l.path.is_file()).cloned().collect();
+            Ok((path, s.project.name.clone(), (online, luts)))
         })?;
         let dest = dest.unwrap_or_else(|| {
             project_path
@@ -1850,7 +1927,7 @@ impl Editor {
         Ok(self.0.jobs.spawn(JobKind::Collect, "Recopilando medios", None, move |ctx| editor.run_collect(ctx, &dest, items)))
     }
 
-    fn run_collect(&self, ctx: &crate::jobs::JobContext, dest: &Path, items: Vec<MediaItem>) -> Result<()> {
+    fn run_collect(&self, ctx: &crate::jobs::JobContext, dest: &Path, (items, luts): (Vec<MediaItem>, Vec<crate::project::LutItem>)) -> Result<()> {
         std::fs::create_dir_all(dest)?;
         let to_copy: Vec<&MediaItem> = items.iter().filter(|m| !m.path.starts_with(dest)).collect();
         let needed: u64 = to_copy.iter().map(|m| m.fingerprint.size).sum();
@@ -1889,6 +1966,20 @@ impl Editor {
             copied_bytes += item.fingerprint.size;
             new_paths.push((item.id, target));
         }
+        // Las LUT también van con el proyecto (son archivos pequeños).
+        let mut lut_paths: Vec<(Uuid, PathBuf)> = Vec::new();
+        for l in luts.iter().filter(|l| !l.path.starts_with(dest)) {
+            ctx.check()?;
+            let target = unique_target(dest, &l.path, &l.fingerprint)?;
+            if !target.exists() {
+                let temp = target.with_file_name(format!(".{}.part", target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+                if let Err(e) = std::fs::copy(&l.path, &temp).and_then(|_| std::fs::rename(&temp, &target)) {
+                    let _ = std::fs::remove_file(&temp);
+                    return Err(e.into());
+                }
+            }
+            lut_paths.push((l.id, target));
+        }
 
         let cache = self.0.cache.clone();
         let rev = self.with_session(|s| {
@@ -1897,6 +1988,12 @@ impl Editor {
                     if let Some(m) = p.media_mut(*id) {
                         m.path = path.clone();
                         m.relative_path = None;
+                    }
+                }
+                for (id, path) in &lut_paths {
+                    if let Some(l) = p.luts.iter_mut().find(|l| l.id == *id) {
+                        l.path = path.clone();
+                        l.relative_path = None;
                     }
                 }
                 Ok(())
@@ -1975,6 +2072,9 @@ fn prepare_for_save(project: &mut Project, project_dir: &Path) {
     project.app_version = crate::APP_VERSION.to_string();
     for m in &mut project.media {
         m.relative_path = relative_to(&m.path, project_dir);
+    }
+    for l in &mut project.luts {
+        l.relative_path = relative_to(&l.path, project_dir);
     }
 }
 

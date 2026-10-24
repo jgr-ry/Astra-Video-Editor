@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { shallowRef, watch } from "vue";
-import type { ChromaParams } from "@/lib/look";
+import type { GlLook } from "@/lib/chromaGl";
 import ChromaCanvas from "./ChromaCanvas.vue";
 
-// Imagen fija con clave de color (un logotipo sobre fondo verde, p. ej.).
-const props = defineProps<{ src: string; params: ChromaParams; filter?: string }>();
+// Imagen fija con clave de color (un logotipo sobre fondo verde, p. ej.) o LUT.
+const props = defineProps<{ src: string; look: GlLook; filter?: string }>();
 const img = shallowRef<HTMLImageElement | null>(null);
 
 watch(
@@ -20,5 +20,5 @@ watch(
 </script>
 
 <template>
-  <ChromaCanvas :source="img" :params="params" :filter="filter" />
+  <ChromaCanvas :source="img" :look="look" :filter="filter" />
 </template>

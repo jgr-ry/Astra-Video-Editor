@@ -10,6 +10,7 @@
 
 use super::compose::Canvas;
 use super::layer::{self, Placement};
+use super::lut::Lut3d;
 use super::plan::{RenderPlan, VideoSegment, VisualSource};
 use super::text;
 use crate::timeline::style::{animate, transition_frame, ChromaParams, ColorMatrix, Crop, Look};
@@ -427,7 +428,9 @@ struct ActiveLayer {
     dscale: f64,
     /// Procesado por fotograma (vídeos): clave de color, matriz de color, viñeta y máscara.
     chroma: Option<ChromaParams>,
-    /// Desenfoque estático tras la clave (con croma no se aplica al decodificar).
+    /// LUT 3D e intensidad (tras la clave y antes del color).
+    lut: Option<(Lut3d, f64)>,
+    /// Desenfoque estático tras la clave y la LUT (con ellas no se aplica al decodificar).
     post_blur: f64,
     matrix: Option<ColorMatrix>,
     vignette: f64,
@@ -473,8 +476,14 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
     let crop = look.crop.flipped(fh, fv);
     // La clave de color va antes que todo lo demás (sobre los colores originales);
     // por eso, con croma, el desenfoque se aplica después de la clave y no al decodificar.
-    let chroma = if matches!(seg.source, VisualSource::File { .. }) { look.chroma.as_ref().and_then(|k| k.params()) } else { None };
-    let (decode_blur, post_blur) = if chroma.is_some() { (0.0, blur_sigma) } else { (blur_sigma, 0.0) };
+    let is_file = matches!(seg.source, VisualSource::File { .. });
+    let chroma = if is_file { look.chroma.as_ref().and_then(|k| k.params()) } else { None };
+    // La LUT, solo en los clips de un medio (como en la vista previa).
+    let lut = match (&seg.lut, is_file) {
+        (Some((path, k)), true) if *k > 0.0 => Some((Lut3d::load(path)?, *k)),
+        _ => None,
+    };
+    let (decode_blur, post_blur) = if chroma.is_some() || lut.is_some() { (0.0, blur_sigma) } else { (blur_sigma, 0.0) };
     // ¿Alguna de sus transiciones la desenfoca? Entonces hay que guardar la imagen sin acabar.
     let blurs = |w: Option<crate::render::plan::TransitionWindow>| {
         w.is_some_and(|w| {
@@ -487,6 +496,11 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
     let prepare_still = |px: &mut Vec<u8>, w: u32, h: u32| {
         if let Some(k) = &chroma {
             layer::apply_chroma(px, w, k);
+        }
+        if let Some((l, k)) = &lut {
+            l.apply_rgba(px, *k);
+        }
+        if chroma.is_some() || lut.is_some() {
             layer::blur_rgba(px, w, h, post_blur);
         }
         if let Some(m) = &matrix {
@@ -499,7 +513,7 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
         layer::apply_vignette(&mut px, w, h, vignette);
         layer::apply_mask(&mut px, w, h, &mask);
         layer::apply_crop(&mut px, w, h, &crop);
-        ActiveLayer { seg, source: LayerSource::Still { px, pre }, w, h, base, dscale: scale, chroma: None, post_blur: 0.0, matrix: None, vignette, mask, crop, reveal: None, scratch: Vec::new(), reveal_buf: Vec::new() }
+        ActiveLayer { seg, source: LayerSource::Still { px, pre }, w, h, base, dscale: scale, chroma: None, lut: None, post_blur: 0.0, matrix: None, vignette, mask, crop, reveal: None, scratch: Vec::new(), reveal_buf: Vec::new() }
     };
     match &seg.source {
         VisualSource::File { path, is_image, display } => {
@@ -511,7 +525,7 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
             } else {
                 let path = path.clone();
                 let stream = FrameStream::spawn(tools, &path, &seg, (w, h), rate, decode_blur)?;
-                Ok(ActiveLayer { seg, source: LayerSource::Stream(stream), w, h, base, dscale: scale, chroma, post_blur, matrix, vignette, mask, crop, reveal: None, scratch: Vec::new(), reveal_buf: Vec::new() })
+                Ok(ActiveLayer { seg, source: LayerSource::Stream(stream), w, h, base, dscale: scale, chroma, lut, post_blur, matrix, vignette, mask, crop, reveal: None, scratch: Vec::new(), reveal_buf: Vec::new() })
             }
         }
         VisualSource::Fill(fill) => {
@@ -638,10 +652,10 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
     let sigma = tr_blur * ch * layer.dscale;
     let (w, h) = (layer.w, layer.h);
     let local_frame = (f - layer.seg.clip_start) as f64;
-    let ActiveLayer { source, chroma, post_blur, matrix, vignette, mask, crop, reveal, scratch, reveal_buf, .. } = layer;
+    let ActiveLayer { source, chroma, lut, post_blur, matrix, vignette, mask, crop, reveal, scratch, reveal_buf, .. } = layer;
     // Aparición progresiva del texto: solo las zonas de los caracteres que ya se ven.
     let rects = reveal.as_ref().and_then(|(r, units)| r.progress(local_frame).map(|p| crate::timeline::style::reveal_rects(units, r.kind, p)));
-    // Orden de acabado (igual que la vista previa): clave → color → desenfoque de la
+    // Orden de acabado (igual que la vista previa): clave → LUT → color → desenfoque de la
     // transición → viñeta → máscara → recorte.
     let finish = |buf: &mut Vec<u8>| {
         layer::blur_rgba(buf, w, h, sigma);
@@ -670,11 +684,16 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
             }
             LayerSource::Stream(stream) => {
                 let px = stream.next(cancel)?;
-                if chroma.is_some() || matrix.is_some() || *vignette > 0.0 || !mask.is_none() || !crop.is_none() || sigma >= 0.3 {
+                if chroma.is_some() || lut.is_some() || matrix.is_some() || *vignette > 0.0 || !mask.is_none() || !crop.is_none() || sigma >= 0.3 {
                     scratch.clear();
                     scratch.extend_from_slice(px);
                     if let Some(k) = chroma {
                         layer::apply_chroma(scratch, w, k);
+                    }
+                    if let Some((l, k)) = lut {
+                        l.apply_rgba(scratch, *k);
+                    }
+                    if chroma.is_some() || lut.is_some() {
                         layer::blur_rgba(scratch, w, h, *post_blur);
                     }
                     if let Some(m) = matrix {

@@ -372,3 +372,37 @@ fn timeline_edits_are_undoable_saved_and_follow_media_changes() {
     let restored = env.editor.undo().unwrap();
     assert!(restored.project.timeline.clips().any(|c| c.media_id() == Some(video)));
 }
+
+#[test]
+fn luts_travel_with_the_project() {
+    let env = TestEnv::new();
+    let folder = env.workdir("Corto");
+    let cube = folder.join("LUTs").join("Cálido.cube");
+    std::fs::create_dir_all(cube.parent().unwrap()).unwrap();
+    std::fs::write(&cube, "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n").unwrap();
+    env.editor.new_project("Corto", ProjectSettings::default()).unwrap();
+    let (lut, _) = env.editor.import_lut(&cube).unwrap();
+    env.editor.save_project_as(&folder.join("Corto.astra")).unwrap();
+    env.editor.close_project(false).unwrap();
+
+    // Se mueve la carpeta entera: la LUT se encuentra por su ruta relativa.
+    let moved = env.root.path().join("Otro disco").join("Corto");
+    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    std::fs::rename(&folder, &moved).unwrap();
+    let report = env.editor.open_project(&moved.join("Corto.astra")).unwrap();
+    let l = &report.snapshot.project.luts[0];
+    assert_eq!((l.id, l.name.as_str()), (lut, "Cálido"));
+    assert!(l.path.starts_with(&moved), "{}", l.path.display());
+    assert_eq!(env.editor.lut_table(lut).unwrap().size, 2);
+
+    // Recopilar medios también la copia junto al proyecto.
+    let outside = env.workdir("Fuera").join("Frío.cube");
+    std::fs::write(&outside, "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n0.5 0.5 1\n").unwrap();
+    let (cold, _) = env.editor.import_lut(&outside).unwrap();
+    env.editor.collect_media(None).unwrap();
+    env.wait();
+    let snap = env.editor.snapshot().unwrap();
+    let c = snap.project.luts.iter().find(|l| l.id == cold).unwrap();
+    assert!(c.path.starts_with(moved.join("Corto - Medios")), "{}", c.path.display());
+    assert!(outside.is_file(), "el original sigue en su sitio");
+}

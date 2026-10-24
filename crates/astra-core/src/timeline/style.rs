@@ -1276,6 +1276,23 @@ pub struct Look {
     pub blend: BlendMode,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chroma: Option<ChromaKey>,
+    /// LUT 3D del proyecto que se aplica al clip (tras la clave y antes del color).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lut: Option<LutRef>,
+}
+
+/// Una LUT de la lista del proyecto aplicada a un clip.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LutRef {
+    pub id: uuid::Uuid,
+    /// Mezcla con el original (0–1).
+    #[serde(default = "full_intensity")]
+    pub intensity: f64,
+}
+
+fn full_intensity() -> f64 {
+    1.0
 }
 
 fn is_one(v: &f64) -> bool {
@@ -1302,6 +1319,7 @@ impl Default for Look {
             keyframes: Keyframes::default(),
             blend: BlendMode::Normal,
             chroma: None,
+            lut: None,
         }
     }
 }
@@ -1322,6 +1340,9 @@ impl Look {
         }
         if !(0.0..=1.0).contains(&self.opacity) {
             return Err("La opacidad debe estar entre 0 y 100 %.".into());
+        }
+        if self.lut.as_ref().is_some_and(|l| !(0.0..=1.0).contains(&l.intensity)) {
+            return Err("La intensidad de la LUT debe estar entre 0 y 100 %.".into());
         }
         if self.fade_in < 0 || self.fade_out < 0 || self.anim_in.frames < 0 || self.anim_out.frames < 0 {
             return Err("Las duraciones de fundidos y animaciones no pueden ser negativas.".into());

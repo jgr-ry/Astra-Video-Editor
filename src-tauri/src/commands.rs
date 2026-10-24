@@ -338,6 +338,21 @@ pub struct Created {
 }
 
 #[tauri::command]
+pub fn import_lut(app: AppHandle, state: State<AppState>, path: PathBuf) -> CmdResult<Created> {
+    state.editor.import_lut(&path).map(|(id, s)| Created { id, snapshot: deliver(&app, s) }).map_err(err)
+}
+
+#[tauri::command]
+pub fn lut_table(state: State<AppState>, id: Uuid) -> CmdResult<astra_core::render::lut::Lut3d> {
+    state.editor.lut_table(id).map_err(err)
+}
+
+#[tauri::command]
+pub fn remove_lut(app: AppHandle, state: State<AppState>, id: Uuid) -> CmdResult<ProjectSnapshot> {
+    state.editor.remove_lut(id).map(|s| deliver(&app, s)).map_err(err)
+}
+
+#[tauri::command]
 pub fn create_bin(app: AppHandle, state: State<AppState>, name: String, parent_id: Option<Uuid>) -> CmdResult<Created> {
     state
         .editor

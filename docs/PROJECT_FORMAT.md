@@ -33,6 +33,10 @@ Las claves usan `camelCase`.
   ],
   "bins": [ { "id": "…", "name": "Planos", "parentId": null } ],
   "collections": [ { "id": "…", "name": "Para el corte", "mediaIds": ["…"] } ],
+  "luts": [                         // opcional: LUT 3D importadas (archivos .cube; se guardan por ruta, como los medios)
+    { "id": "…", "name": "Cine cálido", "path": "C:\\LUTs\\Cine cálido.cube",
+      "relativePath": "..\\LUTs\\Cine cálido.cube", "fingerprint": { "size": 1048576, "hash": "32 hex" } }
+  ],
   "timeline": {
     "tracks": [                     // de abajo arriba: la última pista de vídeo se ve encima
       {
@@ -68,6 +72,7 @@ Las claves usan `camelCase`.
               "crop": { "left": 0.1, "top": 0, "right": 0.1, "bottom": 0 },  // bordes recortados (fracciones del clip)
               "blend": "screen",      // normal | multiply | screen | overlay | darken | lighten | add | difference | softLight
               "chroma": { "color": "#00ff00", "similarity": 0.4, "softness": 0.1, "spill": 0.5 },
+              "lut": { "id": "…", "intensity": 0.8 },  // LUT del proyecto: tras la clave y antes del color
               "keyframes": {          // fotogramas clave por propiedad (relativos al inicio del clip)
                 "x": [ { "frame": 0, "value": -0.25 }, { "frame": 60, "value": 0.25, "ease": "linear" } ],
                 "volume": [ { "frame": 0, "value": 1 }, { "frame": 30, "value": 0.25 } ]

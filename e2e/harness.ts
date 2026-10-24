@@ -31,6 +31,7 @@ declare global {
   interface Window {
     __TAURI_INTERNALS__: { convertFileSrc: (path: string, protocol?: string) => string };
     __harnessCalls: string[];
+    __harnessDialog?: string | string[] | null;
   }
 }
 
@@ -72,6 +73,9 @@ async function boot() {
           return false;
         case "plugin:log|log":
           return null;
+        case "plugin:dialog|open":
+          // Las pruebas fijan de antemano qué «elige» el usuario.
+          return window.__harnessDialog ?? null;
         default:
           if (cmd.startsWith("plugin:")) throw { code: "harness", message: `Comando no simulado en las pruebas: ${cmd}` };
           return core(`/invoke/${cmd}`, args);

@@ -14,7 +14,9 @@ import { resumeAudio, setElementEq, setElementGain } from "@/lib/audioGraph";
 import { eqFilters } from "@/lib/audioFx";
 import { logError } from "@/lib/log";
 import * as flows from "@/lib/workflows";
-import type { Clip, MediaItem, Uuid } from "@/lib/types";
+import type { Clip, Look, MediaItem, Uuid } from "@/lib/types";
+import type { GlLook } from "@/lib/chromaGl";
+import { lutFor } from "@/lib/lutCache";
 import TransformOverlay from "./TransformOverlay.vue";
 import PooledMedia from "./PooledMedia.vue";
 import KeyedImage from "./KeyedImage.vue";
@@ -235,8 +237,17 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
     maskUrl: maskImage(look.mask, base[0] / base[1]),
     crop: cropClip(look.crop),
     blend: look.blend === "normal" ? undefined : (BLEND_CSS[look.blend] as LayerView["blend"]),
-    chroma: (slot.kind === "video" || slot.kind === "image") && look.chroma ? chromaParams(look.chroma) : null,
+    gl: glLook(slot, look),
   };
+}
+
+/** Clave de color y LUT del clip (solo en los de un medio, como en la exportación). */
+function glLook(slot: Slot, look: Look): GlLook | null {
+  if (slot.kind !== "video" && slot.kind !== "image") return null;
+  const chroma = look.chroma ? chromaParams(look.chroma) : null;
+  const table = look.lut && look.lut.intensity > 0 ? lutFor(look.lut.id) : null;
+  const lut = table ? { table, intensity: look.lut!.intensity } : null;
+  return chroma || lut ? { chroma, lut } : null;
 }
 
 const layers = computed<LayerView[]>(() => {
@@ -461,15 +472,15 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
               kind="video"
               :src="s.src"
               :filter="layerById.get(s.clip.id)?.filter"
-              :chroma="layerById.get(s.clip.id)?.chroma"
+              :gl="layerById.get(s.clip.id)?.gl"
               :bind-el="(el) => bind(s.clip.id, el)"
               @loadedmetadata="onLoaded"
               @error="onError(s, $event)"
             />
             <KeyedImage
-              v-else-if="s.kind === 'image' && s.src && layerById.get(s.clip.id)?.chroma"
+              v-else-if="s.kind === 'image' && s.src && layerById.get(s.clip.id)?.gl"
               :src="s.src"
-              :params="layerById.get(s.clip.id)!.chroma!"
+              :look="layerById.get(s.clip.id)!.gl!"
               :filter="layerById.get(s.clip.id)?.filter"
             />
             <img

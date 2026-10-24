@@ -183,7 +183,31 @@ export interface Crop {
   bottom: number;
 }
 
+/** LUT 3D del proyecto aplicada a un clip. */
+export interface LutRef {
+  id: Uuid;
+  /** Mezcla con el original (0–1). */
+  intensity: number;
+}
+
+/** LUT 3D importada en el proyecto. */
+export interface LutItem {
+  id: Uuid;
+  name: string;
+  path: string;
+  relativePath?: string | null;
+}
+
+/** Tabla de una LUT tal y como la usa la exportación (RGB de 8 bits, el rojo varía más deprisa). */
+export interface LutTable {
+  size: number;
+  domainMin: [number, number, number];
+  domainMax: [number, number, number];
+  rgb: number[];
+}
+
 export interface LookData {
+  lut?: LutRef | null;
   crop?: Partial<Crop>;
   blend?: BlendMode;
   chroma?: Partial<ChromaKey> | null;
@@ -201,6 +225,7 @@ export interface LookData {
 
 /** Aspecto con todos los valores (ver `lookOf`). */
 export interface Look {
+  lut: LutRef | null;
   crop: Crop;
   blend: BlendMode;
   chroma: ChromaKey | null;
@@ -445,6 +470,7 @@ export interface Project {
   media: MediaItem[];
   bins: Bin[];
   collections: Collection[];
+  luts?: LutItem[];
   timeline: Timeline;
 }
 

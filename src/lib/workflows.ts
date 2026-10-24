@@ -412,6 +412,20 @@ async function runTool(start: () => Promise<Uuid>, title: string): Promise<void>
 export const normalizeAudio = (clipIds: Uuid[], targetLufs: number) => runTool(() => api.normalizeAudio(clipIds, targetLufs), "No se pudo normalizar el volumen");
 export const removeSilences = (clipId: Uuid, thresholdDb = -38, minSilence = 0.6) => runTool(() => api.removeSilences(clipId, thresholdDb, minSilence), "No se pudieron quitar los silencios");
 export const duckUnderVoice = (clipId: Uuid, duckDb = -12) => runTool(() => api.duckUnderVoice(clipId, duckDb), "No se pudo bajar el volumen con la voz");
+/** Pide un archivo `.cube` y lo añade a las LUT del proyecto. Devuelve su id. */
+export async function importLut(): Promise<Uuid | null> {
+  const path = await openDialog({ title: "Importar LUT", multiple: false, directory: false, filters: [{ name: "LUT 3D (.cube)", extensions: ["cube"] }] });
+  if (typeof path !== "string") return null;
+  try {
+    const r = await api.importLut(path);
+    useProject().apply(r.snapshot);
+    return r.id;
+  } catch (e) {
+    useNotices().error(e, "No se pudo importar la LUT");
+    return null;
+  }
+}
+
 export const reverseClip = (clipId: Uuid) => runTool(() => api.processClip(clipId, { kind: "reverse" }), "No se pudo invertir el clip");
 export const denoiseClip = (clipId: Uuid, strength: DenoiseStrength = "medium") =>
   runTool(() => api.processClip(clipId, { kind: "denoise", strength }), "No se pudo reducir el ruido");

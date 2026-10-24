@@ -64,8 +64,9 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
 - **Composición**: encuadre (ajustar, rellenar, estirar), posición, escala, rotación,
   volteo y opacidad; también arrastrando el clip directamente en el monitor, con imán al
   centro.
-- **Color y efectos**: doce filtros con vista previa, ajustes de brillo, contraste,
-  saturación, temperatura, matiz, tono y sepia, desenfoque y viñeta.
+- **Color y efectos**: doce filtros con vista previa, **LUT 3D** (.cube, con intensidad;
+  la misma interpolación trilineal en WebGL y en la exportación), ajustes de brillo,
+  contraste, saturación, temperatura, matiz, tono y sepia, desenfoque y viñeta.
 - **Animaciones** de entrada y salida (aparecer, deslizar, zoom, Ken Burns) y fundidos.
 - **Velocidad** de 0,1× a 16× manteniendo el tono del sonido; fundidos de sonido.
 - **Máscaras** rectangulares y elípticas con borde suavizado e inversión, y **recorte** de los bordes.
