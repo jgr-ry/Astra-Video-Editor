@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { animate, BLINDS, evalKeys, transformAt, upsertKey, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame } from "./look";
+import { animate, applyChroma, blendChannel, chromaParams, DEFAULT_CHROMA, BLINDS, evalKeys, transformAt, upsertKey, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame } from "./look";
 
 const apply = (m: number[][], rgb: [number, number, number]) => [0, 1, 2].map((i) => m[i]![0]! * rgb[0] + m[i]![1]! * rgb[1] + m[i]![2]! * rgb[2] + m[i]![4]!);
 
@@ -133,5 +133,20 @@ describe("máscaras (mismos casos que style.rs)", () => {
     expect(keys.map((k) => k.frame)).toEqual([0, 10, 20]);
     expect(upsertKey(keys, 20, 2)[2]).toEqual({ frame: 20, value: 2, ease: "hold" });
     expect(upsertKey(keys, 10, 0.7, "linear")[1]).toEqual({ frame: 10, value: 0.7, ease: "linear" });
+  });
+
+  it("modos de fusión y croma: mismos valores de referencia que el núcleo", () => {
+    // Los mismos casos están en crates/astra-core/src/timeline/style.rs.
+    expect(blendChannel("multiply", 0.8, 0.4)).toBeCloseTo(0.32, 6);
+    expect(blendChannel("screen", 0.8, 0.4)).toBeCloseTo(0.88, 6);
+    expect(blendChannel("overlay", 0.8, 0.4)).toBeCloseTo(0.76, 6);
+    expect(blendChannel("add", 0.8, 0.4)).toBe(1);
+    expect(blendChannel("difference", 0.8, 0.4)).toBeCloseTo(0.4, 6);
+    const p = chromaParams(DEFAULT_CHROMA)!;
+    expect(applyChroma(p, [0, 1, 0])[1]).toBe(0);
+    expect(applyChroma(p, [1, 1, 1])[1]).toBe(1);
+    expect(applyChroma(p, [0.8, 0.3, 0.2])).toEqual([[0.8, 0.3, 0.2], 1]);
+    expect(applyChroma(p, [0.2, 0.75, 0.2])[1]).toBeCloseTo(0.5, 5);
+    expect(chromaParams({ ...DEFAULT_CHROMA, color: "#808080" })).toBeNull();
   });
 });

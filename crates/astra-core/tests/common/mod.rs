@@ -62,6 +62,11 @@ const RECIPES: &[(&str, &[&str])] = &[
         "-f", "lavfi", "-i", "testsrc=s=320x180:r=30:d=1",
         "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast",
     ]),
+    // Pantalla verde con un recuadro blanco en el centro (clave de color).
+    ("greenscreen_2s.mp4", &[
+        "-f", "lavfi", "-i", "color=c=0x00ff00:s=320x180:r=30:d=2",
+        "-vf", "drawbox=x=120:y=60:w=80:h=60:color=white:t=fill", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast",
+    ]),
 ];
 
 static FIXTURES: OnceLock<Fixtures> = OnceLock::new();

@@ -12,7 +12,7 @@ use super::compose::Canvas;
 use super::layer::{self, Placement};
 use super::plan::{RenderPlan, VideoSegment, VisualSource};
 use super::text;
-use crate::timeline::style::{animate, transition_frame, ColorMatrix, Look};
+use crate::timeline::style::{animate, transition_frame, ChromaParams, ColorMatrix, Look};
 use crate::timeline::Frame;
 use super::presets::{audio_args, container_args, video_args, ExportFormat, Quality};
 use crate::cancel::CancelToken;
@@ -419,7 +419,10 @@ struct ActiveLayer {
     base: (f64, f64),
     /// Escala a la que se decodificó (la mayor que alcanza el clip, para que se vea nítido).
     dscale: f64,
-    /// Procesado por fotograma (vídeos): matriz de color, viñeta y máscara.
+    /// Procesado por fotograma (vídeos): clave de color, matriz de color, viñeta y máscara.
+    chroma: Option<ChromaParams>,
+    /// Desenfoque estático tras la clave (con croma no se aplica al decodificar).
+    post_blur: f64,
     matrix: Option<ColorMatrix>,
     vignette: f64,
     mask: crate::timeline::style::Mask,
@@ -454,7 +457,15 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
     };
     let blur_sigma = look.color.blur * canvas.1 as f64 * scale;
     let mask = look.mask;
+    // La clave de color va antes que todo lo demás (sobre los colores originales);
+    // por eso, con croma, el desenfoque se aplica después de la clave y no al decodificar.
+    let chroma = if matches!(seg.source, VisualSource::File { .. }) { look.chroma.as_ref().and_then(|k| k.params()) } else { None };
+    let (decode_blur, post_blur) = if chroma.is_some() { (0.0, blur_sigma) } else { (blur_sigma, 0.0) };
     let finish_still = |mut px: Vec<u8>, w: u32, h: u32| -> Vec<u8> {
+        if let Some(k) = &chroma {
+            layer::apply_chroma(&mut px, w, k);
+            layer::blur_rgba(&mut px, w, h, post_blur);
+        }
         if let Some(m) = &matrix {
             layer::apply_color(&mut px, w, m);
         }
@@ -463,18 +474,32 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
         px
     };
     let none = crate::timeline::style::Mask::default();
+    let still = |seg: VideoSegment, px: Vec<u8>, w: u32, h: u32, base: (f64, f64)| ActiveLayer {
+        seg,
+        source: LayerSource::Still(px),
+        w,
+        h,
+        base,
+        dscale: scale,
+        chroma: None,
+        post_blur: 0.0,
+        matrix: None,
+        vignette: 0.0,
+        mask: none,
+        scratch: Vec::new(),
+    };
     match &seg.source {
         VisualSource::File { path, is_image, display } => {
             let base = layer::fit_size(*display, canvas, look.fit);
             let (w, h) = decoded(base);
             if *is_image {
-                let px = decode_still(tools, path, w, h, &look, blur_sigma, cancel)?;
+                let px = decode_still(tools, path, w, h, &look, decode_blur, cancel)?;
                 let px = finish_still(px, w, h);
-                Ok(ActiveLayer { seg, source: LayerSource::Still(px), w, h, base, dscale: scale, matrix: None, vignette: 0.0, mask: none, scratch: Vec::new() })
+                Ok(still(seg, px, w, h, base))
             } else {
                 let path = path.clone();
-                let stream = FrameStream::spawn(tools, &path, &seg, (w, h), rate, blur_sigma)?;
-                Ok(ActiveLayer { seg, source: LayerSource::Stream(stream), w, h, base, dscale: scale, matrix, vignette, mask, scratch: Vec::new() })
+                let stream = FrameStream::spawn(tools, &path, &seg, (w, h), rate, decode_blur)?;
+                Ok(ActiveLayer { seg, source: LayerSource::Stream(stream), w, h, base, dscale: scale, chroma, post_blur, matrix, vignette, mask, scratch: Vec::new() })
             }
         }
         VisualSource::Text(spec) => {
@@ -486,7 +511,7 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
             layer::blur_rgba(&mut px, w, h, blur_sigma);
             let px = finish_still(px, w, h);
             let base = (w as f64 / scale, h as f64 / scale);
-            Ok(ActiveLayer { seg, source: LayerSource::Still(px), w, h, base, dscale: scale, matrix: None, vignette: 0.0, mask: none, scratch: Vec::new() })
+            Ok(still(seg, px, w, h, base))
         }
     }
 }
@@ -549,12 +574,13 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
         clip,
         circle,
         polys,
+        blend: look.blend,
     };
     // Desenfoque de la transición, en píxeles de la capa decodificada (como el estático).
     let tr_blur = (blur_out * blur_out + blur_in * blur_in).sqrt();
     let sigma = tr_blur * ch * layer.dscale;
     let (w, h) = (layer.w, layer.h);
-    let ActiveLayer { source, matrix, vignette, mask, scratch, .. } = layer;
+    let ActiveLayer { source, chroma, post_blur, matrix, vignette, mask, scratch, .. } = layer;
     if opacity > 0.0 {
         match source {
             LayerSource::Still(px) => {
@@ -569,9 +595,13 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
             }
             LayerSource::Stream(stream) => {
                 let px = stream.next(cancel)?;
-                if matrix.is_some() || *vignette > 0.0 || !mask.is_none() || sigma >= 0.3 {
+                if chroma.is_some() || matrix.is_some() || *vignette > 0.0 || !mask.is_none() || sigma >= 0.3 {
                     scratch.clear();
                     scratch.extend_from_slice(px);
+                    if let Some(k) = chroma {
+                        layer::apply_chroma(scratch, w, k);
+                        layer::blur_rgba(scratch, w, h, *post_blur);
+                    }
                     if let Some(m) = matrix {
                         layer::apply_color(scratch, w, m);
                     }

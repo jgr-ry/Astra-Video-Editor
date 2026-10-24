@@ -664,6 +664,130 @@ pub fn inside_polygons(polys: &[Polygon], x: f64, y: f64) -> bool {
     })
 }
 
+/// Cómo se mezcla un clip con lo que tiene debajo (como `mix-blend-mode` de CSS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum BlendMode {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    /// Suma (`plus-lighter`): ideal para destellos y luces sobre fondo negro.
+    Add,
+    Difference,
+    SoftLight,
+}
+
+impl BlendMode {
+    /// Resultado de la mezcla de un canal (0–1) de fondo `b` y de la capa `s`
+    /// (fórmulas de la especificación Compositing and Blending de W3C).
+    pub fn blend(self, b: f32, s: f32) -> f32 {
+        match self {
+            BlendMode::Normal => s,
+            BlendMode::Multiply => b * s,
+            BlendMode::Screen => b + s - b * s,
+            BlendMode::Overlay => {
+                if b <= 0.5 {
+                    2.0 * b * s
+                } else {
+                    let t = 2.0 * b - 1.0;
+                    t + s - t * s
+                }
+            }
+            BlendMode::Darken => b.min(s),
+            BlendMode::Lighten => b.max(s),
+            BlendMode::Add => (b + s).min(1.0),
+            BlendMode::Difference => (b - s).abs(),
+            BlendMode::SoftLight => {
+                if s <= 0.5 {
+                    b - (1.0 - 2.0 * s) * b * (1.0 - b)
+                } else {
+                    let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { b.sqrt() };
+                    b + (2.0 * s - 1.0) * (d - b)
+                }
+            }
+        }
+    }
+}
+
+/// Clave de color (croma): hace transparente un color de fondo (verde, azul…).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChromaKey {
+    /// Color que se quita, `#rrggbb`.
+    pub color: String,
+    /// Cuánto se parece un píxel al color para quitarlo del todo (0–1).
+    pub similarity: f64,
+    /// Ancho del borde suave (0–1).
+    pub softness: f64,
+    /// Cuánto se quita del reflejo del color en el sujeto (0–1).
+    pub spill: f64,
+}
+
+impl Default for ChromaKey {
+    fn default() -> Self {
+        Self { color: "#00ff00".into(), similarity: 0.4, softness: 0.1, spill: 0.5 }
+    }
+}
+
+/// Valores precalculados de una clave de color (los mismos que usa el sombreador de la vista previa).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChromaParams {
+    /// `score = w · rgb` vale 1 en el color clave y 0 en los grises.
+    pub w: [f32; 3],
+    /// Dirección en la que se quita el reflejo.
+    pub u: [f32; 3],
+    /// Por encima de `lo` el píxel es transparente; el borde mide `soft`.
+    pub lo: f32,
+    pub soft: f32,
+    pub spill: f32,
+}
+
+/// `#rrggbb` → (r, g, b) en 0–1.
+pub fn parse_hex(c: &str) -> Option<[f64; 3]> {
+    let h = c.strip_prefix('#')?;
+    if h.len() != 6 || !h.is_ascii() {
+        return None;
+    }
+    let v = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok().map(|x| x as f64 / 255.0);
+    Some([v(0)?, v(2)?, v(4)?])
+}
+
+impl ChromaKey {
+    /// Parámetros de la clave, o `None` si el color no sirve (un gris no tiene croma que quitar).
+    pub fn params(&self) -> Option<ChromaParams> {
+        let k = parse_hex(&self.color)?;
+        let mean = (k[0] + k[1] + k[2]) / 3.0;
+        let d = [k[0] - mean, k[1] - mean, k[2] - mean];
+        let norm = d[0] * k[0] + d[1] * k[1] + d[2] * k[2];
+        if norm < 0.01 {
+            return None;
+        }
+        Some(ChromaParams {
+            w: [(d[0] / norm) as f32, (d[1] / norm) as f32, (d[2] / norm) as f32],
+            u: [d[0] as f32, d[1] as f32, d[2] as f32],
+            lo: (1.0 - self.similarity.clamp(0.0, 1.0)) as f32,
+            soft: self.softness.clamp(0.005, 1.0) as f32,
+            spill: self.spill.clamp(0.0, 1.0) as f32,
+        })
+    }
+}
+
+impl ChromaParams {
+    /// Aplica la clave a un píxel (0–1, sin premultiplicar): devuelve el color sin
+    /// reflejo y la opacidad que deja la clave (a multiplicar por la del píxel).
+    pub fn apply(&self, rgb: [f32; 3]) -> ([f32; 3], f32) {
+        let score = self.w[0] * rgb[0] + self.w[1] * rgb[1] + self.w[2] * rgb[2];
+        let alpha = ((self.lo - score) / self.soft).clamp(0.0, 1.0);
+        let k = self.spill * score.max(0.0);
+        let out = [(rgb[0] - k * self.u[0]).clamp(0.0, 1.0), (rgb[1] - k * self.u[1]).clamp(0.0, 1.0), (rgb[2] - k * self.u[2]).clamp(0.0, 1.0)];
+        (out, alpha)
+    }
+}
+
 /// Cómo se llega desde un fotograma clave al siguiente.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -900,6 +1024,10 @@ pub struct Look {
     pub mask: Mask,
     #[serde(skip_serializing_if = "Keyframes::is_empty")]
     pub keyframes: Keyframes,
+    #[serde(skip_serializing_if = "is_default")]
+    pub blend: BlendMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chroma: Option<ChromaKey>,
 }
 
 fn is_one(v: &f64) -> bool {
@@ -923,6 +1051,8 @@ impl Default for Look {
             anim_out: Animation::default(),
             mask: Mask::default(),
             keyframes: Keyframes::default(),
+            blend: BlendMode::Normal,
+            chroma: None,
         }
     }
 }
@@ -964,6 +1094,11 @@ impl Look {
             && ok(c.vignette, 0.0, 1.0))
         {
             return Err("Un ajuste de color está fuera de rango.".into());
+        }
+        if let Some(k) = &self.chroma {
+            if !(ok(k.similarity, 0.0, 1.0) && ok(k.softness, 0.0, 1.0) && ok(k.spill, 0.0, 1.0)) || parse_hex(&k.color).is_none() {
+                return Err("La clave de color no es válida.".into());
+            }
         }
         self.keyframes.validate()
     }
@@ -1150,6 +1285,40 @@ mod tests {
         assert_eq!(k.x[1].frame, 10);
         let json = serde_json::to_string(&k).unwrap();
         assert_eq!(json, r#"{"x":[{"frame":0,"value":0.5,"ease":"linear"},{"frame":10,"value":1.0,"ease":"linear"}]}"#);
+    }
+
+    #[test]
+    fn blend_modes_match_the_css_formulas() {
+        // Los mismos casos están en src/lib/look.test.ts.
+        let (b, s) = (0.8f32, 0.4f32);
+        let near = |a: f32, e: f32| (a - e).abs() < 1e-6;
+        assert!(near(BlendMode::Multiply.blend(b, s), 0.32));
+        assert!(near(BlendMode::Screen.blend(b, s), 0.88));
+        assert!(near(BlendMode::Overlay.blend(b, s), 0.76));
+        assert!(near(BlendMode::Add.blend(b, s), 1.0));
+        assert!(near(BlendMode::Difference.blend(b, s), 0.4));
+        assert!(near(BlendMode::SoftLight.blend(0.2, 0.8), 0.2 + 0.6 * (((16.0 * 0.2 - 12.0) * 0.2 + 4.0) * 0.2 - 0.2)));
+    }
+
+    #[test]
+    fn chroma_key_removes_the_key_color_and_keeps_the_rest() {
+        // Los mismos casos están en src/lib/look.test.ts.
+        let p = ChromaKey::default().params().unwrap();
+        let (_, a) = p.apply([0.0, 1.0, 0.0]);
+        assert_eq!(a, 0.0, "verde puro: transparente");
+        let (_, a) = p.apply([1.0, 1.0, 1.0]);
+        assert_eq!(a, 1.0, "blanco: opaco");
+        let (rgb, a) = p.apply([0.8, 0.3, 0.2]);
+        assert_eq!(a, 1.0, "piel: opaca");
+        assert_eq!(rgb, [0.8, 0.3, 0.2], "sin verde de más, el color no cambia");
+        // Un sujeto con reflejo verde pierde parte del verde.
+        let (rgb, a) = p.apply([0.5, 0.6, 0.5]);
+        assert_eq!(a, 1.0);
+        assert!(rgb[1] < 0.6 && rgb[0] > 0.5, "{rgb:?}");
+        // En el borde suave, opacidad intermedia: score = 0,55 con lo = 0,6 y soft = 0,1.
+        let (_, a) = p.apply([0.2, 0.75, 0.2]);
+        assert!((a - 0.5).abs() < 1e-5, "{a}");
+        assert!(ChromaKey { color: "#808080".into(), ..Default::default() }.params().is_none(), "un gris no sirve");
     }
 
     #[test]

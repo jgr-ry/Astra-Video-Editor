@@ -6,7 +6,7 @@ import { useProject } from "@/stores/project";
 import { usePlayback } from "@/stores/playback";
 import { useJobs } from "@/stores/jobs";
 import { audibleClipsAt, audioFadeGain, clipEnd, mediaIdOf, sourceSecondsAt, textOf, visualItems, windowProgress, type VisualItem } from "@/lib/timeline";
-import { animate, colorMatrix, evalKeys, fitSize, hasColor, lookOf, maskImage, matrixValues, mergeLook, opacityAt, polygonsPath, transformAt, transitionFrame } from "@/lib/look";
+import { animate, BLEND_CSS, chromaParams, colorMatrix, evalKeys, fitSize, hasColor, lookOf, maskImage, matrixValues, mergeLook, opacityAt, polygonsPath, transformAt, transitionFrame } from "@/lib/look";
 import { displaySize } from "@/lib/format";
 import { textPreview } from "@/lib/textPreviews";
 import { mediaErrorReason, pickSource } from "@/lib/mediaSource";
@@ -16,6 +16,7 @@ import * as flows from "@/lib/workflows";
 import type { Clip, MediaItem, Uuid } from "@/lib/types";
 import TransformOverlay from "./TransformOverlay.vue";
 import PooledMedia from "./PooledMedia.vue";
+import KeyedImage from "./KeyedImage.vue";
 import type { LayerView, Slot } from "./programTypes";
 
 // Reproduce la línea de tiempo. Cada clip visible (o que suena) tiene su propio
@@ -211,6 +212,8 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
     dip,
     textUrl,
     maskUrl: maskImage(look.mask, base[0] / base[1]),
+    blend: look.blend === "normal" ? undefined : (BLEND_CSS[look.blend] as LayerView["blend"]),
+    chroma: slot.kind !== "text" && look.chroma ? chromaParams(look.chroma) : null,
   };
 }
 
@@ -417,7 +420,7 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
           class="clipbox"
           :class="{ shown: layerById.has(s.clip.id) }"
           :data-clip="s.clip.id"
-          :style="{ zIndex: layerById.get(s.clip.id)?.z ?? 0, clipPath: layerById.get(s.clip.id)?.clipPath }"
+          :style="{ zIndex: layerById.get(s.clip.id)?.z ?? 0, clipPath: layerById.get(s.clip.id)?.clipPath, mixBlendMode: layerById.get(s.clip.id)?.blend }"
         >
           <div class="layer" :style="layerStyle(s.clip.id)">
             <PooledMedia
@@ -425,9 +428,16 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
               kind="video"
               :src="s.src"
               :filter="layerById.get(s.clip.id)?.filter"
+              :chroma="layerById.get(s.clip.id)?.chroma"
               :bind-el="(el) => bind(s.clip.id, el)"
               @loadedmetadata="onLoaded"
               @error="onError(s, $event)"
+            />
+            <KeyedImage
+              v-else-if="s.kind === 'image' && s.src && layerById.get(s.clip.id)?.chroma"
+              :src="s.src"
+              :params="layerById.get(s.clip.id)!.chroma!"
+              :filter="layerById.get(s.clip.id)?.filter"
             />
             <img
               v-else-if="s.kind === 'image' && s.src"

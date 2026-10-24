@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { ChevronLeft, ChevronRight, FlipHorizontal2, FlipVertical2, RotateCcw } from "@lucide/vue";
-import type { AnimKind, Clip, Ease, KeyProp, LookData, MaskShape, Track } from "@/lib/types";
-import { ANIMATIONS, DEFAULT_MASK, keyAt, lookOf, NEUTRAL_TRANSFORM, opacityAt, transformAt, upsertKey } from "@/lib/look";
+import type { AnimKind, BlendMode, ChromaKey, Clip, Ease, KeyProp, LookData, MaskShape, Track } from "@/lib/types";
+import { ANIMATIONS, BLEND_MODES, chromaParams, DEFAULT_CHROMA, DEFAULT_MASK, keyAt, lookOf, NEUTRAL_TRANSFORM, opacityAt, transformAt, upsertKey } from "@/lib/look";
 import { mediaIdOf, textOf } from "@/lib/timeline";
 import { formatTimecode } from "@/lib/timecode";
 import { useTimeline } from "@/stores/timeline";
@@ -104,6 +104,24 @@ function setMaskShape(shape: MaskShape) {
 }
 const previewMask = (p: Partial<typeof DEFAULT_MASK>) => preview({ mask: p });
 const commitMask = (p: Partial<typeof DEFAULT_MASK>) => commit({ mask: p }, "Máscara");
+
+// --- Fusión y clave de color ---
+const chroma = computed(() => look.value.chroma);
+const CHROMA_PRESETS = [
+  { label: "Verde", color: "#00ff00" },
+  { label: "Azul", color: "#0047bb" },
+];
+function setChroma(on: boolean) {
+  if (on) void commit({ chroma: { ...DEFAULT_CHROMA } }, "Quitar fondo de color");
+  else void commit({ chroma: null }, "Quitar la clave de color");
+}
+const previewChroma = (p: Partial<ChromaKey>) => preview({ chroma: p });
+const commitChroma = (p: Partial<ChromaKey>) => commit({ chroma: p }, "Clave de color");
+function pickChromaColor(color: string) {
+  if (!chromaParams({ ...DEFAULT_CHROMA, color })) return; // un gris no tiene color que quitar
+  void commitChroma({ color });
+}
+const chromaGray = computed(() => !!chroma.value && !chromaParams(chroma.value));
 
 const transformChanged = computed(() => JSON.stringify(look.value.transform) !== JSON.stringify(NEUTRAL_TRANSFORM) || look.value.opacity !== 1 || animated.value);
 function resetComposition() {
@@ -234,6 +252,53 @@ function resetComposition() {
         </div>
       </div>
       <p class="hint faint">También puedes arrastrar el clip en el monitor, y tirar de sus esquinas o del círculo superior. Pulsa el rombo de una propiedad para animarla: cada cambio en otro punto del clip crea un fotograma clave.</p>
+    </section>
+
+    <section class="group">
+      <h3>Fusión</h3>
+      <div class="row">
+        <span class="row-label">Modo</span>
+        <select
+          class="select"
+          aria-label="Modo de fusión"
+          title="Cómo se mezcla el clip con lo que tiene debajo"
+          :value="look.blend"
+          @change="commit({ blend: ($event.target as HTMLSelectElement).value as BlendMode }, 'Modo de fusión')"
+        >
+          <option v-for="b in BLEND_MODES" :key="b.mode" :value="b.mode">{{ b.label }}</option>
+        </select>
+      </div>
+      <template v-if="!isText">
+        <label class="row">
+          <span class="row-label">Croma</span>
+          <span class="chroma-toggle">
+            <input type="checkbox" class="switch" :checked="!!chroma" aria-label="Quitar un fondo de color (croma)" @change="setChroma(($event.target as HTMLInputElement).checked)" />
+            <span class="faint">Quitar un fondo verde o azul</span>
+          </span>
+        </label>
+        <template v-if="chroma">
+          <div class="row">
+            <span class="row-label">Color</span>
+            <div class="chroma-colors">
+              <button
+                v-for="p in CHROMA_PRESETS"
+                :key="p.color"
+                type="button"
+                class="btn small"
+                :aria-pressed="chroma.color.toLowerCase() === p.color"
+                @click="pickChromaColor(p.color)"
+              >
+                <span class="swatch" :style="{ background: p.color }" />{{ p.label }}
+              </button>
+              <input type="color" class="color-input" :value="chroma.color" aria-label="Elegir el color que se quita" title="Elegir otro color" @change="pickChromaColor(($event.target as HTMLInputElement).value)" />
+            </div>
+          </div>
+          <p v-if="chromaGray" class="hint bad">Ese color es gris: elige uno con color (verde, azul…).</p>
+          <SliderField label="Tolerancia" :model-value="chroma.similarity" :min="0" :max="1" :step="0.01" :neutral="DEFAULT_CHROMA.similarity" :to-display="(v) => v * 100" :from-display="(v) => v / 100" unit=" %" @preview="(v) => previewChroma({ similarity: v })" @commit="(v) => commitChroma({ similarity: v })" />
+          <SliderField label="Borde suave" :model-value="chroma.softness" :min="0" :max="0.5" :step="0.01" :neutral="DEFAULT_CHROMA.softness" :to-display="(v) => v * 100" :from-display="(v) => v / 100" unit=" %" @preview="(v) => previewChroma({ softness: v })" @commit="(v) => commitChroma({ softness: v })" />
+          <SliderField label="Quitar reflejo" :model-value="chroma.spill" :min="0" :max="1" :step="0.01" :neutral="DEFAULT_CHROMA.spill" :to-display="(v) => v * 100" :from-display="(v) => v / 100" unit=" %" @preview="(v) => previewChroma({ spill: v })" @commit="(v) => commitChroma({ spill: v })" />
+        </template>
+      </template>
     </section>
 
     <section class="group">
@@ -420,6 +485,48 @@ h3 {
 .select {
   height: 26px;
   font-size: var(--fs-12);
+}
+
+.chroma-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chroma-colors {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chroma-colors .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.chroma-colors .btn[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.3);
+}
+
+.color-input {
+  width: 30px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.hint.bad {
+  color: var(--danger, #ff6b6b);
 }
 
 .keys-nav {

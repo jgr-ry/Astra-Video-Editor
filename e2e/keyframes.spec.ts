@@ -94,3 +94,24 @@ test("Escape cancela el arrastre de un clip", async ({ page }) => {
   const v = await videoTrack();
   expect(v.clips.map((c) => c.start)).toEqual([0, 120]);
 });
+
+test("modo de fusión y clave de color en el monitor", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  await page.locator(".row.video .clip").first().click();
+  await seekTo(page, 0.5);
+  const inspector = page.locator(".inspector");
+  await inspector.getByRole("tab", { name: "Vídeo" }).click();
+  await inspector.getByRole("combobox", { name: "Modo de fusión" }).selectOption("multiply");
+  await expect.poll(async () => (await videoTrack()).clips[0]!.look?.blend).toBe("multiply");
+  await expect(page.locator(".program .clipbox.shown")).toHaveCSS("mix-blend-mode", "multiply");
+  await inspector.getByRole("checkbox", { name: "Quitar un fondo de color (croma)" }).check();
+  await expect.poll(async () => (await videoTrack()).clips[0]!.look?.chroma?.color).toBe("#00ff00");
+  // El vídeo se dibuja en un lienzo WebGL con la clave aplicada.
+  await expect(page.locator(".program .clipbox.shown canvas.chroma")).toHaveCount(1);
+  await inspector.getByRole("button", { name: "Azul" }).click();
+  await expect.poll(async () => (await videoTrack()).clips[0]!.look?.chroma?.color).toBe("#0047bb");
+  await page.screenshot({ path: resolve(SHOTS, "chroma.png") });
+  await inspector.getByRole("checkbox", { name: "Quitar un fondo de color (croma)" }).uncheck();
+  await expect.poll(async () => (await videoTrack()).clips[0]!.look?.chroma ?? null).toBeNull();
+  await expect(page.locator(".program canvas.chroma")).toHaveCount(0);
+});

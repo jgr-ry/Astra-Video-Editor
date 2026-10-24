@@ -163,7 +163,19 @@ export interface Key {
 export type KeyProp = "x" | "y" | "scale" | "rotation" | "opacity" | "volume";
 export type Keyframes = Record<KeyProp, Key[]>;
 
+export type BlendMode = "normal" | "multiply" | "screen" | "overlay" | "darken" | "lighten" | "add" | "difference" | "softLight";
+
+/** Clave de color (croma). */
+export interface ChromaKey {
+  color: string;
+  similarity: number;
+  softness: number;
+  spill: number;
+}
+
 export interface LookData {
+  blend?: BlendMode;
+  chroma?: Partial<ChromaKey> | null;
   keyframes?: Partial<Keyframes>;
   fit?: Fit;
   transform?: Partial<Transform>;
@@ -178,6 +190,8 @@ export interface LookData {
 
 /** Aspecto con todos los valores (ver `lookOf`). */
 export interface Look {
+  blend: BlendMode;
+  chroma: ChromaKey | null;
   keyframes: Keyframes;
   fit: Fit;
   transform: Transform;

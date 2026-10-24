@@ -5,7 +5,7 @@
 //! `clip-path`) y SVG (`feColorMatrix`, `feGaussianBlur`) sobre cada elemento.
 
 use super::compose::Canvas;
-use crate::timeline::style::{inside_polygons, ColorMatrix, Fit, Polygon};
+use crate::timeline::style::{inside_polygons, BlendMode, ChromaParams, ColorMatrix, Fit, Polygon};
 
 /// Tamaño (en píxeles del lienzo) del encuadre de un medio de tamaño `src`.
 pub fn fit_size(src: (u32, u32), canvas: (u32, u32), fit: Fit) -> (f64, f64) {
@@ -69,6 +69,20 @@ pub fn apply_color(buf: &mut [u8], width: u32, m: &ColorMatrix) {
                 let v = t[i][0][r] + t[i][1][g] + t[i][2][b] + off[i];
                 px[i] = v.round().clamp(0.0, 255.0) as u8;
             }
+        }
+    });
+}
+
+/// Clave de color: quita el color clave (alfa) y su reflejo en el sujeto.
+pub fn apply_chroma(buf: &mut [u8], width: u32, key: &ChromaParams) {
+    parallel_rows(buf, width as usize * 4, |_, row| {
+        for px in row.chunks_exact_mut(4) {
+            let rgb = [px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0];
+            let (out, a) = key.apply(rgb);
+            for c in 0..3 {
+                px[c] = (out[c] * 255.0).round() as u8;
+            }
+            px[3] = (px[3] as f32 * a).round() as u8;
         }
     });
 }
@@ -181,6 +195,8 @@ pub struct Placement {
     pub circle: Option<(f64, f64, f64)>,
     /// Solo dentro de la unión de estos polígonos (en píxeles del lienzo); vacío = nada.
     pub polys: Option<Vec<Polygon>>,
+    /// Modo de fusión con lo que hay debajo.
+    pub blend: BlendMode,
 }
 
 /// Dibuja `src` (RGBA de `sw`×`sh`) en el lienzo según `p`.
@@ -198,7 +214,8 @@ pub fn draw(canvas: &mut Canvas, src: &[u8], sw: u32, sh: u32, p: &Placement) {
         && (y0f - y0f.round()).abs() < 0.01
         && p.clip.is_none()
         && p.circle.is_none()
-        && p.polys.is_none();
+        && p.polys.is_none()
+        && p.blend == BlendMode::Normal;
     if exact {
         canvas.draw(src, sw, sh, x0f.round() as i32, y0f.round() as i32, p.opacity as f32);
         return;
@@ -304,9 +321,29 @@ pub fn draw(canvas: &mut Canvas, src: &[u8], sw: u32, sh: u32, p: &Placement) {
             let d = &mut row[x * 4..x * 4 + 4];
             let ia = 1.0 - a;
             let inv = if s[3] > 0.0 { 1.0 / s[3] } else { 0.0 };
-            for c in 0..3 {
-                let v = s[c] * inv * a + d[c] as f32 * ia;
-                d[c] = v.round().clamp(0.0, 255.0) as u8;
+            match p.blend {
+                BlendMode::Normal => {
+                    for c in 0..3 {
+                        let v = s[c] * inv * a + d[c] as f32 * ia;
+                        d[c] = v.round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+                // Suma (`plus-lighter`): fondo + capa × opacidad.
+                BlendMode::Add => {
+                    for c in 0..3 {
+                        let v = d[c] as f32 + s[c] * inv * a;
+                        d[c] = v.round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+                mode => {
+                    // El fondo es opaco: resultado = mezcla × opacidad + fondo × (1 − opacidad).
+                    for c in 0..3 {
+                        let b = d[c] as f32 / 255.0;
+                        let m = mode.blend(b, (s[c] * inv / 255.0).clamp(0.0, 1.0));
+                        let v = (m * a + b * ia) * 255.0;
+                        d[c] = v.round().clamp(0.0, 255.0) as u8;
+                    }
+                }
             }
             d[3] = 255;
         }
@@ -375,6 +412,12 @@ mod tests {
         let mut c = Canvas::new(8, 8);
         draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 8.0, h: 8.0, opacity: 1.0, polys: Some(vec![]), ..Default::default() });
         assert_eq!(at(&c, 4, 4)[0], 0);
+        // Multiplicar: blanco sobre gris deja el gris; negro lo oscurece del todo.
+        let mut c = Canvas::new(2, 1);
+        fill(&mut c, 0.5, 1.0);
+        let px = vec![255u8, 255, 255, 255, 0, 0, 0, 255];
+        draw(&mut c, &px, 2, 1, &Placement { cx: 1.0, cy: 0.5, w: 2.0, h: 1.0, opacity: 1.0, blend: BlendMode::Multiply, ..Default::default() });
+        assert_eq!((at(&c, 0, 0)[0], at(&c, 1, 0)[0]), (128, 0));
     }
 
     #[test]

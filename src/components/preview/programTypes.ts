@@ -1,4 +1,5 @@
 import type { VisualItem } from "@/lib/timeline";
+import type { ChromaParams } from "@/lib/look";
 import type { Clip, Look, Transform, Uuid } from "@/lib/types";
 
 /** Elemento del monitor de programa para un clip (activo o precargado). */
@@ -43,4 +44,8 @@ export interface LayerView {
   textUrl: string | null;
   /** Imagen de la máscara (`mask-image`), si la hay. */
   maskUrl: string | null;
+  /** `mix-blend-mode` (si no es el normal). */
+  blend: import("vue").CSSProperties["mixBlendMode"];
+  /** Clave de color, si la hay. */
+  chroma: ChromaParams | null;
 }

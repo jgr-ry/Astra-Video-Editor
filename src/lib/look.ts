@@ -2,7 +2,7 @@
 // la exportación (crates/astra-core/src/timeline/style.rs y render/layer.rs);
 // las pruebas de ambos lados comparten valores de referencia.
 
-import type { Animation, AnimKind, ColorAdjust, Ease, Fit, Key, KeyProp, Keyframes, Look, LookData, Mask, TextSpec, Transform, TransitionKind } from "./types";
+import type { Animation, AnimKind, BlendMode, ChromaKey, ColorAdjust, Ease, Fit, Key, KeyProp, Keyframes, Look, LookData, Mask, TextSpec, Transform, TransitionKind } from "./types";
 
 export const NEUTRAL_TRANSFORM: Transform = { x: 0, y: 0, scale: 1, rotation: 0, flipH: false, flipV: false };
 export const NEUTRAL_COLOR: ColorAdjust = { brightness: 1, contrast: 1, saturation: 1, temperature: 0, tint: 0, hue: 0, sepia: 0, blur: 0, vignette: 0 };
@@ -19,6 +19,100 @@ export function mergeLook(base: LookData | undefined, patch: LookData): LookData
   return out;
 }
 
+export const DEFAULT_CHROMA: ChromaKey = { color: "#00ff00", similarity: 0.4, softness: 0.1, spill: 0.5 };
+
+// --- Modos de fusión y clave de color (iguales que en timeline/style.rs) ----------
+
+/** Valor de `mix-blend-mode` de CSS para cada modo. */
+export const BLEND_CSS: Record<BlendMode, string> = {
+  normal: "normal",
+  multiply: "multiply",
+  screen: "screen",
+  overlay: "overlay",
+  darken: "darken",
+  lighten: "lighten",
+  add: "plus-lighter",
+  difference: "difference",
+  softLight: "soft-light",
+};
+
+export const BLEND_MODES: Array<{ mode: BlendMode; label: string }> = [
+  { mode: "normal", label: "Normal" },
+  { mode: "multiply", label: "Multiplicar" },
+  { mode: "screen", label: "Trama" },
+  { mode: "overlay", label: "Superponer" },
+  { mode: "softLight", label: "Luz suave" },
+  { mode: "darken", label: "Oscurecer" },
+  { mode: "lighten", label: "Aclarar" },
+  { mode: "add", label: "Sumar (luces)" },
+  { mode: "difference", label: "Diferencia" },
+];
+
+/** Mezcla de un canal (0–1) de fondo `b` y capa `s` (`BlendMode::blend`). */
+export function blendChannel(mode: BlendMode, b: number, s: number): number {
+  switch (mode) {
+    case "normal":
+      return s;
+    case "multiply":
+      return b * s;
+    case "screen":
+      return b + s - b * s;
+    case "overlay":
+      return b <= 0.5 ? 2 * b * s : 2 * b - 1 + s - (2 * b - 1) * s;
+    case "darken":
+      return Math.min(b, s);
+    case "lighten":
+      return Math.max(b, s);
+    case "add":
+      return Math.min(1, b + s);
+    case "difference":
+      return Math.abs(b - s);
+    case "softLight": {
+      if (s <= 0.5) return b - (1 - 2 * s) * b * (1 - b);
+      const d = b <= 0.25 ? ((16 * b - 12) * b + 4) * b : Math.sqrt(b);
+      return b + (2 * s - 1) * (d - b);
+    }
+  }
+}
+
+export function parseHex(c: string): [number, number, number] | null {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(c);
+  return m ? [parseInt(m[1]!, 16) / 255, parseInt(m[2]!, 16) / 255, parseInt(m[3]!, 16) / 255] : null;
+}
+
+/** Parámetros de la clave (`ChromaKey::params`), o `null` si el color es gris. */
+export interface ChromaParams {
+  w: [number, number, number];
+  u: [number, number, number];
+  lo: number;
+  soft: number;
+  spill: number;
+}
+
+export function chromaParams(k: ChromaKey): ChromaParams | null {
+  const c = parseHex(k.color);
+  if (!c) return null;
+  const mean = (c[0] + c[1] + c[2]) / 3;
+  const d: [number, number, number] = [c[0] - mean, c[1] - mean, c[2] - mean];
+  const norm = d[0] * c[0] + d[1] * c[1] + d[2] * c[2];
+  if (norm < 0.01) return null;
+  return {
+    w: [d[0] / norm, d[1] / norm, d[2] / norm],
+    u: d,
+    lo: 1 - clamp(k.similarity, 0, 1),
+    soft: clamp(k.softness, 0.005, 1),
+    spill: clamp(k.spill, 0, 1),
+  };
+}
+
+/** Aplica la clave a un color (0–1): devuelve el color sin reflejo y la opacidad que deja. */
+export function applyChroma(p: ChromaParams, rgb: [number, number, number]): [[number, number, number], number] {
+  const score = p.w[0] * rgb[0] + p.w[1] * rgb[1] + p.w[2] * rgb[2];
+  const alpha = clamp((p.lo - score) / p.soft, 0, 1);
+  const k = p.spill * Math.max(0, score);
+  return [[clamp(rgb[0] - k * p.u[0], 0, 1), clamp(rgb[1] - k * p.u[1], 0, 1), clamp(rgb[2] - k * p.u[2], 0, 1)], alpha];
+}
+
 export const KEY_PROPS: KeyProp[] = ["x", "y", "scale", "rotation", "opacity", "volume"];
 
 const noKeys = (): Keyframes => ({ x: [], y: [], scale: [], rotation: [], opacity: [], volume: [] });
@@ -26,6 +120,8 @@ const noKeys = (): Keyframes => ({ x: [], y: [], scale: [], rotation: [], opacit
 /** Aspecto completo a partir de lo que guarda el proyecto (que omite lo neutro). */
 export function lookOf(d: LookData | undefined): Look {
   return {
+    blend: d?.blend ?? "normal",
+    chroma: d?.chroma ? { ...DEFAULT_CHROMA, ...d.chroma } : null,
     keyframes: { ...noKeys(), ...d?.keyframes },
     fit: d?.fit ?? "contain",
     transform: { ...NEUTRAL_TRANSFORM, ...d?.transform },

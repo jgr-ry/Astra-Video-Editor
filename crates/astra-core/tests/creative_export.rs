@@ -235,3 +235,30 @@ fn webm_and_mp3_export_from_a_44k_project() {
         assert_eq!(info.state, JobState::Succeeded, "{format:?}: {info:?}");
     }
 }
+
+#[test]
+fn chroma_key_and_blend_modes_are_exported() {
+    let (env, ids) = setup(&["red_2s.mp4", "greenscreen_2s.mp4", "blue_2s.mp4"]);
+    let up = |id: Uuid| {
+        env.editor.timeline_edit(TimelineOp::MoveClips { clip_ids: vec![id], delta: 0, track_shift: 1, shift_kind: astra_core::timeline::TrackKind::Video }).unwrap();
+    };
+    // La pantalla verde (con clave de color) y el azul (en «multiplicar») van en la pista de encima.
+    let top = add(&env, ids[1], 0, Some(30), None);
+    env.editor.timeline_edit(TimelineOp::UpdateLook { clip_ids: vec![top], patch: json!({ "chroma": { "color": "#00ff00" } }), label: None }).unwrap();
+    up(top);
+    let mul = add(&env, ids[2], 30, Some(30), None);
+    env.editor.timeline_edit(TimelineOp::UpdateLook { clip_ids: vec![mul], patch: json!({ "blend": "multiply" }), label: None }).unwrap();
+    up(mul);
+    // Debajo, rojo todo el rato.
+    add(&env, ids[0], 0, Some(30), None);
+    add(&env, ids[0], 30, Some(30), None);
+    let out = export(&env, ExportFormat::Mp4H264);
+    let f = frame(&out, 15);
+    // El verde desaparece (se ve el rojo de debajo) y el recuadro blanco se queda.
+    assert!(near(px(&f, 20, 20), RED, 20), "fondo: {:?}", px(&f, 20, 20));
+    assert!(near(px(&f, 160, 90), [255, 255, 255], 20), "sujeto: {:?}", px(&f, 160, 90));
+    // Multiplicar: rojo × azul (fórmula de CSS).
+    let m = px(&frame(&out, 45), 160, 90);
+    let expect = [RED[0] * BLUE[0] / 255, RED[1] * BLUE[1] / 255, RED[2] * BLUE[2] / 255];
+    assert!(near(m, expect, 12), "{m:?} frente a {expect:?}");
+}
