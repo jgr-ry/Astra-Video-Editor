@@ -103,6 +103,8 @@ pub struct AudioSegment {
     pub volume_keys: Vec<crate::timeline::style::Key>,
     /// Volumen de la pista (se multiplica por el del clip).
     pub track_gain: f64,
+    /// Ecualización del clip.
+    pub eq: crate::timeline::style::EqPreset,
 }
 
 impl AudioSegment {
@@ -222,6 +224,7 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
                         fade_out: clip.audio_fade_out,
                         volume_keys: clip.look.keyframes.volume.clone(),
                         track_gain: track.volume,
+                        eq: clip.eq,
                     });
                 }
             }

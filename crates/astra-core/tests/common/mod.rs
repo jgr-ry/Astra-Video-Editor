@@ -62,6 +62,8 @@ const RECIPES: &[(&str, &[&str])] = &[
         "-f", "lavfi", "-i", "testsrc=s=320x180:r=30:d=1",
         "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast",
     ]),
+    // Tono grave de 60 Hz y amplitud 0,5 (ecualización).
+    ("low_60hz.wav", &["-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*60*t):s=48000:d=2", "-c:a", "pcm_s16le"]),
     // Pantalla verde con un recuadro blanco en el centro (clave de color).
     ("greenscreen_2s.mp4", &[
         "-f", "lavfi", "-i", "color=c=0x00ff00:s=320x180:r=30:d=2",

@@ -135,3 +135,28 @@ fn freeze_frame_exports_identical_frames_and_capture_writes_png() {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "320,180");
 }
+
+#[test]
+fn ducking_lowers_the_music_while_someone_speaks() {
+    // La «voz» suena de 0 a 1 s y de 2,5 a 4 s; la música, 2 s seguidos de tono.
+    let (env, ids) = setup(&["speech_gaps.wav", "tone_48k.wav"]);
+    let music = add(&env, ids[1], 0);
+    // La música en su propia pista de audio; la voz, en la primera.
+    env.editor.timeline_edit(TimelineOp::MoveClips { clip_ids: vec![music], delta: 0, track_shift: 1, shift_kind: TrackKind::Audio }).unwrap();
+    add(&env, ids[0], 0);
+    let job = env.editor.duck_under_voice(music, -12.0).unwrap();
+    finish(&env, job);
+    let snap = env.editor.snapshot().unwrap();
+    let c = snap.project.timeline.find_clip(music).unwrap().1;
+    let keys = &c.look.keyframes.volume;
+    assert!(!keys.is_empty(), "hay fotogramas clave de volumen");
+    let at = |f: f64| astra_core::timeline::style::eval_keys(keys, f).unwrap();
+    let ducked = 10f64.powf(-12.0 / 20.0);
+    assert!((at(15.0) - ducked).abs() < 0.02, "con voz: {}", at(15.0));
+    assert!((at(52.0) - 1.0).abs() < 0.02, "sin voz: {}", at(52.0));
+    assert_eq!(snap.undo_label.as_deref(), Some("Bajar con la voz"));
+    // Sin voces que se solapen, se explica por qué no se puede.
+    let (env2, ids2) = setup(&["tone_48k.wav"]);
+    let alone = add(&env2, ids2[0], 0);
+    assert!(env2.editor.duck_under_voice(alone, -12.0).is_err());
+}

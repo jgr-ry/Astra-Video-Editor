@@ -13,6 +13,8 @@ import { useTimeline } from "@/stores/timeline";
 import { useProject } from "@/stores/project";
 import PropList from "./PropList.vue";
 import KeyButton from "./KeyButton.vue";
+import { EQ_PRESETS } from "@/lib/audioFx";
+import type { EqPreset } from "@/lib/types";
 import { lookOf } from "@/lib/look";
 
 const props = defineProps<{ items: Array<{ track: Track; clip: Clip }> }>();
@@ -108,6 +110,13 @@ const allEnabled = computed(() => props.items.every((x) => x.clip.enabled));
 const ids = computed(() => props.items.map((x) => x.clip.id));
 const audioIds = computed(() => audioItems.value.map((x) => x.clip.id));
 const allMuted = computed(() => audioItems.value.length > 0 && audioItems.value.every((x) => x.clip.muted));
+const eq = computed<EqPreset | null>(() => {
+  const vals = new Set(audioItems.value.map((x) => x.clip.eq ?? "none"));
+  return vals.size === 1 ? [...vals][0]! : null;
+});
+function setEq(id: EqPreset) {
+  void tl.edit({ op: "setClipProps", clipIds: audioIds.value, eq: id }, { select: false });
+}
 const singleAudio = computed(() => (audioItems.value.length === 1 ? audioItems.value[0]!.clip.id : null));
 
 // --- Volumen en decibelios (como en el mezclador) ---
@@ -184,6 +193,8 @@ const loudness = ref(-16);
 const normalize = () => tool(() => flows.normalizeAudio(audioIds.value, loudness.value));
 const removeSilences = () => single.value && tool(() => flows.removeSilences(single.value!.clip.id));
 const splitScenes = () => videoClip.value && tool(() => flows.splitScenes(videoClip.value!.id));
+const duckDb = ref(-12);
+const duck = () => single.value && tool(() => flows.duckUnderVoice(single.value!.clip.id, duckDb.value));
 
 const canSplit = computed(() => props.items.some((x) => tl.playhead > x.clip.start && tl.playhead < clipEnd(x.clip)));
 const canSeparate = computed(() =>
@@ -283,6 +294,23 @@ function showInLibrary() {
         </div>
         <p class="hint faint">Puedes subirlo hasta +12 dB por encima del original.</p>
       </section>
+      <section class="group">
+        <h3>Ecualizador</h3>
+        <div class="eq-presets" role="radiogroup" aria-label="Ecualización">
+          <button
+            v-for="p in EQ_PRESETS"
+            :key="p.id"
+            type="button"
+            class="btn small"
+            role="radio"
+            :aria-checked="eq === p.id"
+            :title="p.hint"
+            @click="setEq(p.id)"
+          >
+            {{ p.label }}
+          </button>
+        </div>
+      </section>
       <section class="group tools-audio">
         <h3>Herramientas automáticas</h3>
         <div class="row-tool">
@@ -294,6 +322,16 @@ function showInLibrary() {
         <button v-if="single" type="button" class="btn small" :disabled="busyTool" @click="removeSilences">
           <ScissorsLineDashed :size="14" />Quitar silencios
         </button>
+        <div v-if="single" class="row-tool">
+          <select v-model.number="duckDb" class="select" aria-label="Cuánto bajar con la voz">
+            <option :value="-6">Bajar −6 dB</option>
+            <option :value="-12">Bajar −12 dB</option>
+            <option :value="-18">Bajar −18 dB</option>
+          </select>
+          <button type="button" class="btn small" :disabled="busyTool" title="Para la música: baja su volumen mientras hablan en otras pistas" @click="duck">
+            <AudioLines :size="14" />Bajar con la voz
+          </button>
+        </div>
         <p class="hint faint">Se analiza el sonido en tu equipo. Puedes deshacer el resultado con Ctrl+Z.</p>
       </section>
       <section class="group fades">
@@ -493,5 +531,16 @@ h3 {
 
 .btn.del:hover {
   color: var(--danger);
+}
+
+.eq-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.eq-presets .btn[aria-checked="true"] {
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 </style>

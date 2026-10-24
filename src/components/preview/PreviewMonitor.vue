@@ -208,6 +208,15 @@ function onMediaError() {
   src.error = `No se pudo reproducir el proxy de este medio (${reason}).`;
 }
 
+/** Respaldo: si el bucle de fotogramas se queda sin avisos (equipo saturado), el tiempo sigue avanzando. */
+function onTimeUpdate() {
+  const el = media.value;
+  if (el && !src.scrubbing && !el.paused && Math.abs(el.currentTime - src.current) > 0.3) {
+    src.current = el.currentTime;
+    if (frameKind === null) tick();
+  }
+}
+
 function onPlay() {
   src.playing = true;
   tick();
@@ -512,6 +521,7 @@ const canPreferProxy = computed(() =>
             @pause="onPause"
             @ended="onPause"
             @seeked="src.current = media?.currentTime ?? src.current"
+            @timeupdate="onTimeUpdate"
             @waiting="src.loading = true"
             @playing="src.loading = false"
             @canplay="src.loading = false"

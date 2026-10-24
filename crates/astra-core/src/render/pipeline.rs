@@ -231,6 +231,10 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
         if let Some(chain) = atempo_chain(seg.speed) {
             filters.push(chain);
         }
+        // Ecualización: los mismos biquads que usa la vista previa con Web Audio.
+        if let Some(chain) = seg.eq.ffmpeg_chain() {
+            filters.push(chain);
+        }
         if !filters.is_empty() {
             cmd.args(["-af", &filters.join(",")]);
         }

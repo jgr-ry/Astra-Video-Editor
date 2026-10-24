@@ -831,6 +831,87 @@ impl ChromaParams {
     }
 }
 
+/// Ecualización predefinida del sonido de un clip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum EqPreset {
+    #[default]
+    None,
+    /// Voz más clara: quita retumbe y graves sobrantes y realza la presencia.
+    Voice,
+    /// Más graves.
+    BassBoost,
+    /// Quita graves (viento, golpes, zumbidos).
+    BassCut,
+    /// Más agudos (más brillo).
+    Treble,
+    /// Efecto radio o teléfono.
+    Radio,
+}
+
+/// Tipo de filtro biquad («Audio EQ Cookbook»), el mismo en Web Audio y en FFmpeg.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BiquadKind {
+    Highpass,
+    Lowpass,
+    Peaking,
+    Lowshelf,
+    Highshelf,
+}
+
+/// Un filtro de la ecualización: frecuencia (Hz), Q y ganancia (dB, en picos y estantes).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Biquad {
+    pub kind: BiquadKind,
+    pub freq: f64,
+    pub q: f64,
+    pub gain: f64,
+}
+
+const fn bq(kind: BiquadKind, freq: f64, q: f64, gain: f64) -> Biquad {
+    Biquad { kind, freq, q, gain }
+}
+
+impl EqPreset {
+    /// Filtros del preajuste, en orden (los mismos que `EQ_PRESETS` en src/lib/audioFx.ts).
+    pub fn filters(self) -> &'static [Biquad] {
+        use BiquadKind::*;
+        const Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
+        const VOICE: [Biquad; 3] = [bq(Highpass, 90.0, Q, 0.0), bq(Peaking, 250.0, 1.0, -2.0), bq(Peaking, 3000.0, 1.0, 4.0)];
+        const BASS_BOOST: [Biquad; 1] = [bq(Lowshelf, 120.0, Q, 6.0)];
+        const BASS_CUT: [Biquad; 1] = [bq(Highpass, 120.0, Q, 0.0)];
+        const TREBLE: [Biquad; 1] = [bq(Highshelf, 6000.0, Q, 5.0)];
+        const RADIO: [Biquad; 3] = [bq(Highpass, 400.0, Q, 0.0), bq(Lowpass, 3000.0, Q, 0.0), bq(Peaking, 1500.0, 1.0, 4.0)];
+        match self {
+            EqPreset::None => &[],
+            EqPreset::Voice => &VOICE,
+            EqPreset::BassBoost => &BASS_BOOST,
+            EqPreset::BassCut => &BASS_CUT,
+            EqPreset::Treble => &TREBLE,
+            EqPreset::Radio => &RADIO,
+        }
+    }
+
+    /// Cadena de filtros de FFmpeg equivalente (o `None` sin ecualización).
+    pub fn ffmpeg_chain(self) -> Option<String> {
+        let parts: Vec<String> = self
+            .filters()
+            .iter()
+            .map(|f| match f.kind {
+                BiquadKind::Highpass => format!("highpass=f={}:poles=2:width_type=q:width={:.6}", f.freq, f.q),
+                BiquadKind::Lowpass => format!("lowpass=f={}:poles=2:width_type=q:width={:.6}", f.freq, f.q),
+                BiquadKind::Peaking => format!("equalizer=f={}:width_type=q:width={:.6}:gain={}", f.freq, f.q, f.gain),
+                // Los estantes de Web Audio tienen pendiente S = 1.
+                BiquadKind::Lowshelf => format!("lowshelf=f={}:width_type=s:width=1:gain={}", f.freq, f.gain),
+                BiquadKind::Highshelf => format!("highshelf=f={}:width_type=s:width=1:gain={}", f.freq, f.gain),
+            })
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(","))
+    }
+}
+
 /// Cómo se llega desde un fotograma clave al siguiente.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]

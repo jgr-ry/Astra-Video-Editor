@@ -310,3 +310,19 @@ fn text_reveal_types_letter_by_letter() {
     let f = frame(&out, 45);
     assert!(whites(&f, 190, 320) > 200);
 }
+
+#[test]
+fn eq_presets_filter_the_exported_audio() {
+    let (env, ids) = setup(&["low_60hz.wav"]);
+    let clip = add(&env, ids[0], 0, Some(60), None);
+    let plain = export(&env, ExportFormat::Wav);
+    let before = peak(&plain, 0.5, 1.5);
+    assert!((before - 0.5).abs() < 0.03, "{before}");
+    env.editor
+        .timeline_edit(TimelineOp::SetClipProps { clip_ids: vec![clip], enabled: None, muted: None, volume: None, audio_detached: None, audio_fade_in: None, audio_fade_out: None, eq: Some(astra_core::timeline::style::EqPreset::BassCut) })
+        .unwrap();
+    let cut = export(&env, ExportFormat::Wav);
+    // Paso alto de 2.º orden a 120 Hz: a 60 Hz deja |H| = 0,25 / √1,0625 ≈ 0,243.
+    let after = peak(&cut, 0.5, 1.5);
+    assert!((after - 0.5 * 0.2425).abs() < 0.02, "{after}");
+}

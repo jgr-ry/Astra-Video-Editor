@@ -75,9 +75,13 @@ Selecciona un clip y usa las pestañas de la derecha:
   recorte de los bordes, máscara rectangular o elíptica, velocidad (de 0,1× a 16×), fundidos y animaciones de entrada
   y salida. También puedes mover, escalar y girar el clip arrastrando directamente en el monitor.
 - **Color**: brillo, contraste, saturación, temperatura, matiz, tono, sepia, desenfoque y viñeta.
-- **Audio**: volumen (hasta +12 dB), fundidos de sonido y dos herramientas automáticas:
+- **Audio**: volumen (hasta +12 dB), fundidos de sonido, **ecualizador** con preajustes
+  (**Mejorar voz**, **Más graves**, **Quitar graves**, **Más agudos**, **Radio o teléfono**) y
+  tres herramientas automáticas:
   - **Normalizar**: deja el clip a una sonoridad estándar;
-  - **Quitar silencios**: corta las pausas y cierra los huecos.
+  - **Quitar silencios**: corta las pausas y cierra los huecos;
+  - **Bajar con la voz**: en la música, baja el volumen mientras se habla en otras pistas y lo
+    sube después. Crea fotogramas clave de volumen, así que puedes retocar el resultado.
 
 Al pie del inspector están las acciones rápidas: **Dividir**, **Separar audio**,
 **Congelar fotograma** (inserta 2 s del fotograma del cabezal como imagen fija) y

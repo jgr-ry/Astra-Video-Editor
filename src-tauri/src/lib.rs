@@ -141,6 +141,7 @@ pub fn run() {
             commands::export_subtitles,
             commands::normalize_audio,
             commands::remove_silences,
+            commands::duck_under_voice,
             commands::split_scenes,
             commands::capture_frame,
             commands::export_check,

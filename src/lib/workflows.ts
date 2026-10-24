@@ -411,4 +411,5 @@ async function runTool(start: () => Promise<Uuid>, title: string): Promise<void>
 
 export const normalizeAudio = (clipIds: Uuid[], targetLufs: number) => runTool(() => api.normalizeAudio(clipIds, targetLufs), "No se pudo normalizar el volumen");
 export const removeSilences = (clipId: Uuid, thresholdDb = -38, minSilence = 0.6) => runTool(() => api.removeSilences(clipId, thresholdDb, minSilence), "No se pudieron quitar los silencios");
+export const duckUnderVoice = (clipId: Uuid, duckDb = -12) => runTool(() => api.duckUnderVoice(clipId, duckDb), "No se pudo bajar el volumen con la voz");
 export const splitScenes = (clipId: Uuid, threshold = 0.3) => runTool(() => api.splitScenes(clipId, threshold), "No se pudieron detectar los planos");

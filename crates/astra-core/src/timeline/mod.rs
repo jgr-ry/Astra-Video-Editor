@@ -151,6 +151,13 @@ pub struct Clip {
     /// Fotograma congelado: muestra siempre el fotograma de `source_in_us`, sin sonido.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub freeze: bool,
+    /// Ecualización del sonido.
+    #[serde(default, skip_serializing_if = "is_no_eq")]
+    pub eq: style::EqPreset,
+}
+
+fn is_no_eq(e: &style::EqPreset) -> bool {
+    *e == style::EqPreset::None
 }
 
 fn is_zero(v: &Frame) -> bool {

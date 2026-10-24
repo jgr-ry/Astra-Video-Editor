@@ -163,6 +163,8 @@ export interface Key {
 export type KeyProp = "x" | "y" | "scale" | "rotation" | "opacity" | "volume";
 export type Keyframes = Record<KeyProp, Key[]>;
 
+export type EqPreset = "none" | "voice" | "bassBoost" | "bassCut" | "treble" | "radio";
+
 export type BlendMode = "normal" | "multiply" | "screen" | "overlay" | "darken" | "lighten" | "add" | "difference" | "softLight";
 
 /** Clave de color (croma). */
@@ -322,6 +324,8 @@ export interface Clip {
   audioFadeOut?: Frame;
   look?: LookData;
   freeze?: boolean;
+  /** Ecualización del sonido (se omite si no hay). */
+  eq?: EqPreset;
 }
 
 export interface Track {
@@ -388,6 +392,7 @@ export type TimelineOp =
       audioDetached?: boolean;
       audioFadeIn?: Frame;
       audioFadeOut?: Frame;
+      eq?: EqPreset;
     }
   | { op: "updateLook"; clipIds: Uuid[]; patch: unknown; label?: string }
   | { op: "setSpeed"; clipIds: Uuid[]; speed: number }

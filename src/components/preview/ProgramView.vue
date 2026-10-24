@@ -10,7 +10,8 @@ import { animate, BLEND_CSS, revealProgress, revealRects, chromaParams, colorMat
 import { displaySize } from "@/lib/format";
 import { textPreview } from "@/lib/textPreviews";
 import { mediaErrorReason, pickSource } from "@/lib/mediaSource";
-import { resumeAudio, setElementGain } from "@/lib/audioGraph";
+import { resumeAudio, setElementEq, setElementGain } from "@/lib/audioGraph";
+import { eqFilters } from "@/lib/audioFx";
 import { logError } from "@/lib/log";
 import * as flows from "@/lib/workflows";
 import type { Clip, MediaItem, Uuid } from "@/lib/types";
@@ -256,6 +257,7 @@ function expectedTime(clip: Clip, f: number, center: boolean): number {
 function applyAudio(el: HTMLMediaElement, slot: Slot, f: number) {
   const silent = !slot.audible || playback.muted;
   const volume = evalKeys(lookOf(slot.clip.look).keyframes.volume, f - slot.clip.start) ?? slot.clip.volume;
+  setElementEq(el, eqFilters(slot.clip.eq));
   setElementGain(el, silent ? 0 : volume * slot.trackGain * audioFadeGain(slot.clip, f) * playback.volume);
 }
 

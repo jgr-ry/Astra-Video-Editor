@@ -40,7 +40,9 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
   entrada/salida (I/O), pistas con bloqueo, ocultar y silencio, y tiras de fotogramas y
   formas de onda dentro de cada clip.
 - **Audio de los clips**: el vídeo lleva su audio y se puede separar a su propia pista
-  (enlazado); volumen por clip en dB, hasta +12 dB; volumen y solo por pista.
+  (enlazado); volumen por clip en dB, hasta +12 dB; volumen y solo por pista; ecualizador
+  con preajustes (mejorar voz, graves, agudos, radio) y **bajar la música con la voz**
+  automáticamente.
 - **Monitor de programa**: reproduce la secuencia con cortes sin saltos (los siguientes
   clips se precargan), corrige la deriva y respeta capas y transparencia.
 - **Títulos y rótulos**: diez plantillas (título, elegante, impacto, rótulo inferior,

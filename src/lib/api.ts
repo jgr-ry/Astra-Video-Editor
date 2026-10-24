@@ -109,6 +109,7 @@ export const api = {
   exportSubtitles: (path: string, trackId: Uuid | null = null) => call<{ path: string; count: number }>("export_subtitles", { path, trackId }),
   normalizeAudio: (clipIds: Uuid[], targetLufs: number) => call<Uuid>("normalize_audio", { clipIds, targetLufs }),
   removeSilences: (clipId: Uuid, thresholdDb: number, minSilence: number) => call<Uuid>("remove_silences", { clipId, thresholdDb, minSilence }),
+  duckUnderVoice: (clipId: Uuid, duckDb: number) => call<Uuid>("duck_under_voice", { clipId, duckDb }),
   splitScenes: (clipId: Uuid, threshold: number) => call<Uuid>("split_scenes", { clipId, threshold }),
   captureFrame: (frame: number, path: string) => call<string>("capture_frame", { frame, path }),
 

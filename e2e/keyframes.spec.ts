@@ -143,3 +143,39 @@ test("recortar los bordes del clip", async ({ page }) => {
   await expect.poll(async () => (await videoTrack()).clips[0]!.look?.crop?.left).toBeCloseTo(0.25, 5);
   await expect(page.locator(".program .clipbox.shown .cropbox")).toHaveCSS("clip-path", "inset(0% 0% 0% 25%)");
 });
+
+test("ecualizador del clip", async ({ page }) => {
+  await addWithPlus(page, "Tono.wav");
+  await page.locator(".row.audio .clip").first().click();
+  // Un clip de audio no tiene pestañas: el inspector muestra directamente el sonido.
+  const inspector = page.locator(".inspector");
+  await inspector.getByRole("radio", { name: "Mejorar voz" }).click();
+  const audioClip = async () => {
+    const s = (await (await fetch(`${CORE}/invoke/project_snapshot`, { method: "POST", body: "{}" })).json()) as ProjectSnapshot;
+    return s.project.timeline.tracks.find((t) => t.kind === "audio")!.clips[0]!;
+  };
+  await expect.poll(async () => (await audioClip()).eq).toBe("voice");
+  await expect(inspector.getByRole("radio", { name: "Mejorar voz" })).toHaveAttribute("aria-checked", "true");
+  await inspector.getByRole("radio", { name: "Sin ecualizar" }).click();
+  await expect.poll(async () => (await audioClip()).eq ?? "none").toBe("none");
+});
+
+test("bajar la música con la voz", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  // El tono, al principio (con + se añade en el cabezal, que queda al final del vídeo).
+  await seekTo(page, 0);
+  await addWithPlus(page, "Tono.wav");
+  await expect.poll(async () => {
+    const s = (await (await fetch(`${CORE}/invoke/project_snapshot`, { method: "POST", body: "{}" })).json()) as ProjectSnapshot;
+    return s.project.timeline.tracks.find((t) => t.kind === "audio")!.clips[0]?.start;
+  }).toBe(0);
+  // El tono (la «música») está en una pista de audio; el vídeo trae su propio sonido.
+  const tono = page.locator(".row.audio .clip").last();
+  await tono.click();
+  await page.locator(".inspector").getByRole("button", { name: "Bajar con la voz" }).click();
+  const audioClips = async () => {
+    const s = (await (await fetch(`${CORE}/invoke/project_snapshot`, { method: "POST", body: "{}" })).json()) as ProjectSnapshot;
+    return s.project.timeline.tracks.filter((t) => t.kind === "audio").flatMap((t) => t.clips);
+  };
+  await expect.poll(async () => (await audioClips()).some((c) => (c.look?.keyframes?.volume?.length ?? 0) > 0), { timeout: 20_000 }).toBe(true);
+});

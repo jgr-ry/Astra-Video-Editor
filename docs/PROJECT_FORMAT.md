@@ -73,7 +73,8 @@ Las claves usan `camelCase`.
                 "volume": [ { "frame": 0, "value": 1 }, { "frame": 30, "value": 0.25 } ]
               }                       // propiedades: x, y, scale, rotation, opacity, volume
             },
-            "freeze": false           // fotograma congelado (muestra siempre sourceInUs, sin sonido)
+            "freeze": false,          // fotograma congelado (muestra siempre sourceInUs, sin sonido)
+            "eq": "voice"             // opcional: voice | bassBoost | bassCut | treble | radio
           },
           {
             "id": "…",

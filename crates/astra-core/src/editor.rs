@@ -1088,6 +1088,101 @@ impl Editor {
         }))
     }
 
+    /// Baja el volumen de un clip (música) mientras suenan voces en otras pistas:
+    /// analiza dónde hay voz y crea fotogramas clave de volumen, que se pueden retocar.
+    pub fn duck_under_voice(&self, clip_id: Uuid, duck_db: f64) -> Result<JobId> {
+        self.tools()?;
+        if !(-40.0..=-1.0).contains(&duck_db) {
+            return Err(AstraError::InvalidInput("La reducción debe estar entre −40 y −1 dB.".into()));
+        }
+        let (music, track_id, item, tb) = self.clip_source(clip_id)?;
+        if item.info.audio.is_none() {
+            return Err(AstraError::InvalidInput("Este clip no tiene sonido.".into()));
+        }
+        // Voces: lo que suena en otras pistas a la vez que este clip.
+        let voices: Vec<(timeline::Clip, PathBuf)> = self.with_session(|s| {
+            let linked: std::collections::HashSet<Uuid> = s.project.timeline.linked_ids(clip_id).into_iter().collect();
+            let mut out = Vec::new();
+            for t in &s.project.timeline.tracks {
+                if t.id == track_id || t.muted {
+                    continue;
+                }
+                for c in &t.clips {
+                    if linked.contains(&c.id) || !c.enabled || c.muted || c.freeze || c.end() <= music.start || c.start >= music.end() {
+                        continue;
+                    }
+                    let Some(m) = c.media_id().and_then(|id| s.project.media(id)) else { continue };
+                    let sounds = m.info.audio.is_some() && (t.kind == timeline::TrackKind::Audio || (m.kind == MediaKind::Video && !c.audio_detached));
+                    if sounds && m.path.is_file() {
+                        out.push((c.clone(), m.path.clone()));
+                    }
+                }
+            }
+            Ok(out)
+        })?;
+        if voices.is_empty() {
+            return Err(AstraError::InvalidInput("No hay voces en otras pistas que suenen a la vez que este clip.".into()));
+        }
+        let editor = self.clone();
+        Ok(self.0.jobs.spawn(JobKind::Analyze, format!("Bajar {} con la voz", item.name), None, move |ctx| {
+            let tools = editor.tools()?;
+            let fps = tb.rate.as_f64();
+            // Tramos con voz, en fotogramas de la línea de tiempo.
+            let mut speech: Vec<(f64, f64)> = Vec::new();
+            for (c, path) in &voices {
+                ctx.cancel.check()?;
+                let dur = c.source_advance(tb, c.duration);
+                let silent = crate::analysis::silences(tools, path, c.source_in_us, dur, -35.0, 0.4, &ctx.cancel)?;
+                let total = dur as f64 / 1e6;
+                let mut t = 0.0;
+                let to_frame = |sec: f64| c.start as f64 + sec * fps / c.speed;
+                for (a, b) in silent.iter().copied().chain(std::iter::once((total, total))) {
+                    if a - t > 0.05 {
+                        speech.push((to_frame(t), to_frame(a)));
+                    }
+                    t = b;
+                }
+            }
+            // Solo dentro del clip, ordenados y unidos si están muy cerca.
+            let fade = (0.25 * fps).round();
+            let (lo, hi) = (music.start as f64, music.end() as f64);
+            let mut spans: Vec<(f64, f64)> = speech.into_iter().map(|(a, b)| (a.max(lo), b.min(hi))).filter(|(a, b)| b > a).collect();
+            spans.sort_by(|x, y| x.0.total_cmp(&y.0));
+            let mut merged: Vec<(f64, f64)> = Vec::new();
+            for (a, b) in spans {
+                match merged.last_mut() {
+                    Some(last) if a - last.1 < 2.0 * fade + 0.6 * fps => last.1 = last.1.max(b),
+                    _ => merged.push((a, b)),
+                }
+            }
+            if merged.is_empty() {
+                editor.notice(NoticeLevel::Info, "No se ha encontrado voz", Some("Las otras pistas están en silencio mientras suena este clip.".into()));
+                return Ok(());
+            }
+            if !editor.clip_unchanged(&music, track_id) {
+                return Ok(());
+            }
+            let base = music.volume.max(0.0);
+            let ducked = base * 10f64.powf(duck_db / 20.0);
+            let rel = |f: f64| (f - music.start as f64).round() as i64;
+            let mut keys = Vec::new();
+            for (a, b) in &merged {
+                keys.push(timeline::style::Key { frame: rel(a - fade), value: base, ease: Default::default() });
+                keys.push(timeline::style::Key { frame: rel(*a), value: ducked, ease: Default::default() });
+                keys.push(timeline::style::Key { frame: rel(*b), value: ducked, ease: Default::default() });
+                keys.push(timeline::style::Key { frame: rel(b + fade), value: base, ease: Default::default() });
+            }
+            let n = merged.len();
+            editor.timeline_edit(TimelineOp::UpdateLook {
+                clip_ids: vec![music.id],
+                patch: serde_json::json!({ "keyframes": { "volume": keys } }),
+                label: Some("Bajar con la voz".into()),
+            })?;
+            editor.notice(NoticeLevel::Info, format!("Volumen bajado en {n} tramos con voz"), Some("Son fotogramas clave de volumen: puedes retocarlos o deshacerlo con Ctrl+Z.".into()));
+            Ok(())
+        }))
+    }
+
     /// `true` si el clip sigue igual que cuando empezó un análisis. Si no, avisa:
     /// aplicar unos tramos calculados para otra posición cortaría lo que no es.
     fn clip_unchanged(&self, before: &timeline::Clip, track_id: Uuid) -> bool {

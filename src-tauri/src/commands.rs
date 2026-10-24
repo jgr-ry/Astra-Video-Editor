@@ -285,6 +285,11 @@ pub fn remove_silences(state: State<AppState>, clip_id: Uuid, threshold_db: f64,
 }
 
 #[tauri::command]
+pub fn duck_under_voice(state: State<AppState>, clip_id: Uuid, duck_db: f64) -> CmdResult<JobId> {
+    state.editor.duck_under_voice(clip_id, duck_db).map_err(err)
+}
+
+#[tauri::command]
 pub fn split_scenes(state: State<AppState>, clip_id: Uuid, threshold: f64) -> CmdResult<JobId> {
     state.editor.split_scenes(clip_id, threshold).map_err(err)
 }

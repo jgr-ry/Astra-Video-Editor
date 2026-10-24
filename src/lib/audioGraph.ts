@@ -6,10 +6,18 @@
 // medidores de nivel. Si Web Audio no está disponible, se recurre al volumen
 // del propio elemento (limitado al 100 %).
 
+import { biquadParams, type Biquad } from "./audioFx";
+
 let ctx: AudioContext | null = null;
 let master: GainNode | null = null;
 let analysers: [AnalyserNode, AnalyserNode] | null = null;
-const routed = new WeakMap<HTMLMediaElement, GainNode>();
+interface Route {
+  source: MediaElementAudioSourceNode;
+  gain: GainNode;
+  eq: BiquadFilterNode[];
+  eqKey: string;
+}
+const routed = new WeakMap<HTMLMediaElement, Route>();
 const failed = new WeakSet<HTMLMediaElement>();
 
 function context(): AudioContext | null {
@@ -38,7 +46,7 @@ function context(): AudioContext | null {
 }
 
 /** Conecta el elemento al mezclador. Devuelve su nodo de ganancia o `null`. */
-function route(el: HTMLMediaElement): GainNode | null {
+function route(el: HTMLMediaElement): Route | null {
   const existing = routed.get(el);
   if (existing) return existing;
   if (failed.has(el)) return null;
@@ -48,19 +56,46 @@ function route(el: HTMLMediaElement): GainNode | null {
     const source = c.createMediaElementSource(el);
     const gain = c.createGain();
     source.connect(gain).connect(master);
-    routed.set(el, gain);
+    const r: Route = { source, gain, eq: [], eqKey: "" };
+    routed.set(el, r);
     el.volume = 1;
     el.muted = false;
-    return gain;
+    return r;
   } catch {
     failed.add(el);
     return null;
   }
 }
 
+/** Pone en el elemento la ecualización indicada (fuente → filtros → ganancia). */
+export function setElementEq(el: HTMLMediaElement, filters: Biquad[]) {
+  const r = route(el);
+  if (!r || !ctx) return;
+  const key = JSON.stringify(filters);
+  if (key === r.eqKey) return;
+  r.source.disconnect();
+  for (const n of r.eq) n.disconnect();
+  r.eq = filters.map((f) => {
+    const p = biquadParams(f);
+    const n = ctx!.createBiquadFilter();
+    n.type = p.type;
+    n.frequency.value = p.frequency;
+    n.Q.value = p.Q;
+    n.gain.value = p.gain;
+    return n;
+  });
+  let prev: AudioNode = r.source;
+  for (const n of r.eq) {
+    prev.connect(n);
+    prev = n;
+  }
+  prev.connect(r.gain);
+  r.eqKey = key;
+}
+
 /** Aplica la ganancia lineal (0–4) al elemento. */
 export function setElementGain(el: HTMLMediaElement, gain: number) {
-  const g = route(el);
+  const g = route(el)?.gain;
   const value = Math.max(0, gain);
   if (g && ctx) {
     if (Math.abs(g.gain.value - value) > 0.0005) g.gain.setTargetAtTime(value, ctx.currentTime, 0.008);
@@ -116,6 +151,7 @@ export function acquireElement(kind: "video" | "audio"): HTMLMediaElement {
 export function releaseElement(el: HTMLMediaElement) {
   el.pause();
   setElementGain(el, 0);
+  setElementEq(el, []);
   el.removeAttribute("src");
   el.load();
   el.playbackRate = 1;
