@@ -91,7 +91,14 @@ impl Session {
     /// la propia operación (p. ej. «Dividir» o «Mover clips»).
     pub fn mutate_labeled<T>(&mut self, group: Option<&str>, f: impl FnOnce(&mut Project) -> Result<(T, String)>) -> Result<T> {
         let before = self.project.clone();
-        match f(&mut self.project) {
+        // Un fallo de programación dentro de una operación no debe dejar el proyecto
+        // a medio cambiar: se restaura el estado anterior y se informa como error.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut self.project))).unwrap_or_else(|panic| {
+            let msg = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned()).unwrap_or_default();
+            log::error!("Pánico en una operación del proyecto: {msg}");
+            Err(crate::AstraError::InvalidInput("No se pudo completar la operación por un error interno. El proyecto no ha cambiado.".into()))
+        });
+        match result {
             Ok((value, label)) => {
                 let label = label.as_str();
                 let same_group = group.is_some()

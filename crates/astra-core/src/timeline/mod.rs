@@ -399,13 +399,31 @@ impl Timeline {
             return;
         }
         let conv = |f: Frame| to.us_to_frames_round(from.frames_to_us(f));
+        let ratio = to.rate.as_f64() / from.rate.as_f64();
         for c in self.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()) {
             let (s, e) = (conv(c.start), conv(c.end()));
             c.start = s;
             c.duration = (e - s).max(1);
-            if let Some(total) = c.media_id().and_then(|id| media.get(&id)).and_then(|l| l.duration_us) {
-                let max = to.us_to_frames_floor((((total - c.source_in_us).max(0)) as f64 / c.speed).floor() as i64).max(1);
-                c.duration = c.duration.min(max);
+            // Una imagen congelada no consume material: no se limita a lo que queda del medio.
+            if !c.freeze {
+                if let Some(total) = c.media_id().and_then(|id| media.get(&id)).and_then(|l| l.duration_us) {
+                    let max = to.us_to_frames_floor((((total - c.source_in_us).max(0)) as f64 / c.speed).floor() as i64).max(1);
+                    c.duration = c.duration.min(max);
+                }
+            }
+            // Fundidos, animaciones y fotogramas clave conservan su duración real.
+            let d = |f: i64| (f as f64 * ratio).round() as i64;
+            c.look.fade_in = d(c.look.fade_in);
+            c.look.fade_out = d(c.look.fade_out);
+            c.look.anim_in.frames = d(c.look.anim_in.frames);
+            c.look.anim_out.frames = d(c.look.anim_out.frames);
+            c.audio_fade_in = d(c.audio_fade_in);
+            c.audio_fade_out = d(c.audio_fade_out);
+            c.look.keyframes.rescale(ratio);
+        }
+        for t in &mut self.tracks {
+            for tr in &mut t.transitions {
+                tr.frames = ((tr.frames as f64 * ratio).round() as i64).max(2);
             }
         }
         for m in &mut self.markers {

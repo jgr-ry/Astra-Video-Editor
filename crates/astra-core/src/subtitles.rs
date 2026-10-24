@@ -32,10 +32,22 @@ fn parse_time(s: &str) -> Option<i64> {
         2 => frac.parse::<i64>().ok()? * 10,
         _ => frac[..3].parse::<i64>().ok()?,
     };
-    if m >= 60 || sec >= 60 || h < 0 || m < 0 || sec < 0 {
+    // Más de mil horas no es un subtítulo real (y evita desbordar los cálculos).
+    if m >= 60 || sec >= 60 || !(0..1000).contains(&h) || m < 0 || sec < 0 {
         return None;
     }
     Some(((h * 60 + m) * 60 + sec) * 1000 + ms)
+}
+
+#[cfg(test)]
+mod overflow_tests {
+    #[test]
+    fn absurd_timestamps_are_rejected_without_panicking() {
+        let srt = "1\n9999999999999:00:00,000 --> 9999999999999:00:01,000\nhola\n\n2\n00:00:01,000 --> 00:00:02,000\nbien\n";
+        let cues = super::parse(srt).unwrap();
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].text, "bien");
+    }
 }
 
 /// Quita etiquetas de formato sencillas (`<i>`, `<b>`, `<font …>`, `{\an8}`).

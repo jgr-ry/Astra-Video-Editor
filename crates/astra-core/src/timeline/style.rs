@@ -664,6 +664,154 @@ pub fn inside_polygons(polys: &[Polygon], x: f64, y: f64) -> bool {
     })
 }
 
+/// Cómo se llega desde un fotograma clave al siguiente.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum Ease {
+    /// Velocidad constante.
+    Linear,
+    /// Arranca y frena suavemente.
+    #[default]
+    Smooth,
+    /// Mantiene el valor hasta el siguiente fotograma clave (salto).
+    Hold,
+}
+
+/// Valor de una propiedad en un fotograma del clip (relativo a su inicio).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Key {
+    pub frame: i64,
+    pub value: f64,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub ease: Ease,
+}
+
+/// Valor de una lista de fotogramas clave (ordenada) en el fotograma `f`.
+/// Antes del primero vale lo que el primero; después del último, lo que el último.
+pub fn eval_keys(keys: &[Key], f: f64) -> Option<f64> {
+    let first = keys.first()?;
+    let last = keys.last()?;
+    if f <= first.frame as f64 {
+        return Some(first.value);
+    }
+    if f >= last.frame as f64 {
+        return Some(last.value);
+    }
+    let i = keys.partition_point(|k| (k.frame as f64) <= f).saturating_sub(1);
+    let (a, b) = (keys[i], keys[(i + 1).min(keys.len() - 1)]);
+    let span = (b.frame - a.frame) as f64;
+    if span <= 0.0 {
+        return Some(b.value);
+    }
+    let t = (f - a.frame as f64) / span;
+    let t = match a.ease {
+        Ease::Linear => t,
+        Ease::Smooth => ease_in_out(t),
+        Ease::Hold => 0.0,
+    };
+    Some(a.value + (b.value - a.value) * t)
+}
+
+/// Propiedades animables con fotogramas clave.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Keyframes {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub x: Vec<Key>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub y: Vec<Key>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scale: Vec<Key>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rotation: Vec<Key>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub opacity: Vec<Key>,
+    /// Ganancia lineal del sonido (como `Clip::volume`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub volume: Vec<Key>,
+}
+
+/// Máximo de fotogramas clave por propiedad.
+pub const MAX_KEYS: usize = 500;
+
+impl Keyframes {
+    pub fn is_empty(&self) -> bool {
+        self.lists().iter().all(|l| l.is_empty())
+    }
+
+    fn lists(&self) -> [&Vec<Key>; 6] {
+        [&self.x, &self.y, &self.scale, &self.rotation, &self.opacity, &self.volume]
+    }
+
+    fn lists_mut(&mut self) -> [&mut Vec<Key>; 6] {
+        [&mut self.x, &mut self.y, &mut self.scale, &mut self.rotation, &mut self.opacity, &mut self.volume]
+    }
+
+    /// Desplaza todos los fotogramas clave (cuando cambia el inicio del clip pero
+    /// el contenido se queda donde estaba, p. ej. al recortar por delante).
+    pub fn shift(&mut self, delta: i64) {
+        if delta == 0 {
+            return;
+        }
+        for l in self.lists_mut() {
+            for k in l.iter_mut() {
+                k.frame += delta;
+            }
+        }
+    }
+
+    /// Escala la posición de los fotogramas clave (cambio de velocidad).
+    pub fn rescale(&mut self, factor: f64) {
+        if (factor - 1.0).abs() < 1e-12 || !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        for l in self.lists_mut() {
+            for k in l.iter_mut() {
+                k.frame = (k.frame as f64 * factor).round() as i64;
+            }
+            // Dos claves que caen en el mismo fotograma: se queda la última.
+            l.dedup_by(|b, a| {
+                if a.frame == b.frame {
+                    *a = *b;
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+    }
+
+    /// Ordena por fotograma y elimina duplicados (gana la última escrita).
+    pub fn normalize(&mut self) {
+        for l in self.lists_mut() {
+            l.sort_by_key(|k| k.frame);
+            let mut out: Vec<Key> = Vec::with_capacity(l.len());
+            for k in l.drain(..) {
+                match out.last_mut() {
+                    Some(last) if last.frame == k.frame => *last = k,
+                    _ => out.push(k),
+                }
+            }
+            *l = out;
+        }
+    }
+
+    fn validate(&self) -> std::result::Result<(), String> {
+        let ok = |l: &Vec<Key>, lo: f64, hi: f64| l.len() <= MAX_KEYS && l.iter().all(|k| k.value.is_finite() && (lo..=hi).contains(&k.value));
+        if !(ok(&self.x, -10.0, 10.0)
+            && ok(&self.y, -10.0, 10.0)
+            && ok(&self.scale, 0.01, 20.0)
+            && ok(&self.rotation, -36000.0, 36000.0)
+            && ok(&self.opacity, 0.0, 1.0)
+            && ok(&self.volume, 0.0, 4.0))
+        {
+            return Err("Un fotograma clave está fuera de rango.".into());
+        }
+        Ok(())
+    }
+}
+
 /// Alineación horizontal de un texto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -750,6 +898,8 @@ pub struct Look {
     pub anim_out: Animation,
     #[serde(skip_serializing_if = "Mask::is_none")]
     pub mask: Mask,
+    #[serde(skip_serializing_if = "Keyframes::is_empty")]
+    pub keyframes: Keyframes,
 }
 
 fn is_one(v: &f64) -> bool {
@@ -772,6 +922,7 @@ impl Default for Look {
             anim_in: Animation::default(),
             anim_out: Animation::default(),
             mask: Mask::default(),
+            keyframes: Keyframes::default(),
         }
     }
 }
@@ -814,7 +965,36 @@ impl Look {
         {
             return Err("Un ajuste de color está fuera de rango.".into());
         }
-        Ok(())
+        self.keyframes.validate()
+    }
+
+    /// Transformación en el fotograma `local` del clip, con sus fotogramas clave.
+    pub fn transform_at(&self, local: f64) -> Transform {
+        let k = &self.keyframes;
+        let mut t = self.transform;
+        if let Some(v) = eval_keys(&k.x, local) {
+            t.x = v;
+        }
+        if let Some(v) = eval_keys(&k.y, local) {
+            t.y = v;
+        }
+        if let Some(v) = eval_keys(&k.scale, local) {
+            t.scale = v;
+        }
+        if let Some(v) = eval_keys(&k.rotation, local) {
+            t.rotation = v;
+        }
+        t
+    }
+
+    /// Opacidad en el fotograma `local` (sin fundidos ni animaciones).
+    pub fn opacity_at(&self, local: f64) -> f64 {
+        eval_keys(&self.keyframes.opacity, local).unwrap_or(self.opacity)
+    }
+
+    /// Mayor escala que alcanza el clip (para decodificarlo con nitidez).
+    pub fn max_scale(&self) -> f64 {
+        self.keyframes.scale.iter().map(|k| k.value).fold(self.transform.scale, f64::max)
     }
 }
 
@@ -939,6 +1119,37 @@ mod tests {
         let r = Mask { shape: MaskShape::Rectangle, feather: 0.0, invert: true, ..e };
         assert_eq!(r.alpha(0.5, 0.5), 0.0);
         assert_eq!(r.alpha(0.1, 0.1), 1.0);
+    }
+
+    #[test]
+    fn keyframes_interpolate_like_the_preview() {
+        // Los mismos casos están en src/lib/look.test.ts.
+        let keys = vec![Key { frame: 10, value: 0.0, ease: Ease::Linear }, Key { frame: 20, value: 1.0, ease: Ease::Smooth }, Key { frame: 30, value: 0.0, ease: Ease::Hold }, Key { frame: 40, value: 5.0, ease: Ease::Linear }];
+        assert_eq!(eval_keys(&[], 3.0), None);
+        assert_eq!(eval_keys(&keys, 0.0), Some(0.0), "antes del primero");
+        assert_eq!(eval_keys(&keys, 15.0), Some(0.5), "lineal");
+        assert_eq!(eval_keys(&keys, 20.0), Some(1.0), "en la clave");
+        assert!((eval_keys(&keys, 22.5).unwrap() - (1.0 - 4.0 * 0.25f64.powi(3))).abs() < 1e-12, "suave");
+        assert_eq!(eval_keys(&keys, 39.0), Some(0.0), "mantener hasta la siguiente");
+        assert_eq!(eval_keys(&keys, 50.0), Some(5.0), "después del último");
+        let mut look = Look::neutral();
+        look.keyframes.scale = vec![Key { frame: 0, value: 1.0, ease: Ease::Linear }, Key { frame: 10, value: 2.0, ease: Ease::Linear }];
+        assert_eq!(look.transform_at(5.0).scale, 1.5);
+        assert_eq!(look.max_scale(), 2.0);
+        assert_eq!(look.opacity_at(5.0), 1.0, "sin claves de opacidad, la fija");
+    }
+
+    #[test]
+    fn keyframes_shift_rescale_and_normalize() {
+        let mut k = Keyframes { x: vec![Key { frame: 30, value: 1.0, ease: Ease::Linear }, Key { frame: 10, value: 0.0, ease: Ease::Linear }, Key { frame: 10, value: 0.5, ease: Ease::Linear }], ..Default::default() };
+        k.normalize();
+        assert_eq!(k.x.iter().map(|k| (k.frame, k.value)).collect::<Vec<_>>(), vec![(10, 0.5), (30, 1.0)]);
+        k.shift(-10);
+        assert_eq!(k.x[0].frame, 0);
+        k.rescale(0.5);
+        assert_eq!(k.x[1].frame, 10);
+        let json = serde_json::to_string(&k).unwrap();
+        assert_eq!(json, r#"{"x":[{"frame":0,"value":0.5,"ease":"linear"},{"frame":10,"value":1.0,"ease":"linear"}]}"#);
     }
 
     #[test]

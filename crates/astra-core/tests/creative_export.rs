@@ -171,3 +171,67 @@ fn blurred_and_rotating_transitions_are_exported() {
     assert!(near(px(&f, 5, 5), BLUE, 16), "{:?}", px(&f, 5, 5));
     assert!(near(px(&frame(&out, 75), 5, 5), RED, 16));
 }
+
+fn peak(wav: &Path, from_s: f64, to_s: f64) -> f64 {
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-ss", &format!("{from_s}"), "-t", &format!("{}", to_s - from_s), "-i"])
+        .arg(wav)
+        .args(["-f", "s16le", "-ac", "1", "-"])
+        .output()
+        .unwrap();
+    out.stdout.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs() as f64 / 32768.0).fold(0.0, f64::max)
+}
+
+#[test]
+fn keyframes_animate_position_and_volume() {
+    let (env, ids) = setup(&["red_2s.mp4", "tone_48k.wav"]);
+    let clip = add(&env, ids[0], 0, Some(60), None);
+    // Medio tamaño, de la izquierda (x = −0,25) a la derecha (x = 0,25) en línea recta.
+    env.editor
+        .timeline_edit(TimelineOp::UpdateLook {
+            clip_ids: vec![clip],
+            patch: json!({ "transform": { "scale": 0.5 }, "keyframes": { "x": [{ "frame": 0, "value": -0.25, "ease": "linear" }, { "frame": 59, "value": 0.25, "ease": "linear" }] } }),
+            label: None,
+        })
+        .unwrap();
+    let tone = add(&env, ids[1], 0, Some(60), None);
+    // El volumen baja de 1 a 0,25 entre el segundo 0 y el 1 (y se queda ahí).
+    env.editor
+        .timeline_edit(TimelineOp::UpdateLook {
+            clip_ids: vec![tone],
+            patch: json!({ "keyframes": { "volume": [{ "frame": 0, "value": 1.0, "ease": "linear" }, { "frame": 30, "value": 0.25, "ease": "linear" }] } }),
+            label: None,
+        })
+        .unwrap();
+    let out = export(&env, ExportFormat::Mp4H264);
+    // Al principio el clip está a la izquierda (centro en x = 80); al final, a la derecha (x = 240).
+    let first = frame(&out, 0);
+    assert!(near(px(&first, 80, 90), RED, 16) && near(px(&first, 240, 90), [0, 0, 0], 10));
+    let last = frame(&out, 59);
+    assert!(near(px(&last, 240, 90), RED, 16) && near(px(&last, 80, 90), [0, 0, 0], 10));
+    let wav = export(&env, ExportFormat::Wav);
+    let early = peak(&wav, 0.0, 0.1);
+    let late = peak(&wav, 1.2, 1.9);
+    assert!((early - 0.5).abs() < 0.05, "al principio {early}");
+    assert!((late - 0.125).abs() < 0.02, "al final {late}");
+}
+
+#[test]
+fn webm_and_mp3_export_from_a_44k_project() {
+    let env = TestEnv::new();
+    let settings = ProjectSettings { width: W as u32, height: H as u32, sample_rate: 44_100, ..ProjectSettings::default() };
+    env.editor.new_project("44k", settings).unwrap();
+    let media = copy_fixtures(&["blue_2s.mp4"], &env.workdir("media"));
+    env.editor.import(media, None).unwrap();
+    env.wait();
+    let id = env.editor.snapshot().unwrap().project.media[0].id;
+    add(&env, id, 0, Some(15), None);
+    for (format, ext) in [(ExportFormat::WebmVp9, "webm"), (ExportFormat::Mp3, "mp3")] {
+        let out = env.workdir("out").join(format!("x.{ext}"));
+        let s = ExportSettings { path: out, format, width: W as u32, height: H as u32, quality: Quality::Small, encoder: None, hardware: false, range: None };
+        let started = env.editor.export(s).unwrap();
+        assert!(env.editor.job_manager().wait_idle(Duration::from_secs(120)));
+        let info = env.editor.job_manager().info(started.job_id).unwrap();
+        assert_eq!(info.state, JobState::Succeeded, "{format:?}: {info:?}");
+    }
+}

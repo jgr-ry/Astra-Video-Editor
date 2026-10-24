@@ -99,6 +99,8 @@ pub struct AudioSegment {
     pub clip_duration: Frame,
     pub fade_in: Frame,
     pub fade_out: Frame,
+    /// Fotogramas clave del volumen (sustituyen a `gain` si los hay).
+    pub volume_keys: Vec<crate::timeline::style::Key>,
 }
 
 impl AudioSegment {
@@ -112,6 +114,11 @@ impl AudioSegment {
             g *= ((self.clip_duration as f64 - pos) / self.fade_out as f64).clamp(0.0, 1.0);
         }
         g
+    }
+
+    /// Ganancia total (volumen, fotogramas clave y fundidos) en una posición del clip.
+    pub fn gain_at(&self, pos: f64) -> f64 {
+        crate::timeline::style::eval_keys(&self.volume_keys, pos).unwrap_or(self.gain) * self.fade_gain(pos)
     }
 }
 
@@ -208,6 +215,7 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
                         clip_duration: clip.duration,
                         fade_in: clip.audio_fade_in,
                         fade_out: clip.audio_fade_out,
+                        volume_keys: clip.look.keyframes.volume.clone(),
                     });
                 }
             }

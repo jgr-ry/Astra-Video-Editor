@@ -1073,6 +1073,9 @@ impl Editor {
                 editor.notice(NoticeLevel::Info, "No se encontraron silencios", Some("Prueba con un umbral más alto (menos estricto).".into()));
                 return Ok(());
             }
+            if !editor.clip_unchanged(&clip, track_id) {
+                return Ok(());
+            }
             let total: timeline::Frame = ranges.iter().map(|(s, e)| e - s).sum();
             let n = ranges.len();
             editor.timeline_edit(TimelineOp::RemoveRanges { track_id, ranges, label: Some("Quitar silencios".into()) })?;
@@ -1082,10 +1085,22 @@ impl Editor {
         }))
     }
 
+    /// `true` si el clip sigue igual que cuando empezó un análisis. Si no, avisa:
+    /// aplicar unos tramos calculados para otra posición cortaría lo que no es.
+    fn clip_unchanged(&self, before: &timeline::Clip, track_id: Uuid) -> bool {
+        let same = self
+            .clip_source(before.id)
+            .is_ok_and(|(c, t, _, _)| t == track_id && c.start == before.start && c.duration == before.duration && c.source_in_us == before.source_in_us && c.speed == before.speed);
+        if !same {
+            self.notice(NoticeLevel::Warning, "El clip cambió durante el análisis", Some("No se ha aplicado nada. Vuelve a intentarlo sin mover ni recortar el clip.".into()));
+        }
+        same
+    }
+
     /// Divide un clip de vídeo en cada cambio de plano.
     pub fn split_scenes(&self, clip_id: Uuid, threshold: f64) -> Result<JobId> {
         self.tools()?;
-        let (clip, _, item, tb) = self.clip_source(clip_id)?;
+        let (clip, track_id, item, tb) = self.clip_source(clip_id)?;
         if item.kind != MediaKind::Video {
             return Err(AstraError::InvalidInput("Solo se pueden detectar planos en un vídeo.".into()));
         }
@@ -1101,6 +1116,9 @@ impl Editor {
                 .collect();
             if frames.is_empty() {
                 editor.notice(NoticeLevel::Info, "No se encontraron cambios de plano", None);
+                return Ok(());
+            }
+            if !editor.clip_unchanged(&clip, track_id) {
                 return Ok(());
             }
             let n = frames.len();
@@ -1425,6 +1443,26 @@ impl Editor {
                 m.fingerprint = fingerprint;
                 m.kind = probed.kind;
                 m.info = probed.info;
+                // Un archivo distinto puede ser más corto: los clips se ajustan a lo que hay.
+                let media = timeline::media_lookup(&p.media);
+                let tb = TimeBase::new(p.settings.frame_rate);
+                if let Some(total) = media.get(&id).and_then(|l| l.duration_us) {
+                    for c in p.timeline.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()) {
+                        if c.media_id() != Some(id) || c.freeze {
+                            continue;
+                        }
+                        let left = total - c.source_in_us;
+                        if left <= 0 {
+                            return Err(AstraError::InvalidInput("El archivo nuevo es más corto que el tramo que usa la línea de tiempo.".into()));
+                        }
+                        let max = tb.us_to_frames_floor((left as f64 / c.speed).floor() as i64).max(1);
+                        c.duration = c.duration.min(max);
+                    }
+                }
+                // Si no encaja (p. ej. un audio donde había un vídeo), se rechaza sin tocar nada.
+                p.timeline
+                    .validate(&media, tb)
+                    .map_err(|e| AstraError::InvalidInput(format!("El archivo nuevo no encaja en la línea de tiempo: {e}")))?;
             }
             Ok(())
         })?;

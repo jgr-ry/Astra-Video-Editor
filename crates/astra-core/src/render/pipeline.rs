@@ -242,7 +242,7 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
         let mut written: u64 = 0;
         let mut floats: Vec<f32> = Vec::new();
         let gain = seg.gain as f32;
-        let has_fades = seg.fade_in > 0 || seg.fade_out > 0;
+        let varying = seg.fade_in > 0 || seg.fade_out > 0 || !seg.volume_keys.is_empty();
         let frames_per_sample = spec.rate.as_f64() / spec.sample_rate as f64;
         let frame_bytes = ch * 4;
         let secs = wanted as f64 / spec.sample_rate as f64;
@@ -257,17 +257,17 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
             floats.extend(pending[..whole].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
             let samples = (floats.len() / ch) as u64;
             let take = samples.min(wanted - written) as usize * ch;
-            if has_fades {
-                // Envolvente de los fundidos, muestra a muestra.
+            if varying {
+                // Envolvente (volumen animado y fundidos), muestra a muestra.
                 for (j, frame) in floats[..take].chunks_exact_mut(ch).enumerate() {
                     let pos = seg.clip_offset as f64 + (written + j as u64) as f64 * frames_per_sample;
-                    let g = seg.fade_gain(pos) as f32;
+                    let g = seg.gain_at(pos) as f32;
                     for v in frame {
                         *v *= g;
                     }
                 }
             }
-            mix.add(at + written, &floats[..take], gain)?;
+            mix.add(at + written, &floats[..take], if varying { 1.0 } else { gain })?;
             written += samples.min(wanted - written);
             pending.drain(..whole);
             Ok(())
@@ -417,6 +417,8 @@ struct ActiveLayer {
     h: u32,
     /// Encuadre (antes de la escala del usuario), en píxeles del lienzo.
     base: (f64, f64),
+    /// Escala a la que se decodificó (la mayor que alcanza el clip, para que se vea nítido).
+    dscale: f64,
     /// Procesado por fotograma (vídeos): matriz de color, viñeta y máscara.
     matrix: Option<ColorMatrix>,
     vignette: f64,
@@ -442,7 +444,9 @@ fn decode_still(tools: &FfmpegTools, path: &Path, w: u32, h: u32, look: &Look, b
 /// Prepara una capa: decodificador (vídeo) o imagen ya procesada (foto, texto).
 fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: Rational, cancel: &CancelToken) -> Result<ActiveLayer> {
     let look = seg.look.clone();
-    let scale = look.transform.scale.max(0.01);
+    // Con fotogramas clave de escala se decodifica al tamaño mayor que alcanza
+    // (hasta 2,5×: más allá no hay más detalle que ganar y la memoria se dispara).
+    let scale = look.transform.scale.max(look.max_scale().min(2.5)).max(0.01);
     let matrix = look.color.has_color().then(|| look.color.matrix());
     let vignette = look.color.vignette;
     let decoded = |base: (f64, f64)| -> (u32, u32) {
@@ -466,11 +470,11 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
             if *is_image {
                 let px = decode_still(tools, path, w, h, &look, blur_sigma, cancel)?;
                 let px = finish_still(px, w, h);
-                Ok(ActiveLayer { seg, source: LayerSource::Still(px), w, h, base, matrix: None, vignette: 0.0, mask: none, scratch: Vec::new() })
+                Ok(ActiveLayer { seg, source: LayerSource::Still(px), w, h, base, dscale: scale, matrix: None, vignette: 0.0, mask: none, scratch: Vec::new() })
             } else {
                 let path = path.clone();
                 let stream = FrameStream::spawn(tools, &path, &seg, (w, h), rate, blur_sigma)?;
-                Ok(ActiveLayer { seg, source: LayerSource::Stream(stream), w, h, base, matrix, vignette, mask, scratch: Vec::new() })
+                Ok(ActiveLayer { seg, source: LayerSource::Stream(stream), w, h, base, dscale: scale, matrix, vignette, mask, scratch: Vec::new() })
             }
         }
         VisualSource::Text(spec) => {
@@ -482,7 +486,7 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
             layer::blur_rgba(&mut px, w, h, blur_sigma);
             let px = finish_still(px, w, h);
             let base = (w as f64 / scale, h as f64 / scale);
-            Ok(ActiveLayer { seg, source: LayerSource::Still(px), w, h, base, matrix: None, vignette: 0.0, mask: none, scratch: Vec::new() })
+            Ok(ActiveLayer { seg, source: LayerSource::Still(px), w, h, base, dscale: scale, matrix: None, vignette: 0.0, mask: none, scratch: Vec::new() })
         }
     }
 }
@@ -493,8 +497,10 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
     let aspect = cw / ch;
     let s = &layer.seg;
     let look = &s.look;
-    let st = animate((f - s.clip_start) as f64, s.clip_duration as f64, look.fade_in, look.fade_out, look.anim_in, look.anim_out);
-    let mut opacity = look.opacity * st.opacity;
+    let local = (f - s.clip_start) as f64;
+    let st = animate(local, s.clip_duration as f64, look.fade_in, look.fade_out, look.anim_in, look.anim_out);
+    let tf = look.transform_at(local);
+    let mut opacity = look.opacity_at(local) * st.opacity;
     let (mut dx, mut dy, mut k) = (st.dx, st.dy, st.scale);
     let mut rot = 0.0;
     let (mut blur_out, mut blur_in) = (0.0, 0.0);
@@ -532,13 +538,13 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
             dip = t.flash;
         }
     }
-    let scale = look.transform.scale * k;
+    let scale = tf.scale * k;
     let placement = Placement {
-        cx: cw / 2.0 + (look.transform.x + dx) * cw,
-        cy: ch / 2.0 + (look.transform.y + dy) * ch,
+        cx: cw / 2.0 + (tf.x + dx) * cw,
+        cy: ch / 2.0 + (tf.y + dy) * ch,
         w: layer.base.0 * scale,
         h: layer.base.1 * scale,
-        rotation: look.transform.rotation + rot,
+        rotation: tf.rotation + rot,
         opacity,
         clip,
         circle,
@@ -546,7 +552,7 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
     };
     // Desenfoque de la transición, en píxeles de la capa decodificada (como el estático).
     let tr_blur = (blur_out * blur_out + blur_in * blur_in).sqrt();
-    let sigma = tr_blur * ch * look.transform.scale.max(0.01);
+    let sigma = tr_blur * ch * layer.dscale;
     let (w, h) = (layer.w, layer.h);
     let ActiveLayer { source, matrix, vignette, mask, scratch, .. } = layer;
     if opacity > 0.0 {
