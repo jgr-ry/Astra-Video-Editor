@@ -149,7 +149,22 @@ export interface Mask {
 }
 
 /** Aspecto de un clip tal y como llega del núcleo (los valores neutros se omiten). */
+/** Cómo se llega de un fotograma clave al siguiente. */
+export type Ease = "linear" | "smooth" | "hold";
+
+/** Valor de una propiedad en un fotograma del clip (relativo a su inicio). */
+export interface Key {
+  frame: Frame;
+  value: number;
+  /** Por omisión, `smooth`. */
+  ease?: Ease;
+}
+
+export type KeyProp = "x" | "y" | "scale" | "rotation" | "opacity" | "volume";
+export type Keyframes = Record<KeyProp, Key[]>;
+
 export interface LookData {
+  keyframes?: Partial<Keyframes>;
   fit?: Fit;
   transform?: Partial<Transform>;
   opacity?: number;
@@ -163,6 +178,7 @@ export interface LookData {
 
 /** Aspecto con todos los valores (ver `lookOf`). */
 export interface Look {
+  keyframes: Keyframes;
   fit: Fit;
   transform: Transform;
   opacity: number;

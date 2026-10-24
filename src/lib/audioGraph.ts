@@ -93,3 +93,34 @@ export function peakLevels(): [number, number] | null {
     return peak;
   }) as [number, number];
 }
+
+// --- Grupo de elementos reutilizables del monitor de programa ---
+
+const pool: Record<"video" | "audio", HTMLMediaElement[]> = { video: [], audio: [] };
+const POOL_MAX = 24;
+
+/** Un elemento listo para usar (reciclado si hay alguno libre). */
+export function acquireElement(kind: "video" | "audio"): HTMLMediaElement {
+  const el = pool[kind].pop() ?? document.createElement(kind);
+  // `crossorigin` antes de asignar `src`: Web Audio necesita acceso a las muestras.
+  el.crossOrigin = "anonymous";
+  el.preload = "auto";
+  if (el instanceof HTMLVideoElement) {
+    el.playsInline = true;
+    el.disablePictureInPicture = true;
+  }
+  return el;
+}
+
+/** Devuelve un elemento al grupo: parado, en silencio y sin archivo (libera el decodificador). */
+export function releaseElement(el: HTMLMediaElement) {
+  el.pause();
+  setElementGain(el, 0);
+  el.removeAttribute("src");
+  el.load();
+  el.playbackRate = 1;
+  el.style.filter = "";
+  el.remove();
+  const kind = el instanceof HTMLVideoElement ? "video" : "audio";
+  if (pool[kind].length < POOL_MAX) pool[kind].push(el);
+}

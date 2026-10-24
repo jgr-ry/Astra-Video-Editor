@@ -1,0 +1,96 @@
+// Fotogramas clave desde el inspector y correcciones de la revisión de la fase 7:
+// buscar durante la reproducción y cancelar un arrastre con Escape.
+
+import { expect, test, type Page } from "@playwright/test";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { ProjectSnapshot, Track } from "../src/lib/types";
+
+const CORE = "http://127.0.0.1:1431";
+const SHOTS = resolve(dirname(fileURLToPath(import.meta.url)), ".artifacts");
+
+async function videoTrack(): Promise<Track> {
+  const s = (await (await fetch(`${CORE}/invoke/project_snapshot`, { method: "POST", body: "{}" })).json()) as ProjectSnapshot;
+  return s.project.timeline.tracks.find((t) => t.kind === "video")!;
+}
+
+async function addWithPlus(page: Page, name: string) {
+  const c = page.locator(".card", { hasText: name });
+  await c.hover();
+  await c.locator(".add").click();
+}
+
+/** Lleva el cabezal a una fracción del primer clip haciendo clic en la regla. */
+async function seekTo(page: Page, fraction: number) {
+  const c = (await page.locator(".row.video .clip").first().boundingBox())!;
+  const r = (await page.locator(".timeline .ruler").boundingBox())!;
+  await page.mouse.click(c.x + c.width * fraction, r.y + r.height / 2);
+}
+
+test.beforeEach(async ({ page }) => {
+  page.on("pageerror", (e) => {
+    throw e;
+  });
+  await page.goto("/e2e/harness.html");
+  await expect(page.locator(".library h2")).toHaveText("Todos los medios");
+});
+
+test("animar la posición con fotogramas clave desde el inspector", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  await page.locator(".row.video .clip").first().click();
+  await seekTo(page, 0.02);
+  const inspector = page.locator(".inspector");
+  await inspector.getByRole("tab", { name: "Vídeo" }).click();
+  const posX = inspector.locator(".slider-field", { hasText: "Posición X" });
+  // Primer rombo: activa la animación con un fotograma clave en el cabezal.
+  await posX.locator(".key").click();
+  await expect.poll(async () => (await videoTrack()).clips[0]!.look?.keyframes?.x?.length).toBe(1);
+  await expect(posX.locator(".key")).toHaveAttribute("aria-pressed", "true");
+  // Más adelante, cambiar el valor crea un segundo fotograma clave (no cambia el valor fijo).
+  await seekTo(page, 0.8);
+  await expect(posX.locator(".key")).toHaveAttribute("aria-pressed", "false");
+  const value = posX.locator("input.value");
+  await value.click();
+  await value.fill("40");
+  await value.press("Enter");
+  await expect.poll(async () => (await videoTrack()).clips[0]!.look?.keyframes?.x?.map((k) => +k.value.toFixed(3))).toEqual([0, 0.4]);
+  expect((await videoTrack()).clips[0]!.look?.transform?.x ?? 0).toBe(0);
+  // Las marcas aparecen sobre el clip y el monitor interpola entre ellas.
+  await expect(page.locator(".row.video .clip .kf")).toHaveCount(2);
+  await seekTo(page, 0.41);
+  await expect(posX.locator("input.value")).not.toHaveValue("0 %");
+  await expect(posX.locator("input.value")).not.toHaveValue("40 %");
+  await page.screenshot({ path: resolve(SHOTS, "keyframes.png") });
+  // Navegar al fotograma clave anterior y quitarlo deja la animación con uno solo.
+  await inspector.getByRole("button", { name: "Fotograma clave anterior" }).click();
+  await expect(posX.locator(".key")).toHaveAttribute("aria-pressed", "true");
+  await posX.locator(".key").click();
+  await expect.poll(async () => (await videoTrack()).clips[0]!.look?.keyframes?.x?.length).toBe(1);
+});
+
+test("buscar durante la reproducción continúa desde el punto elegido", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  await seekTo(page, 0.05);
+  await page.keyboard.press("Space");
+  await page.waitForTimeout(300);
+  // Clic en la regla al 85 % mientras reproduce: el cabezal no debe volver atrás.
+  await seekTo(page, 0.85);
+  await page.waitForTimeout(200);
+  const head = (await page.locator(".timeline .playhead").boundingBox())!;
+  const clip = (await page.locator(".row.video .clip").first().boundingBox())!;
+  expect(head.x).toBeGreaterThan(clip.x + clip.width * 0.8);
+  await page.keyboard.press("Space");
+});
+
+test("Escape cancela el arrastre de un clip", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  await addWithPlus(page, "Vertical VP9.webm");
+  const second = (await page.locator(".row.video .clip").nth(1).boundingBox())!;
+  await page.mouse.move(second.x + second.width / 2, second.y + second.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(second.x + second.width / 2 + 120, second.y + second.height / 2, { steps: 8 });
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  const v = await videoTrack();
+  expect(v.clips.map((c) => c.start)).toEqual([0, 120]);
+});

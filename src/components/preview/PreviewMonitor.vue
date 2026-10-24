@@ -139,17 +139,33 @@ const zoomPercent = computed(() => {
 // --- Reproductor del medio de origen ---
 
 let frameHandle = 0;
+let frameEl: HTMLMediaElement | null = null;
+let frameKind: "video" | "raf" | null = null;
+
+/** Cancela el bucle de seguimiento pendiente (un solo bucle a la vez). */
+function stopTicking() {
+  if (frameKind === "video" && frameEl instanceof HTMLVideoElement && "cancelVideoFrameCallback" in frameEl) frameEl.cancelVideoFrameCallback(frameHandle);
+  else if (frameKind === "raf") cancelAnimationFrame(frameHandle);
+  frameKind = null;
+  frameEl = null;
+}
 
 function tick() {
+  stopTicking();
   const el = media.value;
   if (!el) return;
   if (!src.scrubbing) src.current = el.currentTime;
   if (el instanceof HTMLVideoElement && "requestVideoFrameCallback" in el) {
+    frameEl = el;
+    frameKind = "video";
     frameHandle = el.requestVideoFrameCallback((_now, meta) => {
+      frameKind = null;
       if (!src.scrubbing) src.current = meta.mediaTime;
       if (!el.paused) tick();
     });
   } else if (!el.paused) {
+    frameEl = el;
+    frameKind = "raf";
     frameHandle = requestAnimationFrame(tick);
   }
 }
@@ -199,6 +215,7 @@ function onPlay() {
 
 function onPause() {
   src.playing = false;
+  stopTicking();
   if (media.value) src.current = media.value.currentTime;
 }
 
@@ -394,7 +411,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKey);
   resizeObs?.disconnect();
-  cancelAnimationFrame(frameHandle);
+  stopTicking();
 });
 
 function onImageLoad(e: Event) {

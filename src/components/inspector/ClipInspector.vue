@@ -12,6 +12,8 @@ import { formatTimecode } from "@/lib/timecode";
 import { useTimeline } from "@/stores/timeline";
 import { useProject } from "@/stores/project";
 import PropList from "./PropList.vue";
+import KeyButton from "./KeyButton.vue";
+import { lookOf } from "@/lib/look";
 
 const props = defineProps<{ items: Array<{ track: Track; clip: Clip }> }>();
 const tl = useTimeline();
@@ -106,6 +108,7 @@ const allEnabled = computed(() => props.items.every((x) => x.clip.enabled));
 const ids = computed(() => props.items.map((x) => x.clip.id));
 const audioIds = computed(() => audioItems.value.map((x) => x.clip.id));
 const allMuted = computed(() => audioItems.value.length > 0 && audioItems.value.every((x) => x.clip.muted));
+const singleAudio = computed(() => (audioItems.value.length === 1 ? audioItems.value[0]!.clip.id : null));
 
 // --- Volumen en decibelios (como en el mezclador) ---
 const MIN_DB = -60;
@@ -114,7 +117,8 @@ const toDb = (v: number) => (v <= 0 ? -Infinity : 20 * Math.log10(v));
 const fromDb = (db: number) => (db <= MIN_DB ? 0 : Math.pow(10, db / 20));
 
 const volume = computed(() => {
-  const vals = audioItems.value.map((x) => x.clip.volume);
+  // En el cabezal (si el volumen está animado, el de sus fotogramas clave).
+  const vals = audioItems.value.map((x) => tl.volumeAt(x.clip.id, tl.playhead));
   if (!vals.length) return null;
   const first = vals[0]!;
   return vals.every((v) => Math.abs(v - first) < 1e-6) ? first : null;
@@ -136,7 +140,12 @@ function onVolumeInput(e: Event) {
 async function commitVolume(db: number) {
   // Un pequeño imán en 0 dB para volver fácilmente al volumen original.
   const snapped = Math.abs(db) < 0.6 ? 0 : db;
-  await tl.edit({ op: "setClipProps", clipIds: audioIds.value, volume: fromDb(snapped) }, { select: false });
+  const v = fromDb(snapped);
+  // Con el volumen animado, el cambio va al fotograma clave del cabezal.
+  const keyed = audioItems.value.filter((x) => lookOf(x.clip.look).keyframes.volume.length).map((x) => x.clip.id);
+  const fixed = audioIds.value.filter((id) => !keyed.includes(id));
+  if (fixed.length) await tl.edit({ op: "setClipProps", clipIds: fixed, volume: v }, { select: false });
+  if (keyed.length) await tl.setProps(keyed, { volume: v }, "Volumen");
   draftDb.value = null;
 }
 
@@ -265,6 +274,7 @@ function showInLibrary() {
             @keydown="onDbKey"
             @focus="($event.target as HTMLInputElement).select()"
           />
+          <KeyButton :clip-id="singleAudio" prop="volume" :value="volume ?? 1" label="Volumen" />
         </div>
         <div class="presets">
           <button type="button" class="btn small" :disabled="allMuted" @click="commitVolume(-6)">−6 dB</button>

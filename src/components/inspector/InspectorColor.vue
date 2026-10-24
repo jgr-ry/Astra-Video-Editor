@@ -23,7 +23,8 @@ const thumb = computed(() => {
   return t ? fileUrl(t) : null;
 });
 
-const preview = (c: Partial<ColorAdjust>) => tl.previewLook(ids.value, { color: { ...color.value, ...c } });
+// Solo el ajuste que cambia: con varios clips, cada uno conserva los demás.
+const preview = (c: Partial<ColorAdjust>) => tl.previewLook(ids.value, { color: c });
 const commit = (c: Partial<ColorAdjust>, label = "Ajuste de color") => tl.updateLook(ids.value, { color: c }, label);
 
 /** El filtro activo es el que coincide exactamente con los ajustes actuales. */

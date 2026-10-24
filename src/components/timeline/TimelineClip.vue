@@ -27,10 +27,19 @@ const props = defineProps<{
 const text = computed(() => (props.clip.source.type === "text" ? props.clip.source.text : null));
 const styled = computed(() => {
   const l = props.clip.look;
-  return !!l && (!!l.color || !!l.transform || l.opacity != null || !!l.animIn || !!l.animOut || !!l.fadeIn || !!l.fadeOut || !!l.fit);
+  return !!l && (!!l.color || !!l.transform || l.opacity != null || !!l.animIn || !!l.animOut || !!l.fadeIn || !!l.fadeOut || !!l.fit || !!l.keyframes);
 });
 
 const width = computed(() => Math.max(2, props.clip.duration * props.zoom));
+
+/** Fotogramas clave dentro del clip (de cualquier propiedad), en píxeles desde su borde. */
+const keyMarks = computed(() => {
+  const k = props.clip.look?.keyframes;
+  if (!k) return [];
+  const frames = new Set<number>();
+  for (const list of Object.values(k)) for (const key of list ?? []) if (key.frame >= 0 && key.frame < props.clip.duration) frames.add(key.frame);
+  return [...frames].sort((a, b) => a - b).map((f) => (f + 0.5) * props.zoom);
+});
 const offline = computed(() => props.runtime && !props.runtime.online);
 const isAudioTrack = computed(() => props.track.kind === "audio");
 const showEmbeddedWave = computed(
@@ -146,6 +155,9 @@ const wave = computed(() => {
       <EyeOff v-if="!clip.enabled" :size="11" class="ic" />
       <Unlink v-if="offline" :size="11" class="ic bad" />
     </div>
+    <div v-if="keyMarks.length && width > 20" class="keys" aria-hidden="true">
+      <span v-for="x in keyMarks" :key="x" class="kf" :style="{ left: `${x}px` }" />
+    </div>
     <div class="handle left" data-handle="start" />
     <div class="handle right" data-handle="end" />
   </div>
@@ -165,6 +177,26 @@ const wave = computed(() => {
 
 .clip.audio {
   background: #1f5d4a;
+}
+
+.keys {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 3px;
+  height: 8px;
+  pointer-events: none;
+}
+
+.kf {
+  position: absolute;
+  top: 0;
+  width: 7px;
+  height: 7px;
+  margin-left: -3.5px;
+  background: #f2b53d;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.55);
+  transform: rotate(45deg);
 }
 
 .clip.image {

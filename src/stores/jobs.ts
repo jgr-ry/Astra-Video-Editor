@@ -9,6 +9,9 @@ export const useJobs = defineStore("jobs", () => {
   /** Trabajos terminados recientemente (para el panel de actividad). */
   const history = ref<JobInfo[]>([]);
   const listeners = new Map<Uuid, Array<(job: JobInfo) => void>>();
+  /** Últimos trabajos terminados: el aviso de «terminado» puede llegar antes que la
+   *  respuesta del comando que lo lanzó, y quien espera aún no se ha apuntado. */
+  const finished = new Map<Uuid, JobInfo>();
 
   const active = computed(() => [...jobs.value.values()].filter((j) => j.state === "queued" || j.state === "running"));
   const visible = computed(() =>
@@ -44,20 +47,21 @@ export const useJobs = defineStore("jobs", () => {
       }
       case "finished": {
         const j = map.get(e.id);
-        if (j) {
-          const done: JobInfo = {
-            ...j,
-            state: e.outcome.status,
-            progress: e.outcome.status === "succeeded" ? 1 : j.progress,
-            error: e.outcome.status === "failed" ? e.outcome.error : undefined,
-          };
-          map.delete(e.id);
-          if (done.kind !== "thumbnail" && done.kind !== "waveform" && done.kind !== "filmstrip") {
-            history.value = [done, ...history.value].slice(0, 20);
-          }
-          listeners.get(e.id)?.forEach((cb) => cb(done));
-          listeners.delete(e.id);
+        const base: JobInfo = j ?? { id: e.id, kind: "analyze", label: "", state: "running", progress: null, message: null, mediaId: null };
+        const done: JobInfo = {
+          ...base,
+          state: e.outcome.status,
+          progress: e.outcome.status === "succeeded" ? 1 : base.progress,
+          error: e.outcome.status === "failed" ? e.outcome.error : undefined,
+        };
+        map.delete(e.id);
+        if (j && done.kind !== "thumbnail" && done.kind !== "waveform" && done.kind !== "filmstrip") {
+          history.value = [done, ...history.value].slice(0, 20);
         }
+        finished.set(e.id, done);
+        if (finished.size > 300) finished.delete(finished.keys().next().value!);
+        listeners.get(e.id)?.forEach((cb) => cb(done));
+        listeners.delete(e.id);
         break;
       }
     }
@@ -66,6 +70,8 @@ export const useJobs = defineStore("jobs", () => {
 
   /** Espera a que termine un trabajo concreto. */
   function whenFinished(id: Uuid): Promise<JobInfo> {
+    const done = finished.get(id);
+    if (done) return Promise.resolve(done);
     return new Promise((resolve) => {
       const list = listeners.get(id) ?? [];
       list.push(resolve);

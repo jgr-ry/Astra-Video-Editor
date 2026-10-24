@@ -6,7 +6,7 @@ import { useProject } from "@/stores/project";
 import { usePlayback } from "@/stores/playback";
 import { useJobs } from "@/stores/jobs";
 import { audibleClipsAt, audioFadeGain, clipEnd, mediaIdOf, sourceSecondsAt, textOf, visualItems, windowProgress, type VisualItem } from "@/lib/timeline";
-import { animate, colorMatrix, fitSize, hasColor, lookOf, maskImage, matrixValues, mergeLook, polygonsPath, transitionFrame } from "@/lib/look";
+import { animate, colorMatrix, evalKeys, fitSize, hasColor, lookOf, maskImage, matrixValues, mergeLook, opacityAt, polygonsPath, transformAt, transitionFrame } from "@/lib/look";
 import { displaySize } from "@/lib/format";
 import { textPreview } from "@/lib/textPreviews";
 import { mediaErrorReason, pickSource } from "@/lib/mediaSource";
@@ -15,6 +15,7 @@ import { logError } from "@/lib/log";
 import * as flows from "@/lib/workflows";
 import type { Clip, MediaItem, Uuid } from "@/lib/types";
 import TransformOverlay from "./TransformOverlay.vue";
+import PooledMedia from "./PooledMedia.vue";
 import type { LayerView, Slot } from "./programTypes";
 
 // Reproduce la línea de tiempo. Cada clip visible (o que suena) tiene su propio
@@ -129,8 +130,8 @@ function bind(id: Uuid, el: unknown) {
 function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | null {
   const v = slot.visual!;
   const clip = slot.clip;
-  const preview = tl.lookPreview;
-  const look = lookOf(preview?.clipIds.includes(clip.id) ? mergeLook(clip.look, preview.patch) : clip.look);
+  const patch = tl.lookPreview?.[clip.id];
+  const look = lookOf(patch ? mergeLook(clip.look, patch) : clip.look);
   let base: [number, number];
   let textUrl: string | null = null;
   if (slot.kind === "text") {
@@ -143,8 +144,10 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
     if (!vi) return null;
     base = fitSize(displaySize(vi), [fw, fh], look.fit);
   }
-  const st = animate(f - clip.start, clip.duration, look);
-  let opacity = look.opacity * st.opacity;
+  const local = f - clip.start;
+  const st = animate(local, clip.duration, look);
+  const tr = transformAt(look, local);
+  let opacity = opacityAt(look, local) * st.opacity;
   let { dx, dy, scale: k } = st;
   let rot = 0;
   let blurOut = 0;
@@ -183,7 +186,6 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
     }
     if (t.flash) dip = { color: t.flash[0], alpha: t.flash[1] };
   }
-  const tr = look.transform;
   const s = tr.scale * k;
   const color = look.color;
   // Desenfoque estático y de la transición combinados (dos gaussianas seguidas = una de σ² sumadas).
@@ -194,6 +196,7 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
   return {
     slot,
     look,
+    tf: tr,
     clipPath,
     clipPoly,
     box: { left: fw / 2 - base[0] / 2, top: fh / 2 - base[1] / 2, width: base[0], height: base[1] },
@@ -234,7 +237,8 @@ function expectedTime(clip: Clip, f: number, center: boolean): number {
 
 function applyAudio(el: HTMLMediaElement, slot: Slot, f: number) {
   const silent = !slot.audible || playback.muted;
-  setElementGain(el, silent ? 0 : slot.clip.volume * audioFadeGain(slot.clip, f) * playback.volume);
+  const volume = evalKeys(lookOf(slot.clip.look).keyframes.volume, f - slot.clip.start) ?? slot.clip.volume;
+  setElementGain(el, silent ? 0 : volume * audioFadeGain(slot.clip, f) * playback.volume);
 }
 
 function sync(f: number, playing: boolean) {
@@ -248,9 +252,14 @@ function sync(f: number, playing: boolean) {
     const to = slot.visual?.to ?? clipEnd(slot.clip);
     const covers = f >= from && f < to;
     if (covers) {
-      const want = expectedTime(slot.clip, f, !playing);
+      let want = expectedTime(slot.clip, f, !playing);
+      // Pasado el final del medio (segunda mitad de una transición): se queda en el
+      // último fotograma. Un elemento terminado volvería al principio con play().
+      const end = Number.isFinite(el.duration) && el.duration > 0 ? el.duration - 0.25 / tl.fps : Infinity;
+      const pastEnd = want >= end;
+      if (pastEnd) want = end;
       // Antes del principio del medio (transición): se queda en el primer fotograma.
-      const holding = !!slot.clip.freeze || sourceSecondsAt(slot.clip, f, tl.rate) < 0;
+      const holding = !!slot.clip.freeze || pastEnd || el.ended || sourceSecondsAt(slot.clip, f, tl.rate) < 0;
       if (playing && !holding) {
         if (el.paused) {
           if (Math.abs(el.currentTime - want) > 0.04) el.currentTime = want;
@@ -274,8 +283,15 @@ function sync(f: number, playing: boolean) {
 let raf = 0;
 let startTime = 0;
 let startFrame = 0;
+/** Último fotograma que escribió el reloj: si el cabezal es otro, alguien buscó. */
+let written = 0;
 
 function tick(now: number) {
+  if (tl.playhead !== written) {
+    // Búsqueda durante la reproducción (regla, Inicio, marcadores…): el reloj sigue desde ahí.
+    startFrame = tl.playhead;
+    startTime = now;
+  }
   const f = startFrame + ((now - startTime) / 1000) * tl.fps * tl.playRate;
   const end = tl.outPoint != null && startFrame < tl.outPoint ? tl.outPoint : tl.duration;
   if (f >= end) {
@@ -285,6 +301,7 @@ function tick(now: number) {
   }
   const whole = Math.floor(f);
   if (whole !== tl.playhead) tl.playhead = whole;
+  written = tl.playhead;
   sync(f, true);
   raf = requestAnimationFrame(tick);
 }
@@ -298,6 +315,7 @@ function start() {
   if (tl.playhead >= tl.duration - 1) tl.seek(tl.inPoint ?? 0);
   startFrame = tl.playhead;
   startTime = performance.now();
+  written = tl.playhead;
   cancelAnimationFrame(raf);
   raf = requestAnimationFrame(tick);
 }
@@ -402,16 +420,12 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
           :style="{ zIndex: layerById.get(s.clip.id)?.z ?? 0, clipPath: layerById.get(s.clip.id)?.clipPath }"
         >
           <div class="layer" :style="layerStyle(s.clip.id)">
-            <video
+            <PooledMedia
               v-if="s.kind === 'video' && s.src"
-              :ref="(el) => bind(s.clip.id, el)"
+              kind="video"
               :src="s.src"
-              crossorigin="anonymous"
-              class="fill"
-              :style="{ filter: layerById.get(s.clip.id)?.filter }"
-              preload="auto"
-              playsinline
-              disablepictureinpicture
+              :filter="layerById.get(s.clip.id)?.filter"
+              :bind-el="(el) => bind(s.clip.id, el)"
               @loadedmetadata="onLoaded"
               @error="onError(s, $event)"
             />
@@ -443,12 +457,11 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
             opacity: layerById.get(s.clip.id)!.dip!.alpha,
           }"
         />
-        <audio
+        <PooledMedia
           v-if="s.kind === 'audio' && s.src"
-          :ref="(el) => bind(s.clip.id, el)"
+          kind="audio"
           :src="s.src"
-          crossorigin="anonymous"
-          preload="auto"
+          :bind-el="(el) => bind(s.clip.id, el)"
           @loadedmetadata="onLoaded"
           @error="onError(s, $event)"
         />

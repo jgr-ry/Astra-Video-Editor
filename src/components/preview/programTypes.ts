@@ -1,5 +1,5 @@
 import type { VisualItem } from "@/lib/timeline";
-import type { Clip, Look, Uuid } from "@/lib/types";
+import type { Clip, Look, Transform, Uuid } from "@/lib/types";
 
 /** Elemento del monitor de programa para un clip (activo o precargado). */
 export interface Slot {
@@ -22,6 +22,8 @@ export interface Slot {
 export interface LayerView {
   slot: Slot;
   look: Look;
+  /** Transformación en el fotograma actual (con fotogramas clave). */
+  tf: Transform;
   /** Máscara de la transición (en coordenadas del cuadro). */
   clipPath: string | undefined;
   /** Polígonos de la transición, como `<clipPath>` SVG en fracciones del cuadro. */

@@ -168,7 +168,9 @@ export function useTimelineInteractions(opts: {
     lastPointer = e;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
-    window.addEventListener("keydown", onKey);
+    // En captura: el panel de la línea de tiempo también usa Escape (deseleccionar) y
+    // detiene la propagación; durante un arrastre, Escape debe cancelarlo.
+    window.addEventListener("keydown", onKey, true);
     cancelAnimationFrame(scrollRaf);
     scrollRaf = requestAnimationFrame(autoScroll);
   }
@@ -176,7 +178,7 @@ export function useTimelineInteractions(opts: {
   function end() {
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
-    window.removeEventListener("keydown", onKey);
+    window.removeEventListener("keydown", onKey, true);
     cancelAnimationFrame(scrollRaf);
     drag.s = { kind: "none" };
     lastPointer = null;
@@ -184,7 +186,8 @@ export function useTimelineInteractions(opts: {
 
   function onKey(e: KeyboardEvent) {
     if (e.key === "Escape") {
-      e.stopPropagation();
+      e.preventDefault();
+      e.stopImmediatePropagation();
       end();
     }
   }

@@ -1,10 +1,14 @@
 // Utilidades de teclado.
 
 /** `true` si el usuario está escribiendo (no deben dispararse atajos de una tecla). */
+/** Tipos de `<input>` que no son para escribir: deslizadores, casillas, botones… */
+const NON_TEXT_INPUTS = new Set(["range", "checkbox", "radio", "button", "submit", "reset", "color", "file", "image"]);
+
 export function isTyping(e: KeyboardEvent): boolean {
   const t = e.target as HTMLElement | null;
   if (!t) return false;
-  return t.isContentEditable || t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT";
+  if (t instanceof HTMLInputElement) return !NON_TEXT_INPUTS.has(t.type);
+  return t.isContentEditable || t.tagName === "TEXTAREA" || t.tagName === "SELECT";
 }
 
 /** Combinación normalizada: «Ctrl+Shift+S», «Space», «ArrowLeft»… */

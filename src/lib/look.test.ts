@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { animate, BLINDS, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame } from "./look";
+import { animate, BLINDS, evalKeys, transformAt, upsertKey, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame } from "./look";
 
 const apply = (m: number[][], rgb: [number, number, number]) => [0, 1, 2].map((i) => m[i]![0]! * rgb[0] + m[i]![1]! * rgb[1] + m[i]![2]! * rgb[2] + m[i]![4]!);
 
@@ -107,5 +107,31 @@ describe("máscaras (mismos casos que style.rs)", () => {
     const r = { ...e, shape: "rectangle" as const, feather: 0, invert: true };
     expect(maskAlpha(r, 0.5, 0.5)).toBe(0);
     expect(maskAlpha(r, 0.1, 0.1)).toBe(1);
+  });
+
+  it("fotogramas clave: mismos valores de referencia que el núcleo", () => {
+    // Los mismos casos están en crates/astra-core/src/timeline/style.rs.
+    const keys = [
+      { frame: 10, value: 0, ease: "linear" as const },
+      { frame: 20, value: 1 },
+      { frame: 30, value: 0, ease: "hold" as const },
+      { frame: 40, value: 5, ease: "linear" as const },
+    ];
+    expect(evalKeys([], 3)).toBeNull();
+    expect(evalKeys(keys, 0)).toBe(0);
+    expect(evalKeys(keys, 15)).toBe(0.5);
+    expect(evalKeys(keys, 20)).toBe(1);
+    expect(evalKeys(keys, 22.5)).toBeCloseTo(1 - 4 * Math.pow(0.25, 3), 12);
+    expect(evalKeys(keys, 39)).toBe(0);
+    expect(evalKeys(keys, 50)).toBe(5);
+    const look = lookOf({ keyframes: { scale: [{ frame: 0, value: 1, ease: "linear" }, { frame: 10, value: 2, ease: "linear" }] } });
+    expect(transformAt(look, 5).scale).toBe(1.5);
+  });
+
+  it("insertar un fotograma clave conserva el orden y su curva", () => {
+    const keys = upsertKey([{ frame: 0, value: 0 }, { frame: 20, value: 1, ease: "hold" }], 10, 0.5);
+    expect(keys.map((k) => k.frame)).toEqual([0, 10, 20]);
+    expect(upsertKey(keys, 20, 2)[2]).toEqual({ frame: 20, value: 2, ease: "hold" });
+    expect(upsertKey(keys, 10, 0.7, "linear")[1]).toEqual({ frame: 10, value: 0.7, ease: "linear" });
   });
 });

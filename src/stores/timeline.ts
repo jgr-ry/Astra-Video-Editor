@@ -2,7 +2,8 @@ import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { api } from "@/lib/api";
 import { clipEnd, findClip, linkedIds, nextEditPoint, timelineDuration } from "@/lib/timeline";
-import type { Frame, LookData, PasteClip, TimelineOp, Uuid } from "@/lib/types";
+import { evalKeys, keyAt, lookOf, mergeLook, staticPatch, upsertKey } from "@/lib/look";
+import type { Frame, KeyProp, LookData, PasteClip, TimelineOp, Uuid } from "@/lib/types";
 import { useNotices } from "./notices";
 import { useProject } from "./project";
 
@@ -28,7 +29,7 @@ export const useTimeline = defineStore("timeline", () => {
   const playRate = ref(1);
   const busy = ref(false);
   /** Aspecto provisional mientras se arrastra (en el monitor o un control), aún sin aplicar. */
-  const lookPreview = ref<{ clipIds: Uuid[]; patch: LookData } | null>(null);
+  const lookPreview = ref<Record<Uuid, LookData> | null>(null);
   /** Transición seleccionada en la línea de tiempo (se edita en el inspector). */
   const selectedTransition = ref<Uuid | null>(null);
   watch(selection, (s) => {
@@ -43,7 +44,97 @@ export const useTimeline = defineStore("timeline", () => {
   }
 
   function previewLook(clipIds: Uuid[], patch: LookData) {
-    lookPreview.value = { clipIds, patch };
+    lookPreview.value = Object.fromEntries(clipIds.map((id) => [id, patch]));
+  }
+
+  // --- Propiedades animables (fotogramas clave) ---
+
+  /** Fotograma del cabezal dentro del clip, o `null` si el cabezal está fuera. */
+  function localFrame(clipId: Uuid): Frame | null {
+    const c = findClip(timeline.value, clipId)?.clip;
+    if (!c || playhead.value < c.start || playhead.value >= clipEnd(c)) return null;
+    return playhead.value - c.start;
+  }
+
+  /** Parche que da a `prop` el valor `value` en el clip: si está animada, en el
+   *  fotograma clave del cabezal (lo crea o lo actualiza); si no, el valor fijo. */
+  function propPatch(clipId: Uuid, prop: KeyProp, value: number): LookData | null {
+    const c = findClip(timeline.value, clipId)?.clip;
+    if (!c) return null;
+    const keys = lookOf(c.look).keyframes[prop];
+    if (keys.length) {
+      const local = Math.min(Math.max(0, playhead.value - c.start), c.duration - 1);
+      return { keyframes: { [prop]: upsertKey(keys, local, value) } };
+    }
+    return prop === "volume" ? null : staticPatch(prop, value);
+  }
+
+  function propsPatch(clipId: Uuid, values: Partial<Record<KeyProp, number>>): LookData {
+    let patch: LookData = {};
+    for (const [prop, v] of Object.entries(values) as Array<[KeyProp, number]>) {
+      const p = propPatch(clipId, prop, v);
+      if (p) patch = mergeLook(patch, p);
+    }
+    return patch;
+  }
+
+  /** Vista provisional (mientras se arrastra) de unas propiedades en varios clips. */
+  function previewProps(clipIds: Uuid[], values: Partial<Record<KeyProp, number>>) {
+    lookPreview.value = Object.fromEntries(clipIds.map((id) => [id, propsPatch(id, values)]));
+  }
+
+  /** Aplica unas propiedades. Los clips que reciben el mismo parche van en una sola operación. */
+  async function setProps(clipIds: Uuid[], values: Partial<Record<KeyProp, number>>, label: string) {
+    const groups = new Map<string, { patch: LookData; ids: Uuid[] }>();
+    for (const id of clipIds) {
+      const patch = propsPatch(id, values);
+      if (!Object.keys(patch).length) continue;
+      const key = JSON.stringify(patch);
+      const g = groups.get(key);
+      if (g) g.ids.push(id);
+      else groups.set(key, { patch, ids: [id] });
+    }
+    let ok = true;
+    for (const g of groups.values()) ok = (await edit({ op: "updateLook", clipIds: g.ids, patch: g.patch, label }, { select: false })) && ok;
+    lookPreview.value = null;
+    return ok;
+  }
+
+  /** Activa/desactiva el fotograma clave de `prop` en el cabezal. `current` es el valor que se ve ahora. */
+  async function toggleKey(clipId: Uuid, prop: KeyProp, current: number) {
+    const c = findClip(timeline.value, clipId)?.clip;
+    const local = localFrame(clipId);
+    if (!c || local == null) return false;
+    const keys = lookOf(c.look).keyframes[prop];
+    if (keyAt(keys, local)) {
+      const rest = keys.filter((k) => k.frame !== local);
+      if (rest.length) return updateLook([clipId], { keyframes: { [prop]: rest } }, "Quitar fotograma clave");
+      // Sin claves, la propiedad se queda fija en el valor que tenía en este punto.
+      if (prop === "volume") {
+        await edit({ op: "setClipProps", clipIds: [clipId], volume: current }, { select: false });
+        return updateLook([clipId], { keyframes: { volume: [] } }, "Quitar animación");
+      }
+      return updateLook([clipId], { keyframes: { [prop]: [] }, ...staticPatch(prop, current) }, "Quitar animación");
+    }
+    return updateLook([clipId], { keyframes: { [prop]: upsertKey(keys, local, current) } }, "Añadir fotograma clave");
+  }
+
+  /** Lleva el cabezal al fotograma clave anterior o siguiente del clip (de cualquier propiedad). */
+  function jumpKey(clipId: Uuid, dir: -1 | 1) {
+    const c = findClip(timeline.value, clipId)?.clip;
+    if (!c) return;
+    const frames = [...new Set(Object.values(lookOf(c.look).keyframes).flatMap((l) => l.map((k) => k.frame + c.start)))]
+      .filter((f) => f >= c.start && f < clipEnd(c))
+      .sort((a, b) => a - b);
+    const target = dir > 0 ? frames.find((f) => f > playhead.value) : [...frames].reverse().find((f) => f < playhead.value);
+    if (target != null) seek(target);
+  }
+
+  /** Valor del volumen del clip en el fotograma `f` de la línea de tiempo (con sus claves). */
+  function volumeAt(clipId: Uuid, f: Frame): number {
+    const c = findClip(timeline.value, clipId)?.clip;
+    if (!c) return 1;
+    return evalKeys(lookOf(c.look).keyframes.volume, f - c.start) ?? c.volume;
   }
 
   const timeline = computed(() => project.project?.timeline ?? { tracks: [], markers: [] });
@@ -210,6 +301,12 @@ export const useTimeline = defineStore("timeline", () => {
     selectedTransition,
     updateLook,
     previewLook,
+    localFrame,
+    previewProps,
+    setProps,
+    toggleKey,
+    jumpKey,
+    volumeAt,
     timeline,
     rate,
     fps,

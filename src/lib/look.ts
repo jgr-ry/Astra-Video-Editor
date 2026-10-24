@@ -2,7 +2,7 @@
 // la exportación (crates/astra-core/src/timeline/style.rs y render/layer.rs);
 // las pruebas de ambos lados comparten valores de referencia.
 
-import type { Animation, AnimKind, ColorAdjust, Fit, Look, LookData, Mask, TextSpec, Transform, TransitionKind } from "./types";
+import type { Animation, AnimKind, ColorAdjust, Ease, Fit, Key, KeyProp, Keyframes, Look, LookData, Mask, TextSpec, Transform, TransitionKind } from "./types";
 
 export const NEUTRAL_TRANSFORM: Transform = { x: 0, y: 0, scale: 1, rotation: 0, flipH: false, flipV: false };
 export const NEUTRAL_COLOR: ColorAdjust = { brightness: 1, contrast: 1, saturation: 1, temperature: 0, tint: 0, hue: 0, sepia: 0, blur: 0, vignette: 0 };
@@ -19,9 +19,14 @@ export function mergeLook(base: LookData | undefined, patch: LookData): LookData
   return out;
 }
 
+export const KEY_PROPS: KeyProp[] = ["x", "y", "scale", "rotation", "opacity", "volume"];
+
+const noKeys = (): Keyframes => ({ x: [], y: [], scale: [], rotation: [], opacity: [], volume: [] });
+
 /** Aspecto completo a partir de lo que guarda el proyecto (que omite lo neutro). */
 export function lookOf(d: LookData | undefined): Look {
   return {
+    keyframes: { ...noKeys(), ...d?.keyframes },
     fit: d?.fit ?? "contain",
     transform: { ...NEUTRAL_TRANSFORM, ...d?.transform },
     opacity: d?.opacity ?? 1,
@@ -168,6 +173,70 @@ export function fitSize(src: [number, number], canvas: [number, number], fit: Fi
 }
 
 const easeOut = (t: number) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+
+// --- Fotogramas clave (iguales que `eval_keys` en timeline/style.rs) -------------
+
+const easeInOutKey = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+
+/** Valor de una lista ordenada de fotogramas clave en el fotograma `f` (o `null` si no hay). */
+export function evalKeys(keys: Key[] | undefined, f: number): number | null {
+  if (!keys?.length) return null;
+  const first = keys[0]!;
+  const last = keys[keys.length - 1]!;
+  if (f <= first.frame) return first.value;
+  if (f >= last.frame) return last.value;
+  let i = 0;
+  while (i + 1 < keys.length && keys[i + 1]!.frame <= f) i++;
+  const a = keys[i]!;
+  const b = keys[Math.min(i + 1, keys.length - 1)]!;
+  const span = b.frame - a.frame;
+  if (span <= 0) return b.value;
+  const t0 = (f - a.frame) / span;
+  const ease: Ease = a.ease ?? "smooth";
+  const t = ease === "linear" ? t0 : ease === "hold" ? 0 : easeInOutKey(t0);
+  return a.value + (b.value - a.value) * t;
+}
+
+/** Transformación en el fotograma `local` del clip, con sus fotogramas clave. */
+export function transformAt(look: Look, local: number): Transform {
+  const k = look.keyframes;
+  const t = look.transform;
+  return {
+    ...t,
+    x: evalKeys(k.x, local) ?? t.x,
+    y: evalKeys(k.y, local) ?? t.y,
+    scale: evalKeys(k.scale, local) ?? t.scale,
+    rotation: evalKeys(k.rotation, local) ?? t.rotation,
+  };
+}
+
+/** Opacidad en el fotograma `local` (sin fundidos ni animaciones). */
+export const opacityAt = (look: Look, local: number) => evalKeys(look.keyframes.opacity, local) ?? look.opacity;
+
+/** Inserta o sustituye el fotograma clave de `frame` (conserva su suavizado si ya existía). */
+export function upsertKey(keys: Key[], frame: number, value: number, ease?: Ease): Key[] {
+  const out = keys.filter((k) => k.frame !== frame);
+  const prev = keys.find((k) => k.frame === frame);
+  const e = ease ?? prev?.ease;
+  out.push(e && e !== "smooth" ? { frame, value, ease: e } : { frame, value });
+  return out.sort((a, b) => a.frame - b.frame);
+}
+
+export const keyAt = (keys: Key[], frame: number) => keys.find((k) => k.frame === frame) ?? null;
+
+/** Valor fijo (sin animar) de una propiedad. */
+export function staticValue(look: Look, prop: KeyProp, volume = 1): number {
+  if (prop === "opacity") return look.opacity;
+  if (prop === "volume") return volume;
+  return look.transform[prop];
+}
+
+/** Parche que fija el valor estático de una propiedad (no vale para el volumen). */
+export function staticPatch(prop: Exclude<KeyProp, "volume">, value: number): LookData {
+  return prop === "opacity" ? { opacity: value } : { transform: { [prop]: value } };
+}
+
+
 
 export interface AnimatedState {
   opacity: number;

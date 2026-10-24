@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { FlipHorizontal2, FlipVertical2, RotateCcw } from "@lucide/vue";
-import type { AnimKind, Clip, LookData, MaskShape, Track } from "@/lib/types";
-import { ANIMATIONS, DEFAULT_MASK, lookOf, NEUTRAL_TRANSFORM } from "@/lib/look";
+import { ChevronLeft, ChevronRight, FlipHorizontal2, FlipVertical2, RotateCcw } from "@lucide/vue";
+import type { AnimKind, Clip, Ease, KeyProp, LookData, MaskShape, Track } from "@/lib/types";
+import { ANIMATIONS, DEFAULT_MASK, keyAt, lookOf, NEUTRAL_TRANSFORM, opacityAt, transformAt, upsertKey } from "@/lib/look";
 import { mediaIdOf, textOf } from "@/lib/timeline";
 import { formatTimecode } from "@/lib/timecode";
 import { useTimeline } from "@/stores/timeline";
 import { useProject } from "@/stores/project";
 import SliderField from "./SliderField.vue";
+import KeyButton from "./KeyButton.vue";
 
 const props = defineProps<{ items: Array<{ track: Track; clip: Clip }> }>();
 const tl = useTimeline();
@@ -28,6 +29,38 @@ const speedable = computed(() =>
 
 const preview = (patch: LookData) => tl.previewLook(ids.value, patch);
 const commit = (patch: LookData, label: string) => tl.updateLook(ids.value, patch, label);
+
+// --- Propiedades animables ---
+/** Solo con un clip seleccionado se pueden poner fotogramas clave. */
+const single = computed(() => (visual.value.length === 1 ? visual.value[0]!.clip.id : null));
+/** Fotograma del cabezal dentro del clip (limitado al clip, para mostrar valores). */
+const local = computed(() => {
+  const c = first.value;
+  return c ? Math.min(Math.max(0, tl.playhead - c.start), c.duration - 1) : 0;
+});
+const tf = computed(() => transformAt(look.value, local.value));
+const opacityNow = computed(() => opacityAt(look.value, local.value));
+const previewProp = (prop: KeyProp, v: number) => tl.previewProps(ids.value, { [prop]: v });
+const commitProp = (prop: KeyProp, v: number, label: string) => tl.setProps(ids.value, { [prop]: v }, label);
+const VISUAL_PROPS = ["x", "y", "scale", "rotation", "opacity"] as const;
+const animated = computed(() => VISUAL_PROPS.some((p) => look.value.keyframes[p].length > 0));
+/** Fotogramas clave (de cualquier propiedad) en el cabezal. */
+const keysHere = computed(() => {
+  const f = single.value ? tl.localFrame(single.value) : null;
+  if (f == null) return [];
+  return VISUAL_PROPS.map((p) => ({ prop: p, key: keyAt(look.value.keyframes[p], f) })).filter((x) => !!x.key);
+});
+const easeHere = computed<Ease | "mixed" | null>(() => {
+  const eases = new Set(keysHere.value.map((x) => x.key!.ease ?? "smooth"));
+  return eases.size === 0 ? null : eases.size === 1 ? [...eases][0]! : "mixed";
+});
+function setEase(ease: Ease) {
+  const f = single.value ? tl.localFrame(single.value) : null;
+  if (f == null || !keysHere.value.length) return;
+  const keyframes: LookData["keyframes"] = {};
+  for (const { prop, key } of keysHere.value) keyframes[prop] = upsertKey(look.value.keyframes[prop], f, key!.value, ease);
+  void commit({ keyframes }, "Curva de animación");
+}
 
 // --- Velocidad ---
 const SPEEDS = [0.25, 0.5, 1, 1.5, 2, 4];
@@ -64,14 +97,18 @@ function setAnim(side: "animIn" | "animOut", kind: AnimKind) {
 }
 
 const mask = computed(() => look.value.mask);
+// Solo se envía lo que cambia: con varios clips seleccionados, cada uno conserva lo demás.
 function setMaskShape(shape: MaskShape) {
   if (shape === "none") void commit({ mask: null } as unknown as LookData, "Quitar máscara");
-  else void commit({ mask: { ...mask.value, shape } }, "Máscara");
+  else void commit({ mask: { shape } }, "Máscara");
 }
-const previewMask = (p: Partial<typeof DEFAULT_MASK>) => preview({ mask: { ...mask.value, ...p } });
-const commitMask = (p: Partial<typeof DEFAULT_MASK>) => commit({ mask: { ...mask.value, ...p } }, "Máscara");
+const previewMask = (p: Partial<typeof DEFAULT_MASK>) => preview({ mask: p });
+const commitMask = (p: Partial<typeof DEFAULT_MASK>) => commit({ mask: p }, "Máscara");
 
-const transformChanged = computed(() => JSON.stringify(look.value.transform) !== JSON.stringify(NEUTRAL_TRANSFORM) || look.value.opacity !== 1);
+const transformChanged = computed(() => JSON.stringify(look.value.transform) !== JSON.stringify(NEUTRAL_TRANSFORM) || look.value.opacity !== 1 || animated.value);
+function resetComposition() {
+  void commit({ transform: { ...NEUTRAL_TRANSFORM }, opacity: 1, keyframes: { x: [], y: [], scale: [], rotation: [], opacity: [] } }, "Restablecer composición");
+}
 </script>
 
 <template>
@@ -79,7 +116,7 @@ const transformChanged = computed(() => JSON.stringify(look.value.transform) !==
     <section class="group">
       <header class="g-head">
         <h3>Composición</h3>
-        <button v-if="transformChanged" type="button" class="link" @click="commit({ transform: { ...NEUTRAL_TRANSFORM }, opacity: 1 }, 'Restablecer composición')">
+        <button v-if="transformChanged" type="button" class="link" @click="resetComposition">
           <RotateCcw :size="12" />Restablecer
         </button>
       </header>
@@ -93,7 +130,7 @@ const transformChanged = computed(() => JSON.stringify(look.value.transform) !==
       </div>
       <SliderField
         label="Posición X"
-        :model-value="look.transform.x"
+        :model-value="tf.x"
         :min="-1"
         :max="1"
         :step="0.001"
@@ -101,12 +138,14 @@ const transformChanged = computed(() => JSON.stringify(look.value.transform) !==
         :to-display="(v) => v * 100"
         :from-display="(v) => v / 100"
         unit=" %"
-        @preview="(v) => preview({ transform: { ...look.transform, x: v } })"
-        @commit="(v) => commit({ transform: { x: v } }, 'Mover en el cuadro')"
-      />
+        @preview="(v) => previewProp('x', v)"
+        @commit="(v) => commitProp('x', v, 'Mover en el cuadro')"
+      >
+        <template #key><KeyButton :clip-id="single" prop="x" :value="tf.x" label="Posición X" /></template>
+      </SliderField>
       <SliderField
         label="Posición Y"
-        :model-value="look.transform.y"
+        :model-value="tf.y"
         :min="-1"
         :max="1"
         :step="0.001"
@@ -114,12 +153,14 @@ const transformChanged = computed(() => JSON.stringify(look.value.transform) !==
         :to-display="(v) => v * 100"
         :from-display="(v) => v / 100"
         unit=" %"
-        @preview="(v) => preview({ transform: { ...look.transform, y: v } })"
-        @commit="(v) => commit({ transform: { y: v } }, 'Mover en el cuadro')"
-      />
+        @preview="(v) => previewProp('y', v)"
+        @commit="(v) => commitProp('y', v, 'Mover en el cuadro')"
+      >
+        <template #key><KeyButton :clip-id="single" prop="y" :value="tf.y" label="Posición Y" /></template>
+      </SliderField>
       <SliderField
         label="Escala"
-        :model-value="look.transform.scale"
+        :model-value="tf.scale"
         :min="0.05"
         :max="5"
         :step="0.01"
@@ -127,24 +168,28 @@ const transformChanged = computed(() => JSON.stringify(look.value.transform) !==
         :to-display="(v) => v * 100"
         :from-display="(v) => v / 100"
         unit=" %"
-        @preview="(v) => preview({ transform: { ...look.transform, scale: v } })"
-        @commit="(v) => commit({ transform: { scale: v } }, 'Escalar')"
-      />
+        @preview="(v) => previewProp('scale', v)"
+        @commit="(v) => commitProp('scale', v, 'Escalar')"
+      >
+        <template #key><KeyButton :clip-id="single" prop="scale" :value="tf.scale" label="Escala" /></template>
+      </SliderField>
       <SliderField
         label="Rotación"
-        :model-value="look.transform.rotation"
+        :model-value="tf.rotation"
         :min="-180"
         :max="180"
         :step="0.5"
         :neutral="0"
         :decimals="1"
         unit="°"
-        @preview="(v) => preview({ transform: { ...look.transform, rotation: v } })"
-        @commit="(v) => commit({ transform: { rotation: v } }, 'Girar')"
-      />
+        @preview="(v) => previewProp('rotation', v)"
+        @commit="(v) => commitProp('rotation', v, 'Girar')"
+      >
+        <template #key><KeyButton :clip-id="single" prop="rotation" :value="tf.rotation" label="Rotación" /></template>
+      </SliderField>
       <SliderField
         label="Opacidad"
-        :model-value="look.opacity"
+        :model-value="opacityNow"
         :min="0"
         :max="1"
         :step="0.01"
@@ -152,9 +197,31 @@ const transformChanged = computed(() => JSON.stringify(look.value.transform) !==
         :to-display="(v) => v * 100"
         :from-display="(v) => v / 100"
         unit=" %"
-        @preview="(v) => preview({ opacity: v })"
-        @commit="(v) => commit({ opacity: v }, 'Opacidad')"
-      />
+        @preview="(v) => previewProp('opacity', v)"
+        @commit="(v) => commitProp('opacity', v, 'Opacidad')"
+      >
+        <template #key><KeyButton :clip-id="single" prop="opacity" :value="opacityNow" label="Opacidad" /></template>
+      </SliderField>
+      <div v-if="single && animated" class="row keys-row">
+        <span class="row-label" title="Fotogramas clave">Claves</span>
+        <div class="keys-nav">
+          <button type="button" class="btn small icon" title="Fotograma clave anterior" aria-label="Fotograma clave anterior" @click="tl.jumpKey(single!, -1)"><ChevronLeft :size="14" /></button>
+          <button type="button" class="btn small icon" title="Fotograma clave siguiente" aria-label="Fotograma clave siguiente" @click="tl.jumpKey(single!, 1)"><ChevronRight :size="14" /></button>
+          <select
+            v-if="easeHere"
+            class="select"
+            aria-label="Curva hasta el siguiente fotograma clave"
+            title="Cómo se llega desde este fotograma clave al siguiente"
+            :value="easeHere"
+            @change="setEase(($event.target as HTMLSelectElement).value as Ease)"
+          >
+            <option v-if="easeHere === 'mixed'" value="mixed" disabled>Varias curvas</option>
+            <option value="smooth">Suave</option>
+            <option value="linear">Lineal</option>
+            <option value="hold">Mantener</option>
+          </select>
+        </div>
+      </div>
       <div class="row">
         <span class="row-label">Voltear</span>
         <div class="flips">
@@ -166,7 +233,7 @@ const transformChanged = computed(() => JSON.stringify(look.value.transform) !==
           </button>
         </div>
       </div>
-      <p class="hint faint">También puedes arrastrar el clip en el monitor, y tirar de sus esquinas o del círculo superior.</p>
+      <p class="hint faint">También puedes arrastrar el clip en el monitor, y tirar de sus esquinas o del círculo superior. Pulsa el rombo de una propiedad para animarla: cada cambio en otro punto del clip crea un fotograma clave.</p>
     </section>
 
     <section class="group">
@@ -253,7 +320,7 @@ const transformChanged = computed(() => JSON.stringify(look.value.transform) !==
         :step="0.05"
         :decimals="1"
         unit=" s"
-        @commit="(v) => commit({ animIn: { kind: look.animIn.kind, frames: secToFrames(v) } }, 'Animación')"
+        @commit="(v) => commit({ animIn: { frames: secToFrames(v) } }, 'Animación')"
       />
       <div class="row">
         <span class="row-label">Al salir</span>
@@ -270,7 +337,7 @@ const transformChanged = computed(() => JSON.stringify(look.value.transform) !==
         :step="0.05"
         :decimals="1"
         unit=" s"
-        @commit="(v) => commit({ animOut: { kind: look.animOut.kind, frames: secToFrames(v) } }, 'Animación')"
+        @commit="(v) => commit({ animOut: { frames: secToFrames(v) } }, 'Animación')"
       />
     </section>
   </div>
@@ -353,6 +420,24 @@ h3 {
 .select {
   height: 26px;
   font-size: var(--fs-12);
+}
+
+.keys-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.keys-nav .icon {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  padding: 0;
+}
+
+.keys-nav .select {
+  flex: 1;
+  min-width: 0;
 }
 
 .hint {
