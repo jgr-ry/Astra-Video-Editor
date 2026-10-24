@@ -132,3 +132,42 @@ fn text_and_speed_are_exported() {
     let white = (60..260).flat_map(|x| (60..120).map(move |y| (x, y))).filter(|&(x, y)| near(px(&f, x, y), [255, 255, 255], 30)).count();
     assert!(white > 500, "píxeles blancos del texto: {white}");
 }
+
+#[test]
+fn shaped_transitions_are_exported_like_the_preview() {
+    let (env, ids) = setup(&["red_2s.mp4", "blue_2s.mp4"]);
+    let a = add(&env, ids[0], 0, Some(30), None);
+    let b = add(&env, ids[1], 30, Some(30), Some(500_000));
+    let c = add(&env, ids[0], 60, Some(30), Some(500_000));
+    env.editor.timeline_edit(TimelineOp::AddTransition { left_clip_id: a, right_clip_id: b, kind: TransitionKind::BlindsV, frames: 20 }).unwrap();
+    env.editor.timeline_edit(TimelineOp::AddTransition { left_clip_id: b, right_clip_id: c, kind: TransitionKind::ClockWipe, frames: 20 }).unwrap();
+    let out = export(&env, ExportFormat::Mp4H264);
+    // Persianas al 52,5 %: cada banda de 40 px muestra el azul en sus primeros 21 px.
+    let f = frame(&out, 30);
+    assert!(near(px(&f, 8, 90), BLUE, 16), "{:?}", px(&f, 8, 90));
+    assert!(near(px(&f, 36, 90), RED, 16), "{:?}", px(&f, 36, 90));
+    assert!(near(px(&f, 48, 90), BLUE, 16), "segunda banda {:?}", px(&f, 48, 90));
+    // Reloj al 52,5 % (≈189°): el cuadrante superior derecho ya es rojo; el superior izquierdo aún azul.
+    let f = frame(&out, 60);
+    assert!(near(px(&f, 240, 45), RED, 16), "{:?}", px(&f, 240, 45));
+    assert!(near(px(&f, 80, 45), BLUE, 16), "{:?}", px(&f, 80, 45));
+}
+
+#[test]
+fn blurred_and_rotating_transitions_are_exported() {
+    let (env, ids) = setup(&["red_2s.mp4", "blue_2s.mp4"]);
+    let a = add(&env, ids[0], 0, Some(30), None);
+    let b = add(&env, ids[1], 30, Some(30), Some(500_000));
+    let c = add(&env, ids[0], 60, Some(30), Some(500_000));
+    env.editor.timeline_edit(TimelineOp::AddTransition { left_clip_id: a, right_clip_id: b, kind: TransitionKind::BlurDissolve, frames: 20 }).unwrap();
+    env.editor.timeline_edit(TimelineOp::AddTransition { left_clip_id: b, right_clip_id: c, kind: TransitionKind::Spin, frames: 20 }).unwrap();
+    let out = export(&env, ExportFormat::Mp4H264);
+    // Fundido desenfocado: en el centro (lejos de los bordes) es una mezcla como el encadenado.
+    let mid = px(&frame(&out, 30), 160, 90);
+    let expect = [(RED[0] + BLUE[0]) / 2, (RED[1] + BLUE[1]) / 2, (RED[2] + BLUE[2]) / 2];
+    assert!(near(mid, expect, 24), "mitad {mid:?}, se esperaba ≈ {expect:?}");
+    // Giro: al principio el rojo entrante es pequeño en el centro y el azul sigue en las esquinas.
+    let f = frame(&out, 52);
+    assert!(near(px(&f, 5, 5), BLUE, 16), "{:?}", px(&f, 5, 5));
+    assert!(near(px(&frame(&out, 75), 5, 5), RED, 16));
+}

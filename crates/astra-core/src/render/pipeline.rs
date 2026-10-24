@@ -490,33 +490,46 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
 /// Dibuja una capa en el fotograma `f` (relativo al rango).
 fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &CancelToken) -> Result<()> {
     let (cw, ch) = (canvas.width as f64, canvas.height as f64);
+    let aspect = cw / ch;
     let s = &layer.seg;
     let look = &s.look;
     let st = animate((f - s.clip_start) as f64, s.clip_duration as f64, look.fade_in, look.fade_out, look.anim_in, look.anim_out);
     let mut opacity = look.opacity * st.opacity;
     let (mut dx, mut dy, mut k) = (st.dx, st.dy, st.scale);
+    let mut rot = 0.0;
+    let (mut blur_out, mut blur_in) = (0.0, 0.0);
     let mut clip = None;
     let mut circle = None;
+    let mut polys = None;
     let mut dip = None;
     if let Some(p) = s.tr_out.and_then(|w| w.progress(f).map(|p| (w.kind, p))) {
-        let t = transition_frame(p.0, p.1);
+        let t = transition_frame(p.0, p.1, aspect);
         opacity *= t.out_opacity;
         dx += t.out_offset.0;
         dy += t.out_offset.1;
+        k *= t.out_scale;
+        rot += t.out_rotation;
+        blur_out = t.out_blur;
         dip = t.dip;
     }
     if let Some(p) = s.tr_in.and_then(|w| w.progress(f).map(|p| (w.kind, p))) {
-        let t = transition_frame(p.0, p.1);
+        let t = transition_frame(p.0, p.1, aspect);
         opacity *= t.in_opacity;
         dx += t.in_offset.0;
         dy += t.in_offset.1;
         k *= t.in_scale;
+        rot += t.in_rotation;
+        blur_in = t.in_blur;
         let (x0, y0, x1, y1) = t.in_rect;
         if (x0, y0, x1, y1) != (0.0, 0.0, 1.0, 1.0) {
             clip = Some((x0 * cw, y0 * ch, x1 * cw, y1 * ch));
         }
         if let Some(r) = t.in_iris {
             circle = Some((cw / 2.0, ch / 2.0, r * (cw * cw + ch * ch).sqrt() / 2.0));
+        }
+        polys = t.in_polys.map(|ps| ps.into_iter().map(|poly| poly.into_iter().map(|(x, y)| (x * cw, y * ch)).collect()).collect());
+        if t.flash.is_some() {
+            dip = t.flash;
         }
     }
     let scale = look.transform.scale * k;
@@ -525,32 +538,47 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
         cy: ch / 2.0 + (look.transform.y + dy) * ch,
         w: layer.base.0 * scale,
         h: layer.base.1 * scale,
-        rotation: look.transform.rotation,
+        rotation: look.transform.rotation + rot,
         opacity,
         clip,
         circle,
+        polys,
     };
+    // Desenfoque de la transición, en píxeles de la capa decodificada (como el estático).
+    let tr_blur = (blur_out * blur_out + blur_in * blur_in).sqrt();
+    let sigma = tr_blur * ch * look.transform.scale.max(0.01);
     let (w, h) = (layer.w, layer.h);
+    let ActiveLayer { source, matrix, vignette, mask, scratch, .. } = layer;
     if opacity > 0.0 {
-        match &mut layer.source {
-            LayerSource::Still(px) => layer::draw(canvas, px, w, h, &placement),
+        match source {
+            LayerSource::Still(px) => {
+                if sigma >= 0.3 {
+                    scratch.clear();
+                    scratch.extend_from_slice(px);
+                    layer::blur_rgba(scratch, w, h, sigma);
+                    layer::draw(canvas, scratch, w, h, &placement);
+                } else {
+                    layer::draw(canvas, px, w, h, &placement);
+                }
+            }
             LayerSource::Stream(stream) => {
                 let px = stream.next(cancel)?;
-                if layer.matrix.is_some() || layer.vignette > 0.0 || !layer.mask.is_none() {
-                    layer.scratch.clear();
-                    layer.scratch.extend_from_slice(px);
-                    if let Some(m) = &layer.matrix {
-                        layer::apply_color(&mut layer.scratch, w, m);
+                if matrix.is_some() || *vignette > 0.0 || !mask.is_none() || sigma >= 0.3 {
+                    scratch.clear();
+                    scratch.extend_from_slice(px);
+                    if let Some(m) = matrix {
+                        layer::apply_color(scratch, w, m);
                     }
-                    layer::apply_vignette(&mut layer.scratch, w, h, layer.vignette);
-                    layer::apply_mask(&mut layer.scratch, w, h, &layer.mask);
-                    layer::draw(canvas, &layer.scratch, w, h, &placement);
+                    layer::apply_vignette(scratch, w, h, *vignette);
+                    layer::apply_mask(scratch, w, h, mask);
+                    layer::blur_rgba(scratch, w, h, sigma);
+                    layer::draw(canvas, scratch, w, h, &placement);
                 } else {
                     layer::draw(canvas, px, w, h, &placement);
                 }
             }
         }
-    } else if let LayerSource::Stream(stream) = &mut layer.source {
+    } else if let LayerSource::Stream(stream) = source {
         // Invisible en este fotograma, pero el decodificador debe seguir al ritmo.
         stream.next(cancel)?;
     }

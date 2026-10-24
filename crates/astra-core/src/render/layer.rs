@@ -5,7 +5,7 @@
 //! `clip-path`) y SVG (`feColorMatrix`, `feGaussianBlur`) sobre cada elemento.
 
 use super::compose::Canvas;
-use crate::timeline::style::{ColorMatrix, Fit};
+use crate::timeline::style::{inside_polygons, ColorMatrix, Fit, Polygon};
 
 /// Tamaño (en píxeles del lienzo) del encuadre de un medio de tamaño `src`.
 pub fn fit_size(src: (u32, u32), canvas: (u32, u32), fit: Fit) -> (f64, f64) {
@@ -164,7 +164,7 @@ pub fn flip(buf: &mut [u8], width: u32, height: u32, horizontal: bool, vertical:
 }
 
 /// Cómo colocar una capa en el lienzo.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Default)]
 pub struct Placement {
     /// Centro de la capa en píxeles del lienzo.
     pub cx: f64,
@@ -179,6 +179,8 @@ pub struct Placement {
     pub clip: Option<(f64, f64, f64, f64)>,
     /// Solo dentro de este círculo (cx, cy, r).
     pub circle: Option<(f64, f64, f64)>,
+    /// Solo dentro de la unión de estos polígonos (en píxeles del lienzo); vacío = nada.
+    pub polys: Option<Vec<Polygon>>,
 }
 
 /// Dibuja `src` (RGBA de `sw`×`sh`) en el lienzo según `p`.
@@ -195,7 +197,8 @@ pub fn draw(canvas: &mut Canvas, src: &[u8], sw: u32, sh: u32, p: &Placement) {
         && (x0f - x0f.round()).abs() < 0.01
         && (y0f - y0f.round()).abs() < 0.01
         && p.clip.is_none()
-        && p.circle.is_none();
+        && p.circle.is_none()
+        && p.polys.is_none();
     if exact {
         canvas.draw(src, sw, sh, x0f.round() as i32, y0f.round() as i32, p.opacity as f32);
         return;
@@ -215,6 +218,21 @@ pub fn draw(canvas: &mut Canvas, src: &[u8], sw: u32, sh: u32, p: &Placement) {
         by0 = by0.max(cy0.floor());
         bx1 = bx1.min(cx1.ceil());
         by1 = by1.min(cy1.ceil());
+    }
+    if let Some(polys) = &p.polys {
+        // Caja envolvente de los polígonos.
+        let pts = polys.iter().flatten();
+        let (mut px0, mut py0, mut px1, mut py1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for &(x, y) in pts {
+            px0 = px0.min(x);
+            py0 = py0.min(y);
+            px1 = px1.max(x);
+            py1 = py1.max(y);
+        }
+        bx0 = bx0.max(px0.floor());
+        by0 = by0.max(py0.floor());
+        bx1 = bx1.min(px1.ceil());
+        by1 = by1.min(py1.ceil());
     }
     if bx1 <= bx0 || by1 <= by0 {
         return;
@@ -264,6 +282,11 @@ pub fn draw(canvas: &mut Canvas, src: &[u8], sw: u32, sh: u32, p: &Placement) {
             if let Some((cx0, cy0, cx1, cy1)) = p.clip {
                 let (fx, fy) = (x as f64 + 0.5, y as f64 + 0.5);
                 if fx < cx0 || fx >= cx1 || fy < cy0 || fy >= cy1 {
+                    continue;
+                }
+            }
+            if let Some(polys) = &p.polys {
+                if !inside_polygons(polys, x as f64 + 0.5, y as f64 + 0.5) {
                     continue;
                 }
             }
@@ -329,19 +352,29 @@ mod tests {
         let white = [255u8; 4].repeat(4);
         // Imagen de 2×2 ampliada a 4×4 centrada en un lienzo de 8×8.
         let mut c = Canvas::new(8, 8);
-        draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 4.0, h: 4.0, rotation: 0.0, opacity: 1.0, clip: None, circle: None });
+        draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 4.0, h: 4.0, rotation: 0.0, opacity: 1.0, ..Default::default() });
         assert_eq!(at(&c, 4, 4), [255, 255, 255, 255]);
         assert_eq!(at(&c, 1, 1), [0, 0, 0, 255]);
         // Girada 90° sigue cubriendo el centro.
         let mut c = Canvas::new(8, 8);
-        draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 6.0, h: 2.0, rotation: 90.0, opacity: 1.0, clip: None, circle: None });
+        draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 6.0, h: 2.0, rotation: 90.0, opacity: 1.0, ..Default::default() });
         assert_eq!(at(&c, 4, 2)[0], 255, "en vertical tras girar");
         assert_eq!(at(&c, 1, 4)[0], 0);
         // Máscara de cortinilla: solo la mitad izquierda.
         let mut c = Canvas::new(8, 8);
-        draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 8.0, h: 8.0, rotation: 0.0, opacity: 0.5, clip: Some((0.0, 0.0, 4.0, 8.0)), circle: None });
+        draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 8.0, h: 8.0, rotation: 0.0, opacity: 0.5, clip: Some((0.0, 0.0, 4.0, 8.0)), ..Default::default() });
         assert_eq!(at(&c, 2, 4)[0], 128);
         assert_eq!(at(&c, 6, 4)[0], 0);
+        // Polígono triangular (cortinilla diagonal): la esquina superior izquierda sí, la opuesta no.
+        let mut c = Canvas::new(8, 8);
+        let tri = vec![vec![(0.0, 0.0), (8.0, 0.0), (0.0, 8.0)]];
+        draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 8.0, h: 8.0, opacity: 1.0, polys: Some(tri), ..Default::default() });
+        assert_eq!(at(&c, 3, 3)[0], 255);
+        assert_eq!(at(&c, 6, 6)[0], 0);
+        // Sin polígonos que cubrir, no se dibuja nada.
+        let mut c = Canvas::new(8, 8);
+        draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 8.0, h: 8.0, opacity: 1.0, polys: Some(vec![]), ..Default::default() });
+        assert_eq!(at(&c, 4, 4)[0], 0);
     }
 
     #[test]

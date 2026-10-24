@@ -208,7 +208,26 @@ export type TransitionKind =
   | "slideLeft"
   | "slideRight"
   | "zoomIn"
-  | "iris";
+  | "iris"
+  | "blurDissolve"
+  | "crossZoom"
+  | "spin"
+  | "whipLeft"
+  | "whipRight"
+  | "pushUp"
+  | "pushDown"
+  | "slideUp"
+  | "slideDown"
+  | "zoomOut"
+  | "blindsH"
+  | "blindsV"
+  | "clockWipe"
+  | "diamond"
+  | "doorsOpenH"
+  | "doorsOpenV"
+  | "boxIn"
+  | "wipeDiagonal"
+  | "flash";
 
 export interface Transition {
   id: Uuid;

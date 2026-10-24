@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
-import { transitionFrame } from "@/lib/look";
+import { polygonsPath, transitionFrame } from "@/lib/look";
 import type { TransitionKind } from "@/lib/types";
 
 // Miniatura animada de una transición: dos planos (A → B) que se mezclan con
@@ -8,6 +8,7 @@ import type { TransitionKind } from "@/lib/types";
 // el ratón; en reposo muestra el punto medio.
 
 const props = defineProps<{ kind: TransitionKind }>();
+const uid = `tt-${Math.random().toString(36).slice(2, 9)}`;
 const p = ref(0.5);
 let raf = 0;
 let t0 = 0;
@@ -32,23 +33,46 @@ function stop() {
 
 onBeforeUnmount(() => cancelAnimationFrame(raf));
 
-const f = computed(() => transitionFrame(props.kind, p.value));
-const out = computed(() => ({ opacity: f.value.outOpacity, transform: `translate(${f.value.outOffset[0] * 100}%, ${f.value.outOffset[1] * 100}%)` }));
+// La miniatura es 16:10; el desenfoque se expresa en fracción de su altura (~70 px).
+const H = 70;
+const f = computed(() => transitionFrame(props.kind, p.value, 16 / 10));
+const out = computed(() => {
+  const t = f.value;
+  return {
+    opacity: t.outOpacity,
+    transform: `translate(${t.outOffset[0] * 100}%, ${t.outOffset[1] * 100}%) rotate(${t.outRotation}deg) scale(${t.outScale})`,
+    filter: t.outBlur > 0 ? `blur(${t.outBlur * H}px)` : undefined,
+  };
+});
 const inn = computed(() => {
   const t = f.value;
   const [x0, y0, x1, y1] = t.inRect;
   let clipPath = `inset(${y0 * 100}% ${(1 - x1) * 100}% ${(1 - y1) * 100}% ${x0 * 100}%)`;
   if (t.inIris != null) clipPath = `circle(${t.inIris * 71}% at 50% 50%)`;
-  return { opacity: t.inOpacity, transform: `translate(${t.inOffset[0] * 100}%, ${t.inOffset[1] * 100}%) scale(${t.inScale})`, clipPath };
+  if (t.inPolys) clipPath = `url(#${uid})`;
+  return {
+    opacity: t.inOpacity,
+    transform: `translate(${t.inOffset[0] * 100}%, ${t.inOffset[1] * 100}%) rotate(${t.inRotation}deg) scale(${t.inScale})`,
+    filter: t.inBlur > 0 ? `blur(${t.inBlur * H}px)` : undefined,
+    clipPath,
+  };
 });
+const polyPath = computed(() => (f.value.inPolys ? polygonsPath(f.value.inPolys) : null));
 const dip = computed(() => (f.value.dip ? { background: f.value.dip[0] ? "#fff" : "#000", opacity: f.value.dip[1] } : null));
+const flash = computed(() => (f.value.flash ? { background: f.value.flash[0] ? "#fff" : "#000", opacity: f.value.flash[1] } : null));
 </script>
 
 <template>
   <span class="thumb" @pointerenter="start" @pointerleave="stop">
     <span class="plane a" :style="out"><span class="sun" /></span>
     <span v-if="dip" class="dip" :style="dip" />
-    <span class="plane b" :style="inn"><span class="hill" /></span>
+    <span class="clip" :style="{ clipPath: inn.clipPath }">
+      <span class="plane b" :style="{ opacity: inn.opacity, transform: inn.transform, filter: inn.filter }"><span class="hill" /></span>
+    </span>
+    <span v-if="flash" class="dip" :style="flash" />
+    <svg v-if="polyPath" class="defs" width="0" height="0" aria-hidden="true">
+      <clipPath :id="uid" clipPathUnits="objectBoundingBox"><path :d="polyPath" /></clipPath>
+    </svg>
   </span>
 </template>
 
@@ -64,9 +88,16 @@ const dip = computed(() => (f.value.dip ? { background: f.value.dip[0] ? "#fff" 
 }
 
 .plane,
-.dip {
+.dip,
+.clip {
   position: absolute;
   inset: 0;
+}
+
+.defs {
+  position: absolute;
+  width: 0;
+  height: 0;
 }
 
 .a {

@@ -215,21 +215,67 @@ export function animate(local: number, duration: number, look: Look): AnimatedSt
   return st;
 }
 
+/** Polígono en fracciones del cuadro. */
+export type Polygon = Array<[number, number]>;
+
 export interface TransitionFrame {
   outOpacity: number;
   inOpacity: number;
   outOffset: [number, number];
   inOffset: [number, number];
+  outScale: number;
   inScale: number;
+  /** Giro añadido, en grados. */
+  outRotation: number;
+  inRotation: number;
+  /** Desenfoque añadido, en fracción de la altura del cuadro. */
+  outBlur: number;
+  inBlur: number;
   inRect: [number, number, number, number];
   inIris: number | null;
+  /** Unión de polígonos visibles del entrante (`[]` = nada). */
+  inPolys: Polygon[] | null;
+  /** Fundido sobre el saliente: [color 0–1, opacidad]. */
   dip: [number, number] | null;
+  /** Destello sobre el entrante: [color 0–1, opacidad]. */
+  flash: [number, number] | null;
 }
 
-export function transitionFrame(kind: TransitionKind, progress: number): TransitionFrame {
+const easeInOut = (t: number) => {
+  const x = clamp(t, 0, 1);
+  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+};
+
+const smoothstep = (a: number, b: number, x: number) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+/** Número de bandas de las persianas (igual que `BLINDS` en Rust). */
+export const BLINDS = 8;
+
+/** Fotograma de una transición (`render/style.rs::transition_frame`). `aspect` = ancho / alto. */
+export function transitionFrame(kind: TransitionKind, progress: number, aspect = 16 / 9): TransitionFrame {
   const p = clamp(progress, 0, 1);
-  const f: TransitionFrame = { outOpacity: 1, inOpacity: 1, outOffset: [0, 0], inOffset: [0, 0], inScale: 1, inRect: [0, 0, 1, 1], inIris: null, dip: null };
+  const f: TransitionFrame = {
+    outOpacity: 1,
+    inOpacity: 1,
+    outOffset: [0, 0],
+    inOffset: [0, 0],
+    outScale: 1,
+    inScale: 1,
+    outRotation: 0,
+    inRotation: 0,
+    outBlur: 0,
+    inBlur: 0,
+    inRect: [0, 0, 1, 1],
+    inIris: null,
+    inPolys: null,
+    dip: null,
+    flash: null,
+  };
   const e = easeOut(p);
+  const io = easeInOut(p);
   switch (kind) {
     case "dissolve":
       f.inOpacity = p;
@@ -267,21 +313,130 @@ export function transitionFrame(kind: TransitionKind, progress: number): Transit
       f.outOffset = [e, 0];
       f.inOffset = [e - 1, 0];
       break;
+    case "pushUp":
+      f.outOffset = [0, -e];
+      f.inOffset = [0, 1 - e];
+      break;
+    case "pushDown":
+      f.outOffset = [0, e];
+      f.inOffset = [0, e - 1];
+      break;
     case "slideLeft":
       f.inOffset = [1 - e, 0];
       break;
     case "slideRight":
       f.inOffset = [e - 1, 0];
       break;
+    case "slideUp":
+      f.inOffset = [0, 1 - e];
+      break;
+    case "slideDown":
+      f.inOffset = [0, e - 1];
+      break;
     case "zoomIn":
       f.inScale = 0.3 + 0.7 * e;
+      f.inOpacity = e;
+      break;
+    case "zoomOut":
+      f.inScale = 1.6 - 0.6 * e;
       f.inOpacity = e;
       break;
     case "iris":
       f.inIris = p;
       break;
+    case "blurDissolve":
+      f.inOpacity = p;
+      f.outBlur = 0.025 * p;
+      f.inBlur = 0.025 * (1 - p);
+      break;
+    case "crossZoom":
+      f.outScale = 1 + io;
+      f.outBlur = 0.03 * io;
+      f.inScale = 2 - io;
+      f.inBlur = 0.03 * (1 - io);
+      f.inOpacity = smoothstep(0.35, 0.65, p);
+      break;
+    case "spin":
+      f.inScale = 0.05 + 0.95 * e;
+      f.inRotation = -270 * (1 - e);
+      f.inOpacity = Math.min(1, p * 3);
+      break;
+    case "whipLeft":
+    case "whipRight": {
+      const d = kind === "whipLeft" ? 1 : -1;
+      const blur = 0.16 * p * (1 - p);
+      f.outOffset = [-d * io, 0];
+      f.inOffset = [d * (1 - io), 0];
+      f.outBlur = blur;
+      f.inBlur = blur;
+      break;
+    }
+    case "blindsH":
+    case "blindsV": {
+      f.inPolys = Array.from({ length: BLINDS }, (_, i) => {
+        const a = i / BLINDS;
+        const b = a + p / BLINDS;
+        return kind === "blindsH"
+          ? ([[0, a], [1, a], [1, b], [0, b]] as Polygon)
+          : ([[a, 0], [b, 0], [b, 1], [a, 1]] as Polygon);
+      });
+      break;
+    }
+    case "clockWipe": {
+      if (p < 1) {
+        const asp = Math.max(0.01, aspect);
+        const r = Math.sqrt(asp * asp + 1);
+        const sweep = 2 * Math.PI * p;
+        const steps = Math.max(1, Math.ceil(sweep / (Math.PI / 30)));
+        const poly: Polygon = [[0.5, 0.5]];
+        for (let i = 0; i <= steps; i++) {
+          const a = -Math.PI / 2 + (sweep * i) / steps;
+          poly.push([0.5 + (Math.cos(a) * r) / asp, 0.5 + Math.sin(a) * r]);
+        }
+        f.inPolys = p > 0 ? [poly] : [];
+      }
+      break;
+    }
+    case "diamond":
+      f.inPolys = [[[0.5, 0.5 - p], [0.5 + p, 0.5], [0.5, 0.5 + p], [0.5 - p, 0.5]]];
+      break;
+    case "doorsOpenH":
+      f.inRect = [0.5 - p / 2, 0, 0.5 + p / 2, 1];
+      break;
+    case "doorsOpenV":
+      f.inRect = [0, 0.5 - p / 2, 1, 0.5 + p / 2];
+      break;
+    case "boxIn":
+      f.inRect = [0.5 - p / 2, 0.5 - p / 2, 0.5 + p / 2, 0.5 + p / 2];
+      break;
+    case "wipeDiagonal":
+      f.inPolys = [[[0, 0], [2 * p, 0], [0, 2 * p]]];
+      break;
+    case "flash":
+      f.inOpacity = smoothstep(0.45, 0.55, p);
+      f.flash = [1, Math.max(0, 1 - Math.abs(2 * p - 1))];
+      break;
   }
   return f;
+}
+
+/** Trazado SVG (`d`) de una unión de polígonos en fracciones (para `clipPathUnits="objectBoundingBox"`). */
+export function polygonsPath(polys: Polygon[]): string {
+  if (!polys.length) return "M0 0Z";
+  return polys.map((poly) => `M${poly.map(([x, y]) => `${+x.toFixed(5)} ${+y.toFixed(5)}`).join("L")}Z`).join("");
+}
+
+/** `true` si el punto está dentro de alguno de los polígonos (regla par-impar). */
+export function insidePolygons(polys: Polygon[], x: number, y: number): boolean {
+  return polys.some((poly) => {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, yi] = poly[i]!;
+      const [xj, yj] = poly[j]!;
+      if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return poly.length >= 3 && inside;
+  });
 }
 
 // --- Catálogos para la interfaz ---------------------------------------------------
@@ -290,16 +445,35 @@ export const TRANSITIONS: Array<{ kind: TransitionKind; label: string; group: st
   { kind: "dissolve", label: "Fundido encadenado", group: "Fundidos" },
   { kind: "dipToBlack", label: "Fundido a negro", group: "Fundidos" },
   { kind: "dipToWhite", label: "Fundido a blanco", group: "Fundidos" },
+  { kind: "blurDissolve", label: "Fundido desenfocado", group: "Fundidos" },
+  { kind: "flash", label: "Destello", group: "Fundidos" },
   { kind: "wipeRight", label: "Cortinilla a la derecha", group: "Cortinillas" },
   { kind: "wipeLeft", label: "Cortinilla a la izquierda", group: "Cortinillas" },
   { kind: "wipeDown", label: "Cortinilla hacia abajo", group: "Cortinillas" },
   { kind: "wipeUp", label: "Cortinilla hacia arriba", group: "Cortinillas" },
-  { kind: "iris", label: "Iris", group: "Cortinillas" },
+  { kind: "wipeDiagonal", label: "Cortinilla diagonal", group: "Cortinillas" },
+  { kind: "clockWipe", label: "Reloj", group: "Cortinillas" },
+  { kind: "blindsH", label: "Persianas horizontales", group: "Cortinillas" },
+  { kind: "blindsV", label: "Persianas verticales", group: "Cortinillas" },
+  { kind: "iris", label: "Iris", group: "Formas" },
+  { kind: "diamond", label: "Rombo", group: "Formas" },
+  { kind: "boxIn", label: "Caja", group: "Formas" },
+  { kind: "doorsOpenH", label: "Abrir en horizontal", group: "Formas" },
+  { kind: "doorsOpenV", label: "Abrir en vertical", group: "Formas" },
   { kind: "pushLeft", label: "Empujar a la izquierda", group: "Movimiento" },
   { kind: "pushRight", label: "Empujar a la derecha", group: "Movimiento" },
+  { kind: "pushUp", label: "Empujar hacia arriba", group: "Movimiento" },
+  { kind: "pushDown", label: "Empujar hacia abajo", group: "Movimiento" },
   { kind: "slideLeft", label: "Deslizar desde la derecha", group: "Movimiento" },
   { kind: "slideRight", label: "Deslizar desde la izquierda", group: "Movimiento" },
-  { kind: "zoomIn", label: "Zoom", group: "Movimiento" },
+  { kind: "slideUp", label: "Deslizar desde abajo", group: "Movimiento" },
+  { kind: "slideDown", label: "Deslizar desde arriba", group: "Movimiento" },
+  { kind: "whipLeft", label: "Barrido rápido a la izquierda", group: "Movimiento" },
+  { kind: "whipRight", label: "Barrido rápido a la derecha", group: "Movimiento" },
+  { kind: "zoomIn", label: "Zoom", group: "Zoom y giro" },
+  { kind: "zoomOut", label: "Alejar", group: "Zoom y giro" },
+  { kind: "crossZoom", label: "Zoom cruzado", group: "Zoom y giro" },
+  { kind: "spin", label: "Giro", group: "Zoom y giro" },
 ];
 
 export const transitionLabel = (k: TransitionKind) => TRANSITIONS.find((t) => t.kind === k)?.label ?? k;

@@ -6,7 +6,7 @@ import { useProject } from "@/stores/project";
 import { usePlayback } from "@/stores/playback";
 import { useJobs } from "@/stores/jobs";
 import { audibleClipsAt, audioFadeGain, clipEnd, mediaIdOf, sourceSecondsAt, textOf, visualItems, windowProgress, type VisualItem } from "@/lib/timeline";
-import { animate, colorMatrix, fitSize, hasColor, lookOf, maskImage, matrixValues, mergeLook, transitionFrame } from "@/lib/look";
+import { animate, colorMatrix, fitSize, hasColor, lookOf, maskImage, matrixValues, mergeLook, polygonsPath, transitionFrame } from "@/lib/look";
 import { displaySize } from "@/lib/format";
 import { textPreview } from "@/lib/textPreviews";
 import { mediaErrorReason, pickSource } from "@/lib/mediaSource";
@@ -146,44 +146,64 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
   const st = animate(f - clip.start, clip.duration, look);
   let opacity = look.opacity * st.opacity;
   let { dx, dy, scale: k } = st;
+  let rot = 0;
+  let blurOut = 0;
+  let blurIn = 0;
   let clipPath: string | undefined;
+  let clipPoly: LayerView["clipPoly"] = null;
   let dip: LayerView["dip"] = null;
+  const aspect = fw / fh;
   const pOut = windowProgress(v.trOut, f);
   if (pOut != null) {
-    const t = transitionFrame(v.trOut!.kind, pOut);
+    const t = transitionFrame(v.trOut!.kind, pOut, aspect);
     opacity *= t.outOpacity;
     dx += t.outOffset[0];
     dy += t.outOffset[1];
+    k *= t.outScale;
+    rot += t.outRotation;
+    blurOut = t.outBlur;
     if (t.dip) dip = { color: t.dip[0], alpha: t.dip[1] };
   }
   const pIn = windowProgress(v.trIn, f);
   if (pIn != null) {
-    const t = transitionFrame(v.trIn!.kind, pIn);
+    const t = transitionFrame(v.trIn!.kind, pIn, aspect);
     opacity *= t.inOpacity;
     dx += t.inOffset[0];
     dy += t.inOffset[1];
     k *= t.inScale;
+    rot += t.inRotation;
+    blurIn = t.inBlur;
     const [x0, y0, x1, y1] = t.inRect;
     if (x0 !== 0 || y0 !== 0 || x1 !== 1 || y1 !== 1) clipPath = `inset(${y0 * 100}% ${(1 - x1) * 100}% ${(1 - y1) * 100}% ${x0 * 100}%)`;
     if (t.inIris != null) clipPath = `circle(${(t.inIris * Math.hypot(fw, fh)) / 2}px at 50% 50%)`;
+    if (t.inPolys) {
+      clipPoly = { id: `tp-${clip.id}`, d: polygonsPath(t.inPolys) };
+      // Si ya hay un rectángulo o un círculo, el polígono se aplica en su lugar (no coinciden en ninguna transición).
+      clipPath = `url(#${clipPoly.id})`;
+    }
+    if (t.flash) dip = { color: t.flash[0], alpha: t.flash[1] };
   }
   const tr = look.transform;
   const s = tr.scale * k;
   const color = look.color;
-  const needsFilter = hasColor(color) || color.blur > 0;
+  // Desenfoque estático y de la transición combinados (dos gaussianas seguidas = una de σ² sumadas).
+  const trBlur = Math.hypot(blurOut, blurIn);
+  const blur = Math.hypot(color.blur, trBlur) * fh;
+  const needsFilter = hasColor(color) || blur > 0;
   const fid = `lk-${clip.id}`;
   return {
     slot,
     look,
     clipPath,
+    clipPoly,
     box: { left: fw / 2 - base[0] / 2, top: fh / 2 - base[1] / 2, width: base[0], height: base[1] },
     center: [fw / 2 + (tr.x + dx) * fw, fh / 2 + (tr.y + dy) * fh],
     scale: s,
-    transform: `translate(${(tr.x + dx) * fw}px, ${(tr.y + dy) * fh}px) rotate(${tr.rotation}deg) scale(${s * (tr.flipH ? -1 : 1)}, ${s * (tr.flipV ? -1 : 1)})`,
+    transform: `translate(${(tr.x + dx) * fw}px, ${(tr.y + dy) * fh}px) rotate(${tr.rotation + rot}deg) scale(${s * (tr.flipH ? -1 : 1)}, ${s * (tr.flipV ? -1 : 1)})`,
     opacity: Math.max(0, Math.min(1, opacity)),
     z: v.trackZ * 1000 + v.order * 2,
     filter: needsFilter ? `url(#${fid})` : undefined,
-    filterDef: needsFilter ? { id: fid, matrix: hasColor(color) ? matrixValues(colorMatrix(color)) : null, blur: color.blur * fh } : null,
+    filterDef: needsFilter ? { id: fid, matrix: hasColor(color) ? matrixValues(colorMatrix(color)) : null, blur } : null,
     vignette: color.vignette,
     dip,
     textUrl,
@@ -367,6 +387,9 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
             <feGaussianBlur v-if="l.filterDef!.blur > 0" :stdDeviation="l.filterDef!.blur" />
             <feColorMatrix v-if="l.filterDef!.matrix" type="matrix" :values="l.filterDef!.matrix" />
           </filter>
+          <clipPath v-for="l in layers.filter((x) => x.clipPoly)" :id="l.clipPoly!.id" :key="l.clipPoly!.id" clipPathUnits="objectBoundingBox">
+            <path :d="l.clipPoly!.d" />
+          </clipPath>
         </defs>
       </svg>
 

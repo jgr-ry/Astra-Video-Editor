@@ -123,3 +123,29 @@ test("filtros, transformación en el monitor y velocidad", async ({ page }) => {
   await expect(page.locator(".timeline .center .total")).toHaveText("/ 0:02");
   await page.screenshot({ path: resolve(SHOTS, "creative-effects.png") });
 });
+
+test("transiciones con forma y desenfoque en el monitor", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  await addWithPlus(page, "Vertical VP9.webm");
+  await page.getByRole("tab", { name: "Transiciones" }).click();
+  await expect(page.locator(".transitions .card")).toHaveCount(32);
+  await page.screenshot({ path: resolve(SHOTS, "transitions-browser.png") });
+  const from = (await page.locator(".transitions .card", { hasText: "Reloj" }).boundingBox())!;
+  const second = (await page.locator(".row.video .clip").nth(1).boundingBox())!;
+  await page.mouse.move(from.x + 20, from.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 60, from.y + 40, { steps: 3 });
+  await page.mouse.move(second.x + 2, second.y + second.height / 2, { steps: 12 });
+  await page.mouse.up();
+  await expect.poll(async () => (await videoTracks())[0]!.transitions?.[0]?.kind).toBe("clockWipe");
+  // Un poco después del corte: el reloj recorta el entrante con un <clipPath> SVG.
+  const ruler = (await page.locator(".timeline .ruler").boundingBox())!;
+  await page.mouse.click(second.x + 6, ruler.y + ruler.height / 2);
+  await expect(page.locator(".program clipPath path")).toHaveCount(1);
+  await page.screenshot({ path: resolve(SHOTS, "transition-clock.png") });
+  // Cambiada a zoom cruzado, el monitor aplica desenfoque a ambos lados.
+  await page.locator(".timeline .transition").click();
+  await page.locator(".transition-inspector .kind", { hasText: "Zoom cruzado" }).click();
+  await expect.poll(async () => (await videoTracks())[0]!.transitions![0]!.kind).toBe("crossZoom");
+  await expect(page.locator(".program filter feGaussianBlur")).toHaveCount(2);
+});

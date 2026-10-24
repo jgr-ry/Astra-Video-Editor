@@ -354,6 +354,77 @@ pub enum TransitionKind {
     ZoomIn,
     /// Círculo que se abre desde el centro.
     Iris,
+    /// Fundido con desenfoque: el saliente se desenfoca y el entrante se enfoca.
+    BlurDissolve,
+    /// El saliente se acerca y el entrante llega desde muy cerca, con desenfoque.
+    CrossZoom,
+    /// El entrante gira y crece desde el centro.
+    Spin,
+    /// Barrido rápido con desenfoque de movimiento.
+    WhipLeft,
+    WhipRight,
+    /// Empujar en vertical.
+    PushUp,
+    PushDown,
+    /// El entrante llega desde abajo o desde arriba.
+    SlideUp,
+    SlideDown,
+    /// El entrante llega desde grande hasta su tamaño.
+    ZoomOut,
+    /// Persianas horizontales (bandas que se abren de arriba abajo) y verticales.
+    BlindsH,
+    BlindsV,
+    /// Barrido como la aguja de un reloj.
+    ClockWipe,
+    /// Rombo que se abre desde el centro.
+    Diamond,
+    /// Se abre desde el centro hacia los lados (horizontal) o hacia arriba y abajo.
+    DoorsOpenH,
+    DoorsOpenV,
+    /// Rectángulo que crece desde el centro.
+    BoxIn,
+    /// Cortinilla en diagonal desde la esquina superior izquierda.
+    WipeDiagonal,
+    /// Destello blanco en el corte.
+    Flash,
+}
+
+impl TransitionKind {
+    /// Todas las transiciones (para pruebas y catálogos).
+    pub const ALL: [TransitionKind; 32] = [
+        Self::Dissolve,
+        Self::DipToBlack,
+        Self::DipToWhite,
+        Self::WipeRight,
+        Self::WipeLeft,
+        Self::WipeUp,
+        Self::WipeDown,
+        Self::PushLeft,
+        Self::PushRight,
+        Self::SlideLeft,
+        Self::SlideRight,
+        Self::ZoomIn,
+        Self::Iris,
+        Self::BlurDissolve,
+        Self::CrossZoom,
+        Self::Spin,
+        Self::WhipLeft,
+        Self::WhipRight,
+        Self::PushUp,
+        Self::PushDown,
+        Self::SlideUp,
+        Self::SlideDown,
+        Self::ZoomOut,
+        Self::BlindsH,
+        Self::BlindsV,
+        Self::ClockWipe,
+        Self::Diamond,
+        Self::DoorsOpenH,
+        Self::DoorsOpenV,
+        Self::BoxIn,
+        Self::WipeDiagonal,
+        Self::Flash,
+    ];
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -376,8 +447,11 @@ impl Transition {
     }
 }
 
+/// Polígono en fracciones del cuadro (x, y).
+pub type Polygon = Vec<(f64, f64)>;
+
 /// Cómo se dibuja cada lado de una transición en un instante `p` (0–1).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TransitionFrame {
     /// Opacidad del clip saliente y del entrante.
     pub out_opacity: f64,
@@ -385,29 +459,70 @@ pub struct TransitionFrame {
     /// Desplazamiento en fracciones del cuadro (x, y) de cada clip.
     pub out_offset: (f64, f64),
     pub in_offset: (f64, f64),
-    /// Escala del clip entrante.
+    /// Escala de cada clip (se multiplica por la suya).
+    pub out_scale: f64,
     pub in_scale: f64,
+    /// Giro añadido de cada clip, en grados (sentido horario).
+    pub out_rotation: f64,
+    pub in_rotation: f64,
+    /// Desenfoque añadido de cada clip, en fracción de la altura del cuadro.
+    pub out_blur: f64,
+    pub in_blur: f64,
     /// Parte visible del clip entrante: rectángulo (x0, y0, x1, y1) en fracciones del cuadro.
     pub in_rect: (f64, f64, f64, f64),
     /// Radio de la máscara circular del clip entrante (fracción de la semidiagonal), si la hay.
     pub in_iris: Option<f64>,
-    /// Color de fondo intermedio (fundidos a negro o blanco): (color 0–1, opacidad).
+    /// Parte visible del clip entrante como unión de polígonos (`Some(vec![])` = nada).
+    pub in_polys: Option<Vec<Polygon>>,
+    /// Color de fondo intermedio sobre el saliente (fundidos a negro o blanco): (color 0–1, opacidad).
     pub dip: Option<(f64, f64)>,
+    /// Destello sobre el entrante: (color 0–1, opacidad).
+    pub flash: Option<(f64, f64)>,
 }
 
-pub fn transition_frame(kind: TransitionKind, p: f64) -> TransitionFrame {
+/// Curva suave de entrada y salida (cúbica).
+fn ease_in_out(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+    }
+}
+
+/// Transición suave de 0 a 1 entre `a` y `b`.
+fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Número de bandas de las persianas.
+pub const BLINDS: usize = 8;
+
+/// Fotograma de una transición. `aspect` es ancho / alto del cuadro (algunas
+/// formas, como el reloj, giran en píxeles y no en fracciones).
+pub fn transition_frame(kind: TransitionKind, p: f64, aspect: f64) -> TransitionFrame {
+    use std::f64::consts::PI;
     let p = p.clamp(0.0, 1.0);
     let mut f = TransitionFrame {
         out_opacity: 1.0,
         in_opacity: 1.0,
         out_offset: (0.0, 0.0),
         in_offset: (0.0, 0.0),
+        out_scale: 1.0,
         in_scale: 1.0,
+        out_rotation: 0.0,
+        in_rotation: 0.0,
+        out_blur: 0.0,
+        in_blur: 0.0,
         in_rect: (0.0, 0.0, 1.0, 1.0),
         in_iris: None,
+        in_polys: None,
         dip: None,
+        flash: None,
     };
     let e = ease_out(p);
+    let io = ease_in_out(p);
     match kind {
         TransitionKind::Dissolve => f.in_opacity = p,
         TransitionKind::DipToBlack | TransitionKind::DipToWhite => {
@@ -433,15 +548,120 @@ pub fn transition_frame(kind: TransitionKind, p: f64) -> TransitionFrame {
             f.out_offset = (e, 0.0);
             f.in_offset = (e - 1.0, 0.0);
         }
+        TransitionKind::PushUp => {
+            f.out_offset = (0.0, -e);
+            f.in_offset = (0.0, 1.0 - e);
+        }
+        TransitionKind::PushDown => {
+            f.out_offset = (0.0, e);
+            f.in_offset = (0.0, e - 1.0);
+        }
         TransitionKind::SlideLeft => f.in_offset = (1.0 - e, 0.0),
         TransitionKind::SlideRight => f.in_offset = (e - 1.0, 0.0),
+        TransitionKind::SlideUp => f.in_offset = (0.0, 1.0 - e),
+        TransitionKind::SlideDown => f.in_offset = (0.0, e - 1.0),
         TransitionKind::ZoomIn => {
             f.in_scale = 0.3 + 0.7 * e;
             f.in_opacity = e;
         }
+        TransitionKind::ZoomOut => {
+            f.in_scale = 1.6 - 0.6 * e;
+            f.in_opacity = e;
+        }
         TransitionKind::Iris => f.in_iris = Some(p),
+        TransitionKind::BlurDissolve => {
+            f.in_opacity = p;
+            f.out_blur = 0.025 * p;
+            f.in_blur = 0.025 * (1.0 - p);
+        }
+        TransitionKind::CrossZoom => {
+            f.out_scale = 1.0 + io;
+            f.out_blur = 0.03 * io;
+            f.in_scale = 2.0 - io;
+            f.in_blur = 0.03 * (1.0 - io);
+            f.in_opacity = smoothstep(0.35, 0.65, p);
+        }
+        TransitionKind::Spin => {
+            f.in_scale = 0.05 + 0.95 * e;
+            f.in_rotation = -270.0 * (1.0 - e);
+            f.in_opacity = (p * 3.0).min(1.0);
+        }
+        TransitionKind::WhipLeft | TransitionKind::WhipRight => {
+            let d = if kind == TransitionKind::WhipLeft { 1.0 } else { -1.0 };
+            // Máximo a mitad de camino y exactamente cero en los extremos.
+            let blur = 0.16 * p * (1.0 - p);
+            f.out_offset = (-d * io, 0.0);
+            f.in_offset = (d * (1.0 - io), 0.0);
+            f.out_blur = blur;
+            f.in_blur = blur;
+        }
+        TransitionKind::BlindsH | TransitionKind::BlindsV => {
+            let n = BLINDS as f64;
+            f.in_polys = Some(
+                (0..BLINDS)
+                    .map(|i| {
+                        let a = i as f64 / n;
+                        let b = a + p / n;
+                        if kind == TransitionKind::BlindsH {
+                            vec![(0.0, a), (1.0, a), (1.0, b), (0.0, b)]
+                        } else {
+                            vec![(a, 0.0), (b, 0.0), (b, 1.0), (a, 1.0)]
+                        }
+                    })
+                    .collect(),
+            );
+        }
+        TransitionKind::ClockWipe => {
+            if p < 1.0 {
+                let aspect = aspect.max(0.01);
+                // Radio en unidades de altura que cubre todo el cuadro.
+                let r = (aspect * aspect + 1.0).sqrt();
+                let sweep = 2.0 * PI * p;
+                let steps = ((sweep / (PI / 30.0)).ceil() as usize).max(1);
+                let mut poly = vec![(0.5, 0.5)];
+                for i in 0..=steps {
+                    let a = -PI / 2.0 + sweep * i as f64 / steps as f64;
+                    poly.push((0.5 + a.cos() * r / aspect, 0.5 + a.sin() * r));
+                }
+                f.in_polys = Some(if p > 0.0 { vec![poly] } else { vec![] });
+            }
+        }
+        TransitionKind::Diamond => {
+            f.in_polys = Some(vec![vec![(0.5, 0.5 - p), (0.5 + p, 0.5), (0.5, 0.5 + p), (0.5 - p, 0.5)]]);
+        }
+        TransitionKind::DoorsOpenH => f.in_rect = (0.5 - p / 2.0, 0.0, 0.5 + p / 2.0, 1.0),
+        TransitionKind::DoorsOpenV => f.in_rect = (0.0, 0.5 - p / 2.0, 1.0, 0.5 + p / 2.0),
+        TransitionKind::BoxIn => f.in_rect = (0.5 - p / 2.0, 0.5 - p / 2.0, 0.5 + p / 2.0, 0.5 + p / 2.0),
+        TransitionKind::WipeDiagonal => {
+            f.in_polys = Some(vec![vec![(0.0, 0.0), (2.0 * p, 0.0), (0.0, 2.0 * p)]]);
+        }
+        TransitionKind::Flash => {
+            f.in_opacity = smoothstep(0.45, 0.55, p);
+            f.flash = Some((1.0, (1.0 - (2.0 * p - 1.0).abs()).max(0.0)));
+        }
     }
     f
+}
+
+/// `true` si el punto (x, y) está dentro de alguno de los polígonos (regla par-impar en cada uno).
+pub fn inside_polygons(polys: &[Polygon], x: f64, y: f64) -> bool {
+    polys.iter().any(|poly| {
+        let mut inside = false;
+        let n = poly.len();
+        if n < 3 {
+            return false;
+        }
+        let mut j = n - 1;
+        for i in 0..n {
+            let (xi, yi) = poly[i];
+            let (xj, yj) = poly[j];
+            if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+                inside = !inside;
+            }
+            j = i;
+        }
+        inside
+    })
 }
 
 /// Alineación horizontal de un texto.
@@ -651,14 +871,61 @@ mod tests {
 
     #[test]
     fn transitions_cover_both_ends() {
-        let start = transition_frame(TransitionKind::Dissolve, 0.0);
-        let end = transition_frame(TransitionKind::Dissolve, 1.0);
+        let start = transition_frame(TransitionKind::Dissolve, 0.0, 16.0 / 9.0);
+        let end = transition_frame(TransitionKind::Dissolve, 1.0, 16.0 / 9.0);
         assert_eq!((start.in_opacity, end.in_opacity), (0.0, 1.0));
-        let mid = transition_frame(TransitionKind::DipToBlack, 0.5);
+        let mid = transition_frame(TransitionKind::DipToBlack, 0.5, 16.0 / 9.0);
         assert_eq!(mid.out_opacity, 0.0);
         assert_eq!(mid.dip, Some((0.0, 1.0)));
-        let w = transition_frame(TransitionKind::WipeRight, 0.25);
+        let w = transition_frame(TransitionKind::WipeRight, 0.25, 16.0 / 9.0);
         assert_eq!(w.in_rect, (0.0, 0.0, 0.25, 1.0));
+    }
+
+    /// ¿Se ve el clip entrante en el punto (x, y) del cuadro? (sin contar desplazamientos)
+    fn in_visible(f: &TransitionFrame, x: f64, y: f64) -> bool {
+        let (x0, y0, x1, y1) = f.in_rect;
+        let in_rect = x >= x0 && x < x1 && y >= y0 && y < y1;
+        let in_iris = f.in_iris.is_none_or(|r| {
+            let (dx, dy) = ((x - 0.5) * 16.0 / 9.0, y - 0.5);
+            (dx * dx + dy * dy).sqrt() <= r * ((16.0f64 / 9.0).powi(2) + 1.0).sqrt() / 2.0
+        });
+        let in_polys = f.in_polys.as_ref().is_none_or(|p| inside_polygons(p, x, y));
+        f.in_opacity > 0.0 && in_rect && in_iris && in_polys
+    }
+
+    #[test]
+    fn every_transition_starts_on_the_outgoing_and_ends_on_the_incoming() {
+        let grid: Vec<(f64, f64)> = (0..10).flat_map(|i| (0..10).map(move |j| ((i as f64 + 0.5) / 10.0, (j as f64 + 0.5) / 10.0))).collect();
+        for kind in TransitionKind::ALL {
+            let a = transition_frame(kind, 0.0, 16.0 / 9.0);
+            assert_eq!((a.out_opacity, a.out_offset, a.out_scale, a.out_rotation, a.out_blur), (1.0, (0.0, 0.0), 1.0, 0.0, 0.0), "{kind:?}: el saliente intacto al empezar");
+            assert!(a.dip.is_none_or(|d| d.1 == 0.0) && a.flash.is_none_or(|d| d.1 == 0.0), "{kind:?}");
+            let hidden = a.in_offset.0.abs() >= 1.0 || a.in_offset.1.abs() >= 1.0 || a.in_scale <= 0.05 && a.in_opacity <= 0.0 || grid.iter().all(|&(x, y)| !in_visible(&a, x, y));
+            assert!(hidden, "{kind:?}: el entrante no se ve al empezar");
+            let b = transition_frame(kind, 1.0, 16.0 / 9.0);
+            assert_eq!((b.in_opacity, b.in_offset, b.in_scale, b.in_rotation, b.in_blur), (1.0, (0.0, 0.0), 1.0, 0.0, 0.0), "{kind:?}: el entrante en su sitio al terminar");
+            assert!(grid.iter().all(|&(x, y)| in_visible(&b, x, y)), "{kind:?}: el entrante cubre todo al terminar");
+            assert!(b.flash.is_none_or(|d| d.1 == 0.0), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn new_transitions_match_shared_reference_values() {
+        // Los mismos casos están en src/lib/look.test.ts.
+        let c = transition_frame(TransitionKind::CrossZoom, 0.5, 16.0 / 9.0);
+        assert!((c.out_scale - 1.5).abs() < 1e-9 && (c.in_scale - 1.5).abs() < 1e-9 && (c.in_opacity - 0.5).abs() < 1e-9);
+        let b = transition_frame(TransitionKind::BlindsV, 0.5, 16.0 / 9.0);
+        let polys = b.in_polys.unwrap();
+        assert_eq!(polys.len(), BLINDS);
+        assert_eq!(polys[1], vec![(0.125, 0.0), (0.1875, 0.0), (0.1875, 1.0), (0.125, 1.0)]);
+        let k = transition_frame(TransitionKind::ClockWipe, 0.25, 16.0 / 9.0);
+        let poly = &k.in_polys.unwrap()[0];
+        assert!(inside_polygons(std::slice::from_ref(poly), 0.75, 0.25), "primer cuadrante");
+        assert!(!inside_polygons(std::slice::from_ref(poly), 0.25, 0.25), "cuarto cuadrante aún no");
+        let fl = transition_frame(TransitionKind::Flash, 0.5, 1.0);
+        assert_eq!(fl.flash, Some((1.0, 1.0)));
+        let w = transition_frame(TransitionKind::WhipLeft, 0.5, 1.0);
+        assert!((w.out_offset.0 + 0.5).abs() < 1e-9 && (w.in_blur - 0.04).abs() < 1e-9);
     }
 
     #[test]

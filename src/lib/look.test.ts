@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { animate, colorMatrix, DEFAULT_MASK, fitSize, lookOf, maskAlpha, NEUTRAL_COLOR, transitionFrame } from "./look";
+import { animate, BLINDS, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame } from "./look";
 
 const apply = (m: number[][], rgb: [number, number, number]) => [0, 1, 2].map((i) => m[i]![0]! * rgb[0] + m[i]![1]! * rgb[1] + m[i]![2]! * rgb[2] + m[i]![4]!);
 
@@ -40,6 +40,54 @@ describe("animaciones y transiciones", () => {
     expect(mid.outOpacity).toBe(0);
     expect(mid.dip).toEqual([0, 1]);
     expect(transitionFrame("wipeRight", 0.25).inRect).toEqual([0, 0, 0.25, 1]);
+  });
+
+  it("el catálogo incluye las 32 transiciones del núcleo, sin repetir", () => {
+    expect(new Set(TRANSITIONS.map((t) => t.kind)).size).toBe(32);
+  });
+
+  it("cada transición empieza en el saliente y termina en el entrante", () => {
+    const grid: Array<[number, number]> = [];
+    for (let i = 0; i < 10; i++) for (let j = 0; j < 10; j++) grid.push([(i + 0.5) / 10, (j + 0.5) / 10]);
+    const visible = (f: TransitionFrame, x: number, y: number) => {
+      const [x0, y0, x1, y1] = f.inRect;
+      const inRect = x >= x0 && x < x1 && y >= y0 && y < y1;
+      const asp = 16 / 9;
+      const inIris = f.inIris == null || Math.hypot((x - 0.5) * asp, y - 0.5) <= (f.inIris * Math.hypot(asp, 1)) / 2;
+      const inPolys = f.inPolys == null || insidePolygons(f.inPolys, x, y);
+      return f.inOpacity > 0 && inRect && inIris && inPolys;
+    };
+    // -0 y 0 son lo mismo aquí.
+    const z = (v: number) => v + 0;
+    for (const { kind } of TRANSITIONS) {
+      const a = transitionFrame(kind, 0);
+      expect([a.outOpacity, a.outOffset.map(z), a.outScale, z(a.outRotation), a.outBlur], kind).toEqual([1, [0, 0], 1, 0, 0]);
+      const hidden = Math.abs(a.inOffset[0]) >= 1 || Math.abs(a.inOffset[1]) >= 1 || grid.every(([x, y]) => !visible(a, x, y));
+      expect(hidden, kind).toBe(true);
+      const b = transitionFrame(kind, 1);
+      expect([b.inOpacity, b.inOffset.map(z), b.inScale, z(b.inRotation), b.inBlur], kind).toEqual([1, [0, 0], 1, 0, 0]);
+      expect(grid.every(([x, y]) => visible(b, x, y)), kind).toBe(true);
+    }
+  });
+
+  it("transiciones nuevas: mismos valores de referencia que el núcleo", () => {
+    // Los mismos casos están en crates/astra-core/src/timeline/style.rs.
+    const c = transitionFrame("crossZoom", 0.5);
+    expect(c.outScale).toBeCloseTo(1.5, 9);
+    expect(c.inScale).toBeCloseTo(1.5, 9);
+    expect(c.inOpacity).toBeCloseTo(0.5, 9);
+    const b = transitionFrame("blindsV", 0.5).inPolys!;
+    expect(b).toHaveLength(BLINDS);
+    expect(b[1]).toEqual([[0.125, 0], [0.1875, 0], [0.1875, 1], [0.125, 1]]);
+    const k = transitionFrame("clockWipe", 0.25).inPolys!;
+    expect(insidePolygons(k, 0.75, 0.25)).toBe(true);
+    expect(insidePolygons(k, 0.25, 0.25)).toBe(false);
+    expect(transitionFrame("flash", 0.5, 1).flash).toEqual([1, 1]);
+    const w = transitionFrame("whipLeft", 0.5, 1);
+    expect(w.outOffset[0]).toBeCloseTo(-0.5, 9);
+    expect(w.inBlur).toBeCloseTo(0.04, 9);
+    expect(polygonsPath([[[0, 0], [1, 0], [0, 1]]])).toBe("M0 0L1 0L0 1Z");
+    expect(polygonsPath([])).toBe("M0 0Z");
   });
 
   it("encuadres", () => {

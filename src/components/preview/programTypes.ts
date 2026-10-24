@@ -24,6 +24,8 @@ export interface LayerView {
   look: Look;
   /** Máscara de la transición (en coordenadas del cuadro). */
   clipPath: string | undefined;
+  /** Polígonos de la transición, como `<clipPath>` SVG en fracciones del cuadro. */
+  clipPoly: { id: string; d: string } | null;
   /** Caja del encuadre, antes de transformar. */
   box: { left: number; top: number; width: number; height: number };
   /** Centro tras desplazar y escala total. */
