@@ -70,7 +70,7 @@ En la parte superior izquierda, junto a **Medios**, hay tres pestañas más:
 Selecciona un clip y usa las pestañas de la derecha:
 
 - **Vídeo**: posición, escala, rotación, volteo, opacidad, encuadre (ajustar, rellenar, estirar),
-  máscara rectangular o elíptica, velocidad (de 0,1× a 16×), fundidos y animaciones de entrada
+  recorte de los bordes, máscara rectangular o elíptica, velocidad (de 0,1× a 16×), fundidos y animaciones de entrada
   y salida. También puedes mover, escalar y girar el clip arrastrando directamente en el monitor.
 - **Color**: brillo, contraste, saturación, temperatura, matiz, tono, sepia, desenfoque y viñeta.
 - **Audio**: volumen (hasta +12 dB), fundidos de sonido y dos herramientas automáticas:

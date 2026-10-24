@@ -63,7 +63,7 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
   saturación, temperatura, matiz, tono y sepia, desenfoque y viñeta.
 - **Animaciones** de entrada y salida (aparecer, deslizar, zoom, Ken Burns) y fundidos.
 - **Velocidad** de 0,1× a 16× manteniendo el tono del sonido; fundidos de sonido.
-- **Máscaras** rectangulares y elípticas con borde suavizado e inversión.
+- **Máscaras** rectangulares y elípticas con borde suavizado e inversión, y **recorte** de los bordes.
 - **Congelar fotograma**, **capturar fotograma** como PNG (se añade a la biblioteca) y
   **medidor de nivel** de audio en el monitor.
 - **Subtítulos**: importar SRT o WebVTT como textos editables y exportarlos como SRT.

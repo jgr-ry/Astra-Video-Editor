@@ -65,6 +65,7 @@ Las claves usan `camelCase`.
               "animOut": { "kind": "fade", "frames": 10 },
               "mask": { "shape": "ellipse", "cx": 0.5, "cy": 0.5, "width": 0.6, "height": 0.6,
                         "feather": 0.1, "invert": false },  // fracciones del propio clip
+              "crop": { "left": 0.1, "top": 0, "right": 0.1, "bottom": 0 },  // bordes recortados (fracciones del clip)
               "blend": "screen",      // normal | multiply | screen | overlay | darken | lighten | add | difference | softLight
               "chroma": { "color": "#00ff00", "similarity": 0.4, "softness": 0.1, "spill": 0.5 },
               "keyframes": {          // fotogramas clave por propiedad (relativos al inicio del clip)
@@ -107,8 +108,8 @@ con una pista de vídeo y una de audio. La versión 3 añade el aspecto de los c
 textos, las transiciones, la velocidad editable y los fundidos de sonido; todos tienen
 valores neutros por defecto, así que la migración `v2 → v3` no cambia nada (la subida de
 versión impide que una Astra antigua abra el proyecto y pierda esos datos al guardar).
-La versión 4 añade fotogramas clave, modos de fusión, clave de color y volumen y solo de
-pista; también son opcionales y neutros, y la migración `v3 → v4` tampoco cambia nada.
+La versión 4 añade fotogramas clave, recorte, modos de fusión, clave de color y volumen y
+solo de pista; también son opcionales y neutros, y la migración `v3 → v4` tampoco cambia nada.
 
 Los fotogramas clave (`ease`: `smooth` por omisión, `linear` o `hold`) van en fotogramas
 relativos al inicio del clip y siguen al contenido al recortar, dividir o cambiar la
