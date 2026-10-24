@@ -248,6 +248,49 @@ impl Mask {
     }
 }
 
+/// Recorte de los bordes del clip (fracciones de su ancho y alto). Lo recortado
+/// se vuelve transparente; el clip conserva su tamaño y su posición.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Crop {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+impl Crop {
+    pub fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// El mismo recorte visto en la imagen ya volteada.
+    pub fn flipped(self, h: bool, v: bool) -> Self {
+        let mut c = self;
+        if h {
+            std::mem::swap(&mut c.left, &mut c.right);
+        }
+        if v {
+            std::mem::swap(&mut c.top, &mut c.bottom);
+        }
+        c
+    }
+}
+
+impl Mask {
+    /// La misma máscara vista en la imagen ya volteada.
+    pub fn flipped(self, h: bool, v: bool) -> Self {
+        let mut m = self;
+        if h {
+            m.cx = 1.0 - m.cx;
+        }
+        if v {
+            m.cy = 1.0 - m.cy;
+        }
+        m
+    }
+}
+
 /// Animación de entrada o salida de un clip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -1022,6 +1065,8 @@ pub struct Look {
     pub anim_out: Animation,
     #[serde(skip_serializing_if = "Mask::is_none")]
     pub mask: Mask,
+    #[serde(skip_serializing_if = "Crop::is_none")]
+    pub crop: Crop,
     #[serde(skip_serializing_if = "Keyframes::is_empty")]
     pub keyframes: Keyframes,
     #[serde(skip_serializing_if = "is_default")]
@@ -1050,6 +1095,7 @@ impl Default for Look {
             anim_in: Animation::default(),
             anim_out: Animation::default(),
             mask: Mask::default(),
+            crop: Crop::default(),
             keyframes: Keyframes::default(),
             blend: BlendMode::Normal,
             chroma: None,
@@ -1094,6 +1140,10 @@ impl Look {
             && ok(c.vignette, 0.0, 1.0))
         {
             return Err("Un ajuste de color está fuera de rango.".into());
+        }
+        let cr = &self.crop;
+        if !(ok(cr.left, 0.0, 0.95) && ok(cr.right, 0.0, 0.95) && ok(cr.top, 0.0, 0.95) && ok(cr.bottom, 0.0, 0.95)) || cr.left + cr.right > 0.95 || cr.top + cr.bottom > 0.95 {
+            return Err("El recorte deja el clip sin imagen.".into());
         }
         if let Some(k) = &self.chroma {
             if !(ok(k.similarity, 0.0, 1.0) && ok(k.softness, 0.0, 1.0) && ok(k.spill, 0.0, 1.0)) || parse_hex(&k.color).is_none() {

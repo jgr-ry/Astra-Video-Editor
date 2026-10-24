@@ -262,3 +262,27 @@ fn chroma_key_and_blend_modes_are_exported() {
     let expect = [RED[0] * BLUE[0] / 255, RED[1] * BLUE[1] / 255, RED[2] * BLUE[2] / 255];
     assert!(near(m, expect, 12), "{m:?} frente a {expect:?}");
 }
+
+#[test]
+fn crop_and_masks_follow_the_flip_like_the_preview() {
+    let (env, ids) = setup(&["red_2s.mp4"]);
+    let a = add(&env, ids[0], 0, Some(30), None);
+    // Recortar la mitad izquierda: queda negro a la izquierda.
+    env.editor.timeline_edit(TimelineOp::UpdateLook { clip_ids: vec![a], patch: json!({ "crop": { "left": 0.5 } }), label: None }).unwrap();
+    let b = add(&env, ids[0], 30, Some(30), None);
+    // Máscara en el cuarto izquierdo del clip, volteado: en pantalla se ve a la derecha.
+    env.editor
+        .timeline_edit(TimelineOp::UpdateLook {
+            clip_ids: vec![b],
+            patch: json!({ "transform": { "flipH": true }, "mask": { "shape": "rectangle", "cx": 0.25, "cy": 0.5, "width": 0.5, "height": 1.0, "feather": 0.0 } }),
+            label: None,
+        })
+        .unwrap();
+    let out = export(&env, ExportFormat::Mp4H264);
+    let f = frame(&out, 10);
+    assert!(near(px(&f, 40, 90), [0, 0, 0], 10), "recortado: {:?}", px(&f, 40, 90));
+    assert!(near(px(&f, 280, 90), RED, 16));
+    let f = frame(&out, 40);
+    assert!(near(px(&f, 280, 90), RED, 16), "máscara volteada a la derecha: {:?}", px(&f, 280, 90));
+    assert!(near(px(&f, 40, 90), [0, 0, 0], 10), "{:?}", px(&f, 40, 90));
+}

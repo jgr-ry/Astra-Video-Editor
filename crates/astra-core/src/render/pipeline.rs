@@ -12,7 +12,7 @@ use super::compose::Canvas;
 use super::layer::{self, Placement};
 use super::plan::{RenderPlan, VideoSegment, VisualSource};
 use super::text;
-use crate::timeline::style::{animate, transition_frame, ChromaParams, ColorMatrix, Look};
+use crate::timeline::style::{animate, transition_frame, ChromaParams, ColorMatrix, Crop, Look};
 use crate::timeline::Frame;
 use super::presets::{audio_args, container_args, video_args, ExportFormat, Quality};
 use crate::cancel::CancelToken;
@@ -405,8 +405,10 @@ impl Drop for FrameStream {
 
 enum LayerSource {
     Stream(FrameStream),
-    /// Imagen fija o texto, ya con color, viñeta y volteo aplicados.
-    Still(Vec<u8>),
+    /// Imagen fija o texto, ya con color, viñeta, máscara y recorte aplicados. Si una
+    /// transición la desenfoca, `pre` guarda la imagen antes de viñeta, máscara y
+    /// recorte, que se aplican después del desenfoque (como en la vista previa).
+    Still { px: Vec<u8>, pre: Option<Vec<u8>> },
 }
 
 struct ActiveLayer {
@@ -426,6 +428,7 @@ struct ActiveLayer {
     matrix: Option<ColorMatrix>,
     vignette: f64,
     mask: crate::timeline::style::Mask,
+    crop: Crop,
     scratch: Vec<u8>,
 }
 
@@ -456,37 +459,40 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
         (((base.0 * scale).round() as u32).clamp(1, 8192), ((base.1 * scale).round() as u32).clamp(1, 8192))
     };
     let blur_sigma = look.color.blur * canvas.1 as f64 * scale;
-    let mask = look.mask;
+    // La imagen ya llega volteada: la máscara y el recorte se definen sobre el clip
+    // sin voltear (como en la vista previa, donde se voltean con él).
+    let (fh, fv) = (look.transform.flip_h, look.transform.flip_v);
+    let mask = look.mask.flipped(fh, fv);
+    let crop = look.crop.flipped(fh, fv);
     // La clave de color va antes que todo lo demás (sobre los colores originales);
     // por eso, con croma, el desenfoque se aplica después de la clave y no al decodificar.
     let chroma = if matches!(seg.source, VisualSource::File { .. }) { look.chroma.as_ref().and_then(|k| k.params()) } else { None };
     let (decode_blur, post_blur) = if chroma.is_some() { (0.0, blur_sigma) } else { (blur_sigma, 0.0) };
-    let finish_still = |mut px: Vec<u8>, w: u32, h: u32| -> Vec<u8> {
+    // ¿Alguna de sus transiciones la desenfoca? Entonces hay que guardar la imagen sin acabar.
+    let blurs = |w: Option<crate::render::plan::TransitionWindow>| {
+        w.is_some_and(|w| {
+            let t = transition_frame(w.kind, 0.5, 1.0);
+            t.out_blur > 0.0 || t.in_blur > 0.0
+        })
+    };
+    let keep_pre = blurs(seg.tr_in) || blurs(seg.tr_out);
+    // Clave, desenfoque tras la clave y color.
+    let prepare_still = |px: &mut Vec<u8>, w: u32, h: u32| {
         if let Some(k) = &chroma {
-            layer::apply_chroma(&mut px, w, k);
-            layer::blur_rgba(&mut px, w, h, post_blur);
+            layer::apply_chroma(px, w, k);
+            layer::blur_rgba(px, w, h, post_blur);
         }
         if let Some(m) = &matrix {
-            layer::apply_color(&mut px, w, m);
+            layer::apply_color(px, w, m);
         }
+    };
+    let still = |seg: VideoSegment, mut px: Vec<u8>, w: u32, h: u32, base: (f64, f64)| {
+        prepare_still(&mut px, w, h);
+        let pre = keep_pre.then(|| px.clone());
         layer::apply_vignette(&mut px, w, h, vignette);
         layer::apply_mask(&mut px, w, h, &mask);
-        px
-    };
-    let none = crate::timeline::style::Mask::default();
-    let still = |seg: VideoSegment, px: Vec<u8>, w: u32, h: u32, base: (f64, f64)| ActiveLayer {
-        seg,
-        source: LayerSource::Still(px),
-        w,
-        h,
-        base,
-        dscale: scale,
-        chroma: None,
-        post_blur: 0.0,
-        matrix: None,
-        vignette: 0.0,
-        mask: none,
-        scratch: Vec::new(),
+        layer::apply_crop(&mut px, w, h, &crop);
+        ActiveLayer { seg, source: LayerSource::Still { px, pre }, w, h, base, dscale: scale, chroma: None, post_blur: 0.0, matrix: None, vignette, mask, crop, scratch: Vec::new() }
     };
     match &seg.source {
         VisualSource::File { path, is_image, display } => {
@@ -494,12 +500,11 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
             let (w, h) = decoded(base);
             if *is_image {
                 let px = decode_still(tools, path, w, h, &look, decode_blur, cancel)?;
-                let px = finish_still(px, w, h);
                 Ok(still(seg, px, w, h, base))
             } else {
                 let path = path.clone();
                 let stream = FrameStream::spawn(tools, &path, &seg, (w, h), rate, decode_blur)?;
-                Ok(ActiveLayer { seg, source: LayerSource::Stream(stream), w, h, base, dscale: scale, chroma, post_blur, matrix, vignette, mask, scratch: Vec::new() })
+                Ok(ActiveLayer { seg, source: LayerSource::Stream(stream), w, h, base, dscale: scale, chroma, post_blur, matrix, vignette, mask, crop, scratch: Vec::new() })
             }
         }
         VisualSource::Text(spec) => {
@@ -509,7 +514,6 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
             let mut px = img.rgba;
             layer::flip(&mut px, w, h, look.transform.flip_h, look.transform.flip_v);
             layer::blur_rgba(&mut px, w, h, blur_sigma);
-            let px = finish_still(px, w, h);
             let base = (w as f64 / scale, h as f64 / scale);
             Ok(still(seg, px, w, h, base))
         }
@@ -580,22 +584,29 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
     let tr_blur = (blur_out * blur_out + blur_in * blur_in).sqrt();
     let sigma = tr_blur * ch * layer.dscale;
     let (w, h) = (layer.w, layer.h);
-    let ActiveLayer { source, chroma, post_blur, matrix, vignette, mask, scratch, .. } = layer;
+    let ActiveLayer { source, chroma, post_blur, matrix, vignette, mask, crop, scratch, .. } = layer;
+    // Orden de acabado (igual que la vista previa): clave → color → desenfoque de la
+    // transición → viñeta → máscara → recorte.
+    let finish = |buf: &mut Vec<u8>| {
+        layer::blur_rgba(buf, w, h, sigma);
+        layer::apply_vignette(buf, w, h, *vignette);
+        layer::apply_mask(buf, w, h, mask);
+        layer::apply_crop(buf, w, h, crop);
+    };
     if opacity > 0.0 {
         match source {
-            LayerSource::Still(px) => {
-                if sigma >= 0.3 {
+            LayerSource::Still { px, pre } => match pre {
+                Some(pre) if sigma >= 0.3 => {
                     scratch.clear();
-                    scratch.extend_from_slice(px);
-                    layer::blur_rgba(scratch, w, h, sigma);
+                    scratch.extend_from_slice(pre);
+                    finish(scratch);
                     layer::draw(canvas, scratch, w, h, &placement);
-                } else {
-                    layer::draw(canvas, px, w, h, &placement);
                 }
-            }
+                _ => layer::draw(canvas, px, w, h, &placement),
+            },
             LayerSource::Stream(stream) => {
                 let px = stream.next(cancel)?;
-                if chroma.is_some() || matrix.is_some() || *vignette > 0.0 || !mask.is_none() || sigma >= 0.3 {
+                if chroma.is_some() || matrix.is_some() || *vignette > 0.0 || !mask.is_none() || !crop.is_none() || sigma >= 0.3 {
                     scratch.clear();
                     scratch.extend_from_slice(px);
                     if let Some(k) = chroma {
@@ -605,9 +616,7 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
                     if let Some(m) = matrix {
                         layer::apply_color(scratch, w, m);
                     }
-                    layer::apply_vignette(scratch, w, h, *vignette);
-                    layer::apply_mask(scratch, w, h, mask);
-                    layer::blur_rgba(scratch, w, h, sigma);
+                    finish(scratch);
                     layer::draw(canvas, scratch, w, h, &placement);
                 } else {
                     layer::draw(canvas, px, w, h, &placement);

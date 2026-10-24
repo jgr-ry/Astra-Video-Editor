@@ -120,6 +120,7 @@ const noKeys = (): Keyframes => ({ x: [], y: [], scale: [], rotation: [], opacit
 /** Aspecto completo a partir de lo que guarda el proyecto (que omite lo neutro). */
 export function lookOf(d: LookData | undefined): Look {
   return {
+    crop: { left: 0, top: 0, right: 0, bottom: 0, ...d?.crop },
     blend: d?.blend ?? "normal",
     chroma: d?.chroma ? { ...DEFAULT_CHROMA, ...d.chroma } : null,
     keyframes: { ...noKeys(), ...d?.keyframes },

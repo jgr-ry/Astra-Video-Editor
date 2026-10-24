@@ -519,3 +519,27 @@ fn retime_keeps_freeze_frames_and_durations() {
     f.tl.retime(TimeBase::new(FPS30), TimeBase::new(Rational::integer(25)), &f.media);
     assert_eq!(f.clip(still).duration, 75, "3 s siguen siendo 3 s");
 }
+
+#[test]
+fn batch_applies_all_or_nothing() {
+    let mut f = Fx::new();
+    let v = f.add_trimmed(f.video10, 0, 60, 0);
+    f.ok(TimelineOp::Batch {
+        ops: vec![
+            TimelineOp::SetClipProps { clip_ids: vec![v], enabled: None, muted: None, volume: Some(0.5), audio_detached: None, audio_fade_in: None, audio_fade_out: None },
+            TimelineOp::UpdateLook { clip_ids: vec![v], patch: json!({ "opacity": 0.5 }), label: None },
+        ],
+        label: "Dos cambios".into(),
+    });
+    assert_eq!((f.clip(v).volume, f.clip(v).look.opacity), (0.5, 0.5));
+    // Si una falla, no se aplica ninguna.
+    let r = f.run(TimelineOp::Batch {
+        ops: vec![
+            TimelineOp::SetClipProps { clip_ids: vec![v], enabled: None, muted: None, volume: Some(1.0), audio_detached: None, audio_fade_in: None, audio_fade_out: None },
+            TimelineOp::UpdateLook { clip_ids: vec![v], patch: json!({ "opacity": 7.0 }), label: None },
+        ],
+        label: "x".into(),
+    });
+    assert!(r.is_err());
+    assert_eq!(f.clip(v).volume, 0.5);
+}

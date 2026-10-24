@@ -105,6 +105,16 @@ function setMaskShape(shape: MaskShape) {
 const previewMask = (p: Partial<typeof DEFAULT_MASK>) => preview({ mask: p });
 const commitMask = (p: Partial<typeof DEFAULT_MASK>) => commit({ mask: p }, "Máscara");
 
+// --- Recorte ---
+const crop = computed(() => look.value.crop);
+const cropped = computed(() => crop.value.left + crop.value.top + crop.value.right + crop.value.bottom > 0);
+type CropSide = "left" | "top" | "right" | "bottom";
+const OPPOSITE: Record<CropSide, CropSide> = { left: "right", right: "left", top: "bottom", bottom: "top" };
+/** Lo máximo que se puede recortar de un lado sin dejar el clip sin imagen. */
+const cropMax = (side: CropSide) => Math.max(0, 0.95 - crop.value[OPPOSITE[side]]);
+const previewCrop = (side: CropSide, v: number) => preview({ crop: { [side]: Math.min(v, cropMax(side)) } });
+const commitCrop = (side: CropSide, v: number) => commit({ crop: { [side]: Math.min(v, cropMax(side)) } }, "Recortar");
+
 // --- Fusión y clave de color ---
 const chroma = computed(() => look.value.chroma);
 const CHROMA_PRESETS = [
@@ -252,6 +262,19 @@ function resetComposition() {
         </div>
       </div>
       <p class="hint faint">También puedes arrastrar el clip en el monitor, y tirar de sus esquinas o del círculo superior. Pulsa el rombo de una propiedad para animarla: cada cambio en otro punto del clip crea un fotograma clave.</p>
+    </section>
+
+    <section v-if="!isText" class="group">
+      <header class="g-head">
+        <h3>Recortar</h3>
+        <button v-if="cropped" type="button" class="link" @click="commit({ crop: { left: 0, top: 0, right: 0, bottom: 0 } }, 'Quitar el recorte')">
+          <RotateCcw :size="12" />Restablecer
+        </button>
+      </header>
+      <SliderField label="Izquierda" :model-value="crop.left" :min="0" :max="0.95" :step="0.005" :neutral="0" :to-display="(v) => v * 100" :from-display="(v) => v / 100" unit=" %" @preview="(v) => previewCrop('left', v)" @commit="(v) => commitCrop('left', v)" />
+      <SliderField label="Derecha" :model-value="crop.right" :min="0" :max="0.95" :step="0.005" :neutral="0" :to-display="(v) => v * 100" :from-display="(v) => v / 100" unit=" %" @preview="(v) => previewCrop('right', v)" @commit="(v) => commitCrop('right', v)" />
+      <SliderField label="Arriba" :model-value="crop.top" :min="0" :max="0.95" :step="0.005" :neutral="0" :to-display="(v) => v * 100" :from-display="(v) => v / 100" unit=" %" @preview="(v) => previewCrop('top', v)" @commit="(v) => commitCrop('top', v)" />
+      <SliderField label="Abajo" :model-value="crop.bottom" :min="0" :max="0.95" :step="0.005" :neutral="0" :to-display="(v) => v * 100" :from-display="(v) => v / 100" unit=" %" @preview="(v) => previewCrop('bottom', v)" @commit="(v) => commitCrop('bottom', v)" />
     </section>
 
     <section class="group">

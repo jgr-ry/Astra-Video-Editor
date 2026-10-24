@@ -203,7 +203,7 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
                     };
                 let from = clip.start.max(range.start);
                 let to = clip.end().min(range.end);
-                if wants_audio && clip.volume > 0.0 && to > from {
+                if wants_audio && (clip.volume > 0.0 || clip.look.keyframes.volume.iter().any(|k| k.value > 0.0)) && to > from {
                     if !available(m) && !missing.contains(&m.name) {
                         missing.push(m.name.clone());
                     }
@@ -378,6 +378,21 @@ mod tests {
         assert!(plan.audio.is_empty());
         p.timeline.tracks[0].clips[0].enabled = false;
         assert!(build_plan(&p, None, |_| true).unwrap().video.is_empty());
+    }
+
+    #[test]
+    fn volume_keys_make_a_silent_clip_audible() {
+        let v = item("a.mp4", MediaKind::Video, 4.0, true);
+        let mut p = project_with(vec![v.clone()]);
+        add(&mut p, &[v.id]);
+        let c = &mut p.timeline.tracks[0].clips[0];
+        c.volume = 0.0;
+        assert!(build_plan(&p, None, |_| true).unwrap().audio.is_empty(), "sin claves, en silencio no se mezcla");
+        let c = &mut p.timeline.tracks[0].clips[0];
+        c.look.keyframes.volume = vec![crate::timeline::style::Key { frame: 0, value: 0.0, ease: Default::default() }, crate::timeline::style::Key { frame: 30, value: 1.0, ease: Default::default() }];
+        let plan = build_plan(&p, None, |_| true).unwrap();
+        assert_eq!(plan.audio.len(), 1, "la subida de volumen se exporta");
+        assert_eq!(plan.audio[0].gain_at(40.0), 1.0);
     }
 
     #[test]

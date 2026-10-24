@@ -173,7 +173,16 @@ export interface ChromaKey {
   spill: number;
 }
 
+/** Recorte de los bordes, en fracciones del clip. */
+export interface Crop {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
 export interface LookData {
+  crop?: Partial<Crop>;
   blend?: BlendMode;
   chroma?: Partial<ChromaKey> | null;
   keyframes?: Partial<Keyframes>;
@@ -190,6 +199,7 @@ export interface LookData {
 
 /** Aspecto con todos los valores (ver `lookOf`). */
 export interface Look {
+  crop: Crop;
   blend: BlendMode;
   chroma: ChromaKey | null;
   keyframes: Keyframes;
@@ -373,6 +383,7 @@ export type TimelineOp =
   | { op: "unlink"; clipIds: Uuid[] }
   | { op: "addTrack"; kind: TrackKind; index?: number | null }
   | { op: "removeTrack"; trackId: Uuid }
+  | { op: "batch"; ops: TimelineOp[]; label: string }
   | { op: "updateTrack"; trackId: Uuid; name?: string; locked?: boolean; hidden?: boolean; muted?: boolean; height?: TrackHeight; volume?: number; solo?: boolean }
   | { op: "moveTrack"; trackId: Uuid; index: number }
   | { op: "addMarker"; frame: Frame; name?: string; color?: string }

@@ -140,6 +140,8 @@ pub enum TimelineOp {
     AddMarker { frame: Frame, #[serde(default)] name: Option<String>, #[serde(default)] color: Option<String> },
     UpdateMarker { marker_id: Uuid, #[serde(default)] frame: Option<Frame>, #[serde(default)] name: Option<String>, #[serde(default)] color: Option<String> },
     RemoveMarker { marker_id: Uuid },
+    /// Varias operaciones como un solo paso de deshacer (todas o ninguna).
+    Batch { ops: Vec<TimelineOp>, label: String },
 }
 
 fn video_kind() -> TrackKind {
@@ -200,6 +202,16 @@ impl Ctx<'_> {
 /// Aplica una operación. Si devuelve error, quien llama descarta los cambios.
 pub fn apply(tl: &mut Timeline, op: TimelineOp, ctx: &Ctx) -> Result<OpOutcome> {
     let out = match op {
+        TimelineOp::Batch { ops, label } => {
+            if ops.is_empty() || ops.len() > 100 || ops.iter().any(|o| matches!(o, TimelineOp::Batch { .. })) {
+                return err("Grupo de operaciones no válido.");
+            }
+            let mut selection = Vec::new();
+            for o in ops {
+                selection = apply(tl, o, ctx)?.selection;
+            }
+            OpOutcome { label: label.chars().take(60).collect(), selection }
+        }
         TimelineOp::AddClips { items, mode } => add_clips(tl, items, mode, ctx)?,
         TimelineOp::MoveClips { clip_ids, delta, track_shift, shift_kind } => move_clips(tl, &clip_ids, delta, track_shift, shift_kind, ctx.tb)?,
         TimelineOp::TrimClip { clip_id, edge, frame, ripple } => trim_clip(tl, clip_id, edge, frame, ripple, ctx)?,

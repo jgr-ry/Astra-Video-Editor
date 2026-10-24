@@ -217,6 +217,7 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
     dip,
     textUrl,
     maskUrl: maskImage(look.mask, base[0] / base[1]),
+    crop: cropClip(look.crop),
     blend: look.blend === "normal" ? undefined : (BLEND_CSS[look.blend] as LayerView["blend"]),
     chroma: slot.kind !== "text" && look.chroma ? chromaParams(look.chroma) : null,
   };
@@ -387,6 +388,12 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(raf);
 });
 
+/** Recorte como `clip-path` (en el propio clip; se voltea y gira con él, como en la exportación). */
+function cropClip(c: { left: number; top: number; right: number; bottom: number }): string | undefined {
+  if (!c.left && !c.top && !c.right && !c.bottom) return undefined;
+  return `inset(${c.top * 100}% ${c.right * 100}% ${c.bottom * 100}% ${c.left * 100}%)`;
+}
+
 const vignetteBg = (v: number) => `radial-gradient(ellipse farthest-corner at center, rgba(0,0,0,0) 50%, rgba(0,0,0,${v}) 100%)`;
 const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length));
 </script>
@@ -428,6 +435,7 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
           :style="{ zIndex: layerById.get(s.clip.id)?.z ?? 0, clipPath: layerById.get(s.clip.id)?.clipPath, mixBlendMode: layerById.get(s.clip.id)?.blend }"
         >
           <div class="layer" :style="layerStyle(s.clip.id)">
+            <div class="cropbox" :style="{ clipPath: layerById.get(s.clip.id)?.crop }">
             <PooledMedia
               v-if="s.kind === 'video' && s.src"
               kind="video"
@@ -461,6 +469,7 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
               :style="{ filter: layerById.get(s.clip.id)?.filter }"
             />
             <div v-if="(layerById.get(s.clip.id)?.vignette ?? 0) > 0" class="fill vig" :style="{ background: vignetteBg(layerById.get(s.clip.id)!.vignette) }" />
+            </div>
           </div>
         </div>
         <div
@@ -540,6 +549,11 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
   position: absolute;
   inset: 0;
   transform-origin: 50% 50%;
+}
+
+.cropbox {
+  position: absolute;
+  inset: 0;
 }
 
 .fill {

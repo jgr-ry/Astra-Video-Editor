@@ -5,7 +5,7 @@
 //! `clip-path`) y SVG (`feColorMatrix`, `feGaussianBlur`) sobre cada elemento.
 
 use super::compose::Canvas;
-use crate::timeline::style::{inside_polygons, BlendMode, ChromaParams, ColorMatrix, Fit, Polygon};
+use crate::timeline::style::{inside_polygons, BlendMode, ChromaParams, ColorMatrix, Crop, Fit, Polygon};
 
 /// Tamaño (en píxeles del lienzo) del encuadre de un medio de tamaño `src`.
 pub fn fit_size(src: (u32, u32), canvas: (u32, u32), fit: Fit) -> (f64, f64) {
@@ -121,6 +121,26 @@ pub fn apply_mask(buf: &mut [u8], width: u32, height: u32, mask: &crate::timelin
         for (x, px) in row.chunks_exact_mut(4).enumerate() {
             let a = mask.alpha((x as f64 + 0.5) / w, v);
             px[3] = (px[3] as f64 * a).round() as u8;
+        }
+    });
+}
+
+/// Vuelve transparentes los bordes recortados (fracciones del ancho y del alto).
+pub fn apply_crop(buf: &mut [u8], width: u32, height: u32, crop: &Crop) {
+    if crop.is_none() {
+        return;
+    }
+    let (w, h) = (width as f64, height as f64);
+    let (x0, x1) = (crop.left * w, w - crop.right * w);
+    let (y0, y1) = (crop.top * h, h - crop.bottom * h);
+    parallel_rows(buf, width as usize * 4, |y, row| {
+        let cy = y as f64 + 0.5;
+        let out_row = cy < y0 || cy >= y1;
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let cx = x as f64 + 0.5;
+            if out_row || cx < x0 || cx >= x1 {
+                px[3] = 0;
+            }
         }
     });
 }

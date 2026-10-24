@@ -27,8 +27,7 @@ function loop() {
   });
 }
 
-function stopLoop() {
-  const v = props.source;
+function stopLoop(v: HTMLVideoElement | HTMLImageElement | null = props.source) {
   if (v instanceof HTMLVideoElement && "cancelVideoFrameCallback" in v) v.cancelVideoFrameCallback(frameHandle);
 }
 
@@ -76,7 +75,8 @@ onMounted(() => {
 watch(
   () => props.source,
   (el, old) => {
-    stopLoop();
+    // El bucle pendiente es del elemento anterior.
+    stopLoop(old);
     attach(el, old);
   },
 );

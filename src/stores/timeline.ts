@@ -111,8 +111,20 @@ export const useTimeline = defineStore("timeline", () => {
       if (rest.length) return updateLook([clipId], { keyframes: { [prop]: rest } }, "Quitar fotograma clave");
       // Sin claves, la propiedad se queda fija en el valor que tenía en este punto.
       if (prop === "volume") {
-        await edit({ op: "setClipProps", clipIds: [clipId], volume: current }, { select: false });
-        return updateLook([clipId], { keyframes: { volume: [] } }, "Quitar animación");
+        // Un solo paso de deshacer: volumen fijo y sin claves a la vez.
+        const ok = await edit(
+          {
+            op: "batch",
+            label: "Quitar animación",
+            ops: [
+              { op: "setClipProps", clipIds: [clipId], volume: current },
+              { op: "updateLook", clipIds: [clipId], patch: { keyframes: { volume: [] } } },
+            ],
+          },
+          { select: false },
+        );
+        lookPreview.value = null;
+        return ok;
       }
       return updateLook([clipId], { keyframes: { [prop]: [] }, ...staticPatch(prop, current) }, "Quitar animación");
     }

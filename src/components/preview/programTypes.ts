@@ -48,6 +48,8 @@ export interface LayerView {
   maskUrl: string | null;
   /** `mix-blend-mode` (si no es el normal). */
   blend: import("vue").CSSProperties["mixBlendMode"];
+  /** Recorte (`clip-path`), si lo hay. */
+  crop: string | undefined;
   /** Clave de color, si la hay. */
   chroma: ChromaParams | null;
 }

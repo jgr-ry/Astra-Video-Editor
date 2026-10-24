@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { isTyping } from "./keys";
 
-const keyOn = (el: HTMLElement) => ({ target: el }) as unknown as KeyboardEvent;
+const keyOn = (el: HTMLElement, key = "s") => ({ target: el, key }) as unknown as KeyboardEvent;
 
 describe("isTyping", () => {
   it("los campos de texto bloquean los atajos de una tecla", () => {
@@ -16,6 +16,9 @@ describe("isTyping", () => {
     const check = document.createElement("input");
     check.type = "checkbox";
     expect(isTyping(keyOn(range))).toBe(false);
+    expect(isTyping(keyOn(range, " "))).toBe(false);
+    // Las flechas mueven el deslizador, no el cabezal.
+    expect(isTyping(keyOn(range, "ArrowRight"))).toBe(true);
     expect(isTyping(keyOn(check))).toBe(false);
     expect(isTyping(keyOn(document.createElement("button")))).toBe(false);
   });

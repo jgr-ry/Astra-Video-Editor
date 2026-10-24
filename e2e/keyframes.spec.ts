@@ -129,3 +129,17 @@ test("solo y volumen de pista", async ({ page }) => {
   await expect.poll(async () => (await snapshot()).project.timeline.tracks.find((t) => t.kind === "audio")!.volume).toBeCloseTo(0.501, 2);
   await expect(header.locator(".gain")).toHaveText("−6 dB");
 });
+
+test("recortar los bordes del clip", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  await page.locator(".row.video .clip").first().click();
+  await seekTo(page, 0.5);
+  const inspector = page.locator(".inspector");
+  await inspector.getByRole("tab", { name: "Vídeo" }).click();
+  const left = inspector.locator(".slider-field", { hasText: "Izquierda" }).locator("input.value");
+  await left.click();
+  await left.fill("25");
+  await left.press("Enter");
+  await expect.poll(async () => (await videoTrack()).clips[0]!.look?.crop?.left).toBeCloseTo(0.25, 5);
+  await expect(page.locator(".program .clipbox.shown .cropbox")).toHaveCSS("clip-path", "inset(0% 0% 0% 25%)");
+});
