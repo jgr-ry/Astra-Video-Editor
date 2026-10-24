@@ -99,3 +99,20 @@ test("invertir un clip y reducir el ruido, sin tocar los originales", async ({ p
   expect(JSON.stringify(v.source)).toBe(JSON.stringify(original.source));
   await expect(page.locator(".library .card", { hasText: "Plano VP9 (sin ruido).wav" })).toBeVisible();
 });
+
+test("fundido cruzado entre dos clips de audio", async ({ page }) => {
+  await addWithPlus(page, "Tono.wav");
+  await addWithPlus(page, "Tono.wav");
+  const clips = page.locator(".row.audio .clip");
+  await expect(clips).toHaveCount(2);
+  await clips.first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Fundido cruzado con el siguiente" }).click();
+  await expect.poll(async () => (await tracks("audio"))[0]!.transitions?.[0]?.kind).toBe("dissolve");
+  const badge = page.locator(".row.audio .transition");
+  await expect(badge).toHaveAttribute("aria-label", "Transición: Fundido cruzado");
+  await badge.click();
+  // El inspector solo ofrece la duración (no hay tipos de transición para el sonido).
+  const inspector = page.locator(".inspector");
+  await expect(inspector.getByText("Fundido cruzado de potencia constante")).toBeVisible();
+  await expect(inspector.locator(".kind")).toHaveCount(0);
+});

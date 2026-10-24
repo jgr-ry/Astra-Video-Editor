@@ -348,6 +348,11 @@ pub fn lut_table(state: State<AppState>, id: Uuid) -> CmdResult<astra_core::rend
 }
 
 #[tauri::command]
+pub fn relink_lut(app: AppHandle, state: State<AppState>, id: Uuid, path: PathBuf) -> CmdResult<ProjectSnapshot> {
+    state.editor.relink_lut(id, &path).map(|s| deliver(&app, s)).map_err(err)
+}
+
+#[tauri::command]
 pub fn remove_lut(app: AppHandle, state: State<AppState>, id: Uuid) -> CmdResult<ProjectSnapshot> {
     state.editor.remove_lut(id).map(|s| deliver(&app, s)).map_err(err)
 }

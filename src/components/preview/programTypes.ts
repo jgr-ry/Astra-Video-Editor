@@ -1,4 +1,4 @@
-import type { VisualItem } from "@/lib/timeline";
+import type { TransitionWindow, VisualItem } from "@/lib/timeline";
 import type { GlLook } from "@/lib/chromaGl";
 import type { Clip, Look, Transform, Uuid } from "@/lib/types";
 
@@ -15,6 +15,8 @@ export interface Slot {
   audible: boolean;
   /** Volumen de la pista del clip. */
   trackGain: number;
+  /** Tramo en que suena y fundidos cruzados (los clips de las pistas de audio). */
+  audio: { from: number; to: number; xIn: TransitionWindow | null; xOut: TransitionWindow | null } | null;
   src: string | null;
   proxy: boolean;
   offline: boolean;

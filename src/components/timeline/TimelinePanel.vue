@@ -240,6 +240,9 @@ function clipMenu(e: MouseEvent, clip: Clip) {
   const allEnabled = sel.every((x) => x.clip.enabled);
   const allMuted = sel.every((x) => x.clip.muted);
   const linked = sel.some((x) => x.clip.linkId);
+  // Fundido cruzado con el clip que va justo detrás (pistas de audio).
+  const track = tl.timeline.tracks.find((t) => t.clips.some((c) => c.id === clip.id));
+  const next = track?.kind === "audio" ? track.clips.find((c) => c.start === clipEnd(clip)) : undefined;
   const items: MenuItem[] = [
     { id: "split", label: "Dividir en el cabezal", shortcut: "Ctrl+B", disabled: !sel.some((x) => tl.playhead > x.clip.start && tl.playhead < clipEnd(x.clip)), run: () => void tl.split() },
     { id: "cut", label: "Cortar", shortcut: "Ctrl+X", separatorBefore: true, run: () => tl.copy(true) },
@@ -257,6 +260,16 @@ function clipMenu(e: MouseEvent, clip: Clip) {
       label: "Recuperar el audio original",
       disabled: !(single && clip.audioDetached && !clip.linkId),
       run: () => void tl.edit({ op: "setClipProps", clipIds: [clip.id], audioDetached: false }),
+    },
+    {
+      id: "xfade",
+      label: "Fundido cruzado con el siguiente",
+      disabled: !next || !!track?.locked,
+      run: () => {
+        if (!next) return;
+        const frames = Math.max(2, Math.min(Math.round(tl.fps), 2 * Math.min(clip.duration, next.duration)));
+        void tl.edit({ op: "addTransition", leftClipId: clip.id, rightClipId: next.id, kind: "dissolve", frames }, { select: false });
+      },
     },
     { id: "mute", label: allMuted ? "Activar sonido" : "Silenciar", run: () => void tl.edit({ op: "setClipProps", clipIds: ids, muted: !allMuted }) },
     {
@@ -587,8 +600,8 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => t.clips.length ==
               class="transition"
               :class="{ selected: tl.selectedTransition === tr.id }"
               :style="transitionStyle(row.track, tr)"
-              :title="`${transitionLabel(tr.kind)} · ${(tr.frames / tl.fps).toFixed(1).replace('.', ',')} s`"
-              :aria-label="`Transición: ${transitionLabel(tr.kind)}`"
+              :title="`${row.track.kind === 'audio' ? 'Fundido cruzado' : transitionLabel(tr.kind)} · ${(tr.frames / tl.fps).toFixed(1).replace('.', ',')} s`"
+              :aria-label="`Transición: ${row.track.kind === 'audio' ? 'Fundido cruzado' : transitionLabel(tr.kind)}`"
               @pointerdown.stop
               @click.stop="selectTransition(tr.id)"
               @contextmenu.stop.prevent="transitionMenu($event, tr.id)"

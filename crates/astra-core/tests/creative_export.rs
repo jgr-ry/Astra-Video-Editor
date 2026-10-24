@@ -375,6 +375,11 @@ fn luts_are_exported_before_the_color_adjustments() {
     set(json!({ "lut": { "id": lut, "intensity": 0.5 }, "color": { "brightness": 1.5 } }));
     let half = frame(&export(&env, ExportFormat::Mp4H264), 10);
     assert!(near(px(&half, W / 2, H / 2), [192, 192, 192], 6), "{:?}", px(&half, W / 2, H / 2));
+    // Un texto con una LUT (pegada desde un clip) y un clip con una LUT que ya no está en
+    // el proyecto: las dos se ignoran, como en la vista previa.
+    let title = env.editor.timeline_edit(TimelineOp::AddText { text: TextSpec::default(), track_id: None, start: 0, duration: Some(30), look: None }).unwrap().outcome.selection[0];
+    env.editor.timeline_edit(TimelineOp::UpdateLook { clip_ids: vec![title], patch: json!({ "lut": { "id": Uuid::new_v4(), "intensity": 1.0 } }), label: None }).unwrap();
+    export(&env, ExportFormat::Mp4H264);
     // Si falta el archivo, la exportación lo dice antes de empezar.
     std::fs::remove_file(&cube).unwrap();
     let out = env.workdir("out").join("sin-lut.mp4");
@@ -392,4 +397,48 @@ fn luts_are_exported_before_the_color_adjustments() {
     let bad = env.workdir("luts").join("mal.cube");
     std::fs::write(&bad, "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n").unwrap();
     assert!(env.editor.import_lut(&bad).unwrap_err().to_string().contains("1D"));
+}
+
+/// Pico de una banda de frecuencias (para separar dos tonos mezclados).
+fn band_peak(wav: &Path, from_s: f64, to_s: f64, filter: &str) -> f64 {
+    // Se empieza a filtrar un poco antes y se descarta ese trozo (el arranque del filtro).
+    let lead = from_s.min(0.2);
+    let out = Command::new("ffmpeg")
+        .args(["-v", "error", "-ss", &format!("{}", from_s - lead), "-t", &format!("{}", to_s - from_s + lead), "-i"])
+        .arg(wav)
+        .args(["-af", &format!("{filter},atrim=start={lead}"), "-f", "s16le", "-ac", "1", "-"])
+        .output()
+        .unwrap();
+    out.stdout.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs() as f64 / 32768.0).fold(0.0, f64::max)
+}
+
+#[test]
+fn audio_crossfades_mix_both_clips_with_constant_power() {
+    // Tono de 440 Hz y después uno de 60 Hz, con un fundido cruzado de 1 s centrado en el corte (1,5 s).
+    let (env, ids) = setup(&["tone_48k.wav", "low_60hz.wav"]);
+    let a = add(&env, ids[0], 0, Some(45), Some(0));
+    let b = add(&env, ids[1], 45, Some(45), Some(500_000));
+    let snap = env.editor.snapshot().unwrap();
+    let audio_track = snap.project.timeline.find_clip(a).unwrap().0.id;
+    assert_eq!(snap.project.timeline.find_clip(b).unwrap().0.id, audio_track);
+    // Se pide una cortinilla, pero en una pista de audio siempre es un fundido cruzado.
+    env.editor.timeline_edit(TimelineOp::AddTransition { left_clip_id: a, right_clip_id: b, kind: TransitionKind::WipeLeft, frames: 30 }).unwrap();
+    let tr = env.editor.snapshot().unwrap().project.timeline.track(audio_track).unwrap().transitions[0].clone();
+    assert_eq!(tr.kind, TransitionKind::Dissolve);
+    let wav = export(&env, ExportFormat::Wav);
+    let hi = |f: f64, t: f64| band_peak(&wav, f, t, "highpass=f=250,highpass=f=250");
+    let lo = |f: f64, t: f64| band_peak(&wav, f, t, "lowpass=f=120,lowpass=f=120");
+    // Antes de la transición, solo el primero; después, solo el segundo. Esos niveles
+    // (con lo que quitan los filtros) son la referencia de cada tono entero.
+    let (full_hi, full_lo) = (hi(0.2, 0.9), lo(2.1, 2.9));
+    assert!(full_hi > 0.4 && full_lo > 0.4, "{full_hi} {full_lo}");
+    assert!(lo(0.2, 0.9) < 0.03, "{}", lo(0.2, 0.9));
+    assert!(hi(2.1, 2.9) < 0.03, "{}", hi(2.1, 2.9));
+    // En el centro, cada uno a √½ (potencia constante); a un cuarto, cos(π/8) y sin(π/8).
+    let ratio = |v: f64, full: f64| v / full;
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    assert!((ratio(hi(1.47, 1.53), full_hi) - half).abs() < 0.06, "sale: {}", ratio(hi(1.47, 1.53), full_hi));
+    assert!((ratio(lo(1.45, 1.55), full_lo) - half).abs() < 0.08, "entra: {}", ratio(lo(1.45, 1.55), full_lo));
+    assert!((ratio(hi(1.23, 1.27), full_hi) - (std::f64::consts::PI / 8.0).cos()).abs() < 0.06, "{}", ratio(hi(1.23, 1.27), full_hi));
+    assert!((ratio(lo(1.20, 1.30), full_lo) - (std::f64::consts::PI / 8.0).sin()).abs() < 0.08, "{}", ratio(lo(1.20, 1.30), full_lo));
 }

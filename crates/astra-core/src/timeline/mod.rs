@@ -407,7 +407,11 @@ impl Timeline {
                 let l = clips.iter().find(|c| c.id == tr.left);
                 let r = clips.iter().find(|c| c.id == tr.right);
                 match (l, r) {
-                    (Some(l), Some(r)) if l.end() == r.start && t.kind == TrackKind::Video => {
+                    (Some(l), Some(r)) if l.end() == r.start => {
+                        // En las pistas de audio solo hay fundidos cruzados.
+                        if t.kind == TrackKind::Audio {
+                            tr.kind = style::TransitionKind::Dissolve;
+                        }
                         let max = 2 * l.duration.min(r.duration);
                         tr.frames = tr.frames.min(max);
                         tr.frames >= 2

@@ -397,7 +397,8 @@ export function useTimelineInteractions(opts: {
   /** Corte entre dos clips seguidos más cercano al puntero en una pista de vídeo. */
   function cutAt(x: number, y: number): { left: Uuid; right: Uuid; trackId: Uuid; at: Frame } | null {
     const row = rowAt(y);
-    if (!row || row.track.kind !== "video" || row.track.locked) return null;
+    // En las pistas de audio, cualquier transición se convierte en un fundido cruzado.
+    if (!row || row.track.locked) return null;
     const f = frameAtClient(x);
     const maxDist = 24 / zoom();
     let best: { left: Uuid; right: Uuid; trackId: Uuid; at: Frame } | null = null;

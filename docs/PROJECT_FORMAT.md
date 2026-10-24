@@ -102,7 +102,8 @@ Las claves usan `camelCase`.
             "start": 0, "duration": 150
           }
         ],
-        "transitions": [            // entre dos clips seguidos de la pista, centradas en el corte
+        "transitions": [            // entre dos clips seguidos de la pista, centradas en el corte; en las pistas
+                                    // de audio son fundidos cruzados de potencia constante (siempre "dissolve")
           { "id": "…", "left": "…", "right": "…", "kind": "dissolve", "frames": 30 }
         ]
       }

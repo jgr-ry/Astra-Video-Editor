@@ -69,10 +69,10 @@ const slots = computed<Slot[]>(() => {
   const out = new Map<Uuid, Slot>();
   const make = (clip: Clip, visual: VisualItem | null, audioOnly: boolean): Slot | null => {
     if (fillOf(clip)) {
-      return { clip, mediaId: "", kind: "fill", visual, visible: false, audible: false, trackGain: 1, src: null, proxy: false, offline: false, preparing: false };
+      return { clip, mediaId: "", kind: "fill", visual, visible: false, audible: false, trackGain: 1, audio: null, src: null, proxy: false, offline: false, preparing: false };
     }
     if (textOf(clip)) {
-      return { clip, mediaId: "", kind: "text", visual, visible: false, audible: false, trackGain: 1, src: null, proxy: false, offline: false, preparing: false };
+      return { clip, mediaId: "", kind: "text", visual, visible: false, audible: false, trackGain: 1, audio: null, src: null, proxy: false, offline: false, preparing: false };
     }
     const m = media.value.get(mediaIdOf(clip));
     if (!m) return null;
@@ -86,6 +86,7 @@ const slots = computed<Slot[]>(() => {
       visible: false,
       audible: false,
       trackGain: 1,
+      audio: null,
       src: src?.url ?? null,
       proxy: src?.proxy ?? false,
       offline: !rt?.online,
@@ -100,30 +101,17 @@ const slots = computed<Slot[]>(() => {
     s.visible = active;
     out.set(v.clip.id, s);
   }
-  for (const a of audibleClipsAt(t, f, media.value)) {
+  // Lo que suena ahora y, en las pistas de audio, lo que empieza pronto (precarga).
+  for (const a of audibleClipsAt(t, f, media.value, ahead)) {
+    const now = f >= a.from;
+    if (!now && a.track.kind !== "audio") continue;
     const existing = out.get(a.clip.id);
-    const gain = a.track.volume ?? 1;
-    if (existing) {
-      existing.audible = true;
-      existing.trackGain = gain;
-    } else {
-      const s = make(a.clip, null, true);
-      if (s) {
-        s.audible = true;
-        s.trackGain = gain;
-        out.set(a.clip.id, s);
-      }
-    }
-  }
-  // Precarga del audio que empieza pronto.
-  for (const tr of t.tracks) {
-    if (tr.kind !== "audio") continue;
-    for (const c of tr.clips) {
-      if (c.enabled && c.start > f && c.start <= f + ahead && !out.has(c.id)) {
-        const s = make(c, null, true);
-        if (s) out.set(c.id, s);
-      }
-    }
+    const s = existing ?? make(a.clip, null, true);
+    if (!s) continue;
+    s.audible = now;
+    s.trackGain = a.track.volume ?? 1;
+    if (a.track.kind === "audio") s.audio = { from: a.from, to: a.to, xIn: a.xIn, xOut: a.xOut };
+    if (!existing) out.set(a.clip.id, s);
   }
   return [...out.values()];
 });
@@ -275,7 +263,7 @@ function applyAudio(el: HTMLMediaElement, slot: Slot, f: number) {
   const silent = !slot.audible || playback.muted;
   const volume = evalKeys(lookOf(slot.clip.look).keyframes.volume, f - slot.clip.start) ?? slot.clip.volume;
   setElementEq(el, eqFilters(slot.clip.eq));
-  setElementGain(el, silent ? 0 : volume * slot.trackGain * audioFadeGain(slot.clip, f) * playback.volume);
+  setElementGain(el, silent ? 0 : volume * slot.trackGain * audioFadeGain(slot.clip, f, slot.audio?.xIn ?? null, slot.audio?.xOut ?? null) * playback.volume);
 }
 
 function sync(f: number, playing: boolean) {
@@ -285,8 +273,8 @@ function sync(f: number, playing: boolean) {
     applyAudio(el, slot, f);
     const rate = slot.clip.speed * tl.playRate;
     if (Math.abs(el.playbackRate - rate) > 0.001) el.playbackRate = rate;
-    const from = slot.visual?.from ?? slot.clip.start;
-    const to = slot.visual?.to ?? clipEnd(slot.clip);
+    const from = slot.visual?.from ?? slot.audio?.from ?? slot.clip.start;
+    const to = slot.visual?.to ?? slot.audio?.to ?? clipEnd(slot.clip);
     const covers = f >= from && f < to;
     if (covers) {
       let want = expectedTime(slot.clip, f, !playing);

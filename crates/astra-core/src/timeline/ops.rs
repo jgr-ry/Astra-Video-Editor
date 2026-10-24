@@ -1447,9 +1447,8 @@ fn add_transition(tl: &mut Timeline, left: Uuid, right: Uuid, kind: TransitionKi
     if lt.id != rt.id || lc.end() != rc.start {
         return err("Las transiciones van entre dos clips seguidos de la misma pista.");
     }
-    if lt.kind != TrackKind::Video {
-        return err("Las transiciones van en pistas de vídeo. Para el audio, usa los fundidos.");
-    }
+    // En las pistas de audio, la única transición es el fundido cruzado.
+    let kind = if lt.kind == TrackKind::Audio { TransitionKind::Dissolve } else { kind };
     ensure_unlocked(lt)?;
     let max = 2 * lc.duration.min(rc.duration);
     let frames = frames.clamp(2, max.max(2));

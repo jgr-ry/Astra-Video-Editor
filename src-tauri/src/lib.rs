@@ -146,6 +146,7 @@ pub fn run() {
             commands::import_lut,
             commands::lut_table,
             commands::remove_lut,
+            commands::relink_lut,
             commands::split_scenes,
             commands::capture_frame,
             commands::export_check,

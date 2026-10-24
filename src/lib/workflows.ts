@@ -14,6 +14,7 @@ import { useNotices } from "@/stores/notices";
 import { useProject } from "@/stores/project";
 import { useUi } from "@/stores/ui";
 import { useTimeline } from "@/stores/timeline";
+import { forgetLut } from "./lutCache";
 
 const PROJECT_FILTER = [{ name: "Proyecto de Astra", extensions: ["astra"] }];
 
@@ -423,6 +424,28 @@ export async function importLut(): Promise<Uuid | null> {
   } catch (e) {
     useNotices().error(e, "No se pudo importar la LUT");
     return null;
+  }
+}
+
+/** Pide el nuevo archivo de una LUT que se ha movido o perdido. */
+export async function relinkLut(id: Uuid): Promise<void> {
+  const path = await openDialog({ title: "Localizar LUT", multiple: false, directory: false, filters: [{ name: "LUT 3D (.cube)", extensions: ["cube"] }] });
+  if (typeof path !== "string") return;
+  try {
+    useProject().apply(await api.relinkLut(id, path));
+    forgetLut(id);
+  } catch (e) {
+    useNotices().error(e, "No se pudo usar ese archivo");
+  }
+}
+
+/** Quita una LUT del proyecto (y de los clips que la usan). */
+export async function removeLut(id: Uuid): Promise<void> {
+  try {
+    useProject().apply(await api.removeLut(id));
+    forgetLut(id);
+  } catch (e) {
+    useNotices().error(e, "No se pudo quitar la LUT");
   }
 }
 

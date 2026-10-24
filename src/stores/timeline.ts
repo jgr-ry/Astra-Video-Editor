@@ -9,6 +9,8 @@ import { useProject } from "./project";
 
 /** Efectos copiados de un clip. */
 export interface CopiedEffects {
+  /** El clip de origen estaba en una pista de audio (entonces solo se pega el sonido). */
+  fromAudio: boolean;
   look: LookData;
   volume: number;
   eq: EqPreset;
@@ -255,8 +257,9 @@ export const useTimeline = defineStore("timeline", () => {
   function copyEffects(clipId?: Uuid) {
     const found = findClip(timeline.value, clipId ?? selection.value[0] ?? "");
     if (!found) return;
-    const { clip } = found;
+    const { clip, track } = found;
     copiedEffects.value = {
+      fromAudio: track.kind === "audio",
       look: structuredClone(clip.look ?? {}),
       volume: clip.volume,
       eq: clip.eq ?? "none",
@@ -273,7 +276,21 @@ export const useTimeline = defineStore("timeline", () => {
     const src = copiedEffects.value;
     const items = selectedClips.value;
     if (!src || !items.length) return Promise.resolve(false);
-    const visual = items.filter((x) => x.track.kind === "video").map((x) => x.clip.id);
+    // De un clip de audio solo se pega el sonido (su aspecto está vacío y borraría el de destino).
+    const visualItems = src.fromAudio ? [] : items.filter((x) => x.track.kind === "video");
+    // Una LUT que ya no está en el proyecto (copiada de otro) no se pega.
+    const known = new Set((project.project?.luts ?? []).map((l) => l.id));
+    const look: LookData = { ...src.look };
+    if (look.lut && !known.has(look.lut.id)) delete look.lut;
+    // Lo propio de los medios (encuadre, croma, LUT) no va a textos ni fondos.
+    const mediaOnly: LookData = { ...look };
+    const generatedLook: LookData = { ...look };
+    delete generatedLook.lut;
+    delete generatedLook.chroma;
+    delete generatedLook.fit;
+    const mediaVisual = visualItems.filter((x) => x.clip.source.type === "media").map((x) => x.clip.id);
+    const generated = visualItems.filter((x) => x.clip.source.type !== "media").map((x) => x.clip.id);
+    const visual = visualItems.map((x) => x.clip.id);
     const audioTrack = items.filter((x) => x.track.kind === "audio").map((x) => x.clip.id);
     const sounding = items
       .filter(({ track, clip }) => (track.kind === "audio" || !clip.audioDetached) && !!project.mediaById.get(mediaIdOf(clip))?.info.audio)
@@ -282,7 +299,8 @@ export const useTimeline = defineStore("timeline", () => {
     if (visual.length) {
       // Primero todo a su valor por defecto y después el aspecto copiado (si no, se mezclarían).
       ops.push({ op: "updateLook", clipIds: visual, patch: Object.fromEntries(LOOK_KEYS.map((k) => [k, null])) as LookData });
-      ops.push({ op: "updateLook", clipIds: visual, patch: src.look });
+      if (mediaVisual.length) ops.push({ op: "updateLook", clipIds: mediaVisual, patch: mediaOnly });
+      if (generated.length) ops.push({ op: "updateLook", clipIds: generated, patch: generatedLook });
     }
     if (audioTrack.length) ops.push({ op: "updateLook", clipIds: audioTrack, patch: { keyframes: { volume: src.look.keyframes?.volume ?? [] } } });
     if (sounding.length) ops.push({ op: "setClipProps", clipIds: sounding, volume: src.volume, eq: src.eq, audioFadeIn: src.audioFadeIn, audioFadeOut: src.audioFadeOut });

@@ -68,7 +68,8 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
   la misma interpolación trilineal en WebGL y en la exportación), ajustes de brillo,
   contraste, saturación, temperatura, matiz, tono y sepia, desenfoque y viñeta.
 - **Animaciones** de entrada y salida (aparecer, deslizar, zoom, Ken Burns) y fundidos.
-- **Velocidad** de 0,1× a 16× manteniendo el tono del sonido; fundidos de sonido.
+- **Velocidad** de 0,1× a 16× manteniendo el tono del sonido; fundidos de sonido y
+  **fundidos cruzados** de potencia constante entre clips de audio.
 - **Máscaras** rectangulares y elípticas con borde suavizado e inversión, y **recorte** de los bordes.
 - **Congelar fotograma**, **capturar fotograma** como PNG (se añade a la biblioteca) y
   **medidor de nivel** de audio en el monitor.

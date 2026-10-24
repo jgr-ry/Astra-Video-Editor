@@ -1523,6 +1523,22 @@ impl Editor {
         render::lut::Lut3d::load(&path)
     }
 
+    /// Indica dónde está ahora el archivo de una LUT (si se movió o se perdió).
+    pub fn relink_lut(&self, id: Uuid, path: &Path) -> Result<ProjectSnapshot> {
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        render::lut::Lut3d::load(&path)?;
+        let fingerprint = Fingerprint::compute(&path)?;
+        Ok(self
+            .edit("Localizar LUT", |p| {
+                let l = p.luts.iter_mut().find(|l| l.id == id).ok_or_else(|| AstraError::UnknownId(id.to_string()))?;
+                l.path = path.clone();
+                l.relative_path = None;
+                l.fingerprint = fingerprint.clone();
+                Ok(())
+            })?
+            .1)
+    }
+
     /// Quita una LUT del proyecto (y de los clips que la usan), en un paso de deshacer.
     pub fn remove_lut(&self, id: Uuid) -> Result<ProjectSnapshot> {
         Ok(self

@@ -247,7 +247,7 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
         let mut written: u64 = 0;
         let mut floats: Vec<f32> = Vec::new();
         let gain = seg.gain as f32;
-        let varying = seg.fade_in > 0 || seg.fade_out > 0 || !seg.volume_keys.is_empty();
+        let varying = seg.fade_in > 0 || seg.fade_out > 0 || !seg.volume_keys.is_empty() || seg.xfade_in.is_some() || seg.xfade_out.is_some();
         let frames_per_sample = spec.rate.as_f64() / spec.sample_rate as f64;
         let frame_bytes = ch * 4;
         let secs = wanted as f64 / spec.sample_rate as f64;

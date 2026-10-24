@@ -14,7 +14,7 @@ const found = computed(() => {
     if (tr) {
       const left = track.clips.find((c) => c.id === tr.left);
       const right = track.clips.find((c) => c.id === tr.right);
-      return { tr, max: left && right ? 2 * Math.min(left.duration, right.duration) : tr.frames };
+      return { tr, audio: track.kind === "audio", max: left && right ? 2 * Math.min(left.duration, right.duration) : tr.frames };
     }
   }
   return null;
@@ -46,9 +46,12 @@ function setSeconds(s: number) {
         unit=" s"
         @commit="setSeconds"
       />
-      <p class="hint faint">Está centrada en el corte. Si un clip no tiene material de sobra, se congela su primer o último fotograma.</p>
+      <p v-if="found.audio" class="hint faint">
+        Fundido cruzado de potencia constante, centrado en el corte: un sonido baja mientras el otro sube sin bache de volumen. Si a un clip le falta material, en esa parte hay silencio.
+      </p>
+      <p v-else class="hint faint">Está centrada en el corte. Si un clip no tiene material de sobra, se congela su primer o último fotograma.</p>
     </section>
-    <section v-for="g in groups" :key="g" class="group">
+    <section v-for="g in found.audio ? [] : groups" :key="g" class="group">
       <h3>{{ g }}</h3>
       <div class="grid">
         <button

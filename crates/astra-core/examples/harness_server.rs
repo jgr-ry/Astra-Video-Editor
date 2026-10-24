@@ -106,6 +106,7 @@ fn dispatch(editor: &Editor, cmd: &str, a: &Value) -> Result<Value, ErrorPayload
         "start_export" => ok(editor.export(arg::<ExportSettings>(a, "settings")?)),
         "import_lut" => created(editor.import_lut(&arg::<PathBuf>(a, "path")?)),
         "lut_table" => ok(editor.lut_table(arg(a, "id")?)),
+        "relink_lut" => ok(editor.relink_lut(arg(a, "id")?, &arg::<PathBuf>(a, "path")?)),
         "remove_lut" => ok(editor.remove_lut(arg(a, "id")?)),
         "create_bin" => created(editor.create_bin(&arg::<String>(a, "name")?, arg(a, "parentId")?)),
         "rename_bin" => ok(editor.rename_bin(arg(a, "id")?, &arg::<String>(a, "name")?)),

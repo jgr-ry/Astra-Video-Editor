@@ -405,4 +405,17 @@ fn luts_travel_with_the_project() {
     let c = snap.project.luts.iter().find(|l| l.id == cold).unwrap();
     assert!(c.path.starts_with(moved.join("Corto - Medios")), "{}", c.path.display());
     assert!(outside.is_file(), "el original sigue en su sitio");
+
+    // Una LUT perdida se puede localizar en otro sitio.
+    std::fs::remove_file(&c.path).unwrap();
+    assert!(env.editor.lut_table(cold).is_err());
+    let found = env.workdir("Rescate").join("Frío.cube");
+    std::fs::copy(&outside, &found).unwrap();
+    let snap = env.editor.relink_lut(cold, &found).unwrap();
+    assert_eq!(snap.project.luts.iter().find(|l| l.id == cold).unwrap().path, found);
+    assert_eq!(env.editor.lut_table(cold).unwrap().size, 2);
+    // Un archivo que no es una LUT no sirve para localizarla.
+    let junk = env.workdir("Rescate").join("nada.cube");
+    std::fs::write(&junk, "hola").unwrap();
+    assert!(env.editor.relink_lut(cold, &junk).is_err());
 }

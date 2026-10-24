@@ -9,6 +9,7 @@ import { useTimeline } from "@/stores/timeline";
 import { useProject } from "@/stores/project";
 import SliderField from "./SliderField.vue";
 import * as flows from "@/lib/workflows";
+import { lutFor, lutMissing } from "@/lib/lutCache";
 
 const props = defineProps<{ items: Array<{ track: Track; clip: Clip }> }>();
 const tl = useTimeline();
@@ -22,6 +23,14 @@ const lut = computed(() => {
   const c = visual.value.find((x) => x.clip.source.type === "media")?.clip;
   return c ? lookOf(c.look).lut : null;
 });
+/** El archivo de la LUT elegida no se puede leer (se movió o se borró). */
+const missing = computed(() => {
+  const id = lut.value?.id;
+  if (!id) return false;
+  lutFor(id); // la pide si aún no está cargada
+  return lutMissing(id);
+});
+
 async function onLut(e: Event) {
   const el = e.target as HTMLSelectElement;
   let id: string | null = el.value || null;
@@ -109,6 +118,18 @@ const SLIDERS: Array<{ key: keyof ColorAdjust; label: string; min: number; max: 
         <option v-for="l in luts" :key="l.id" :value="l.id">{{ l.name }}</option>
         <option value="__import">Importar archivo .cube…</option>
       </select>
+      <p v-if="missing" class="missing">No se encuentra el archivo de esta LUT: la exportación no puede usarla hasta que la localices.</p>
+      <div v-if="lut" class="lut-actions">
+        <button v-if="missing" type="button" class="btn small" @click="flows.relinkLut(lut.id)">Localizar…</button>
+        <button
+          type="button"
+          class="link"
+          title="La quita de la lista del proyecto y de todos los clips que la usan"
+          @click="flows.removeLut(lut.id)"
+        >
+          Quitar del proyecto
+        </button>
+      </div>
       <SliderField
         v-if="lut"
         label="Intensidad"
@@ -193,6 +214,18 @@ const SLIDERS: Array<{ key: keyof ColorAdjust; label: string; min: number; max: 
 .hint {
   font-size: var(--fs-11);
   line-height: 1.45;
+}
+
+.missing {
+  color: var(--warning, #f2b53d);
+  font-size: var(--fs-11);
+  line-height: 1.45;
+}
+
+.lut-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .group {

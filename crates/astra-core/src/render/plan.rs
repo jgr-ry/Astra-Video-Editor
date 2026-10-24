@@ -108,17 +108,28 @@ pub struct AudioSegment {
     pub track_gain: f64,
     /// Ecualización del clip.
     pub eq: crate::timeline::style::EqPreset,
+    /// Fundidos cruzados con el clip anterior y el siguiente (pistas de audio):
+    /// `(inicio, duración)` en fotogramas desde el inicio del clip.
+    pub xfade_in: Option<(f64, f64)>,
+    pub xfade_out: Option<(f64, f64)>,
 }
 
 impl AudioSegment {
     /// Ganancia de los fundidos en una posición (en fotogramas desde el inicio del clip).
     pub fn fade_gain(&self, pos: f64) -> f64 {
         let mut g = 1.0;
-        if self.fade_in > 0 && pos < self.fade_in as f64 {
-            g *= (pos / self.fade_in as f64).clamp(0.0, 1.0);
+        // En un borde con fundido cruzado, ese manda (el fundido del clip no se suma).
+        match self.xfade_in {
+            Some((start, len)) => g *= xfade_in_gain((pos - start) / len),
+            None if self.fade_in > 0 && pos < self.fade_in as f64 => g *= (pos / self.fade_in as f64).clamp(0.0, 1.0),
+            None => {}
         }
-        if self.fade_out > 0 && pos > (self.clip_duration - self.fade_out) as f64 {
-            g *= ((self.clip_duration as f64 - pos) / self.fade_out as f64).clamp(0.0, 1.0);
+        match self.xfade_out {
+            Some((start, len)) => g *= xfade_in_gain(1.0 - (pos - start) / len),
+            None if self.fade_out > 0 && pos > (self.clip_duration - self.fade_out) as f64 => {
+                g *= ((self.clip_duration as f64 - pos) / self.fade_out as f64).clamp(0.0, 1.0)
+            }
+            None => {}
         }
         g
     }
@@ -127,6 +138,12 @@ impl AudioSegment {
     pub fn gain_at(&self, pos: f64) -> f64 {
         crate::timeline::style::eval_keys(&self.volume_keys, pos).unwrap_or(self.gain) * self.track_gain * self.fade_gain(pos)
     }
+}
+
+/// Fundido cruzado de potencia constante: el que entra sube con sin(p·π/2) y el
+/// que sale baja con cos(p·π/2) (= el de entrada con 1 − p). Igual que en la vista previa.
+pub fn xfade_in_gain(p: f64) -> f64 {
+    (p.clamp(0.0, 1.0) * std::f64::consts::FRAC_PI_2).sin()
 }
 
 #[derive(Debug, Clone)]
@@ -175,7 +192,7 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
         }
         // Extensiones por transición: (antes del inicio, después del final, entrada, salida).
         let mut ext: HashMap<Uuid, (Frame, Frame, Option<TransitionWindow>, Option<TransitionWindow>)> = HashMap::new();
-        if track.kind == TrackKind::Video {
+        {
             for tr in &track.transitions {
                 let Some(left) = track.clips.iter().find(|c| c.id == tr.left) else { continue };
                 let (before, after) = tr.halves();
@@ -195,7 +212,10 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
                 continue;
             }
             let (pre, post, tr_in, tr_out) = ext.get(&clip.id).copied().unwrap_or_default();
-            // Audio: sin extensiones (las transiciones son solo de imagen).
+            // Audio: en las pistas de audio, las transiciones son fundidos cruzados (el
+            // clip suena también en la parte de la transición fuera de él); en las de
+            // vídeo, el sonido no se alarga.
+            let (apre, apost, ain, aout) = if track.kind == TrackKind::Audio { (pre, post, tr_in, tr_out) } else { (0, 0, None, None) };
             if let Some(m) = media_item {
                 let wants_audio = !track.muted
                     && (!any_solo || track.solo)
@@ -206,8 +226,13 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
                         TrackKind::Video => !clip.audio_detached && m.kind == MediaKind::Video,
                         TrackKind::Audio => true,
                     };
-                let from = clip.start.max(range.start);
-                let to = clip.end().min(range.end);
+                let mut from = (clip.start - apre).max(range.start);
+                let to = (clip.end() + apost).min(range.end);
+                // Antes del principio del medio no hay sonido que leer.
+                while from < clip.start && clip.source_in_us + tb.source_span_us(from - clip.start, clip.speed) < 0 {
+                    from += 1;
+                }
+                let rel = |w: Option<TransitionWindow>| w.map(|w| ((w.start + range.start - clip.start) as f64, w.frames as f64));
                 if wants_audio && (clip.volume > 0.0 || clip.look.keyframes.volume.iter().any(|k| k.value > 0.0)) && to > from {
                     if !available(m) && !missing.contains(&m.name) {
                         missing.push(m.name.clone());
@@ -228,6 +253,8 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
                         volume_keys: clip.look.keyframes.volume.clone(),
                         track_gain: track.volume,
                         eq: clip.eq,
+                        xfade_in: rel(ain),
+                        xfade_out: rel(aout),
                     });
                 }
             }
@@ -254,15 +281,16 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
             if to <= from {
                 continue;
             }
-            let lut = match &clip.look.lut {
-                None => None,
-                Some(r) => {
-                    let item = project.luts.iter().find(|l| l.id == r.id).ok_or_else(|| AstraError::InvalidInput("Un clip usa una LUT que ya no está en el proyecto.".into()))?;
+            // La LUT solo cuenta en los clips de un medio (como en la vista previa); una
+            // que ya no está en el proyecto se ignora, igual que en la vista previa.
+            let lut = match (&clip.look.lut, &source) {
+                (Some(r), VisualSource::File { .. }) if r.intensity > 0.0 => project.luts.iter().find(|l| l.id == r.id).map(|item| {
                     if !item.path.is_file() && !missing.contains(&item.name) {
                         missing.push(item.name.clone());
                     }
-                    Some((item.path.clone(), r.intensity))
-                }
+                    (item.path.clone(), r.intensity)
+                }),
+                _ => None,
             };
             let mut source_start_us = clip.source_in_us + clip.source_advance(tb, from - clip.start);
             let mut hold_head = 0;
