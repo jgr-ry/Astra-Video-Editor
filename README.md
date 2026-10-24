@@ -43,9 +43,10 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
   (enlazado); volumen por clip en dB, hasta +12 dB; volumen y solo por pista.
 - **Monitor de programa**: reproduce la secuencia con cortes sin saltos (los siguientes
   clips se precargan), corrige la deriva y respeta capas y transparencia.
-- **Títulos y rótulos**: ocho plantillas (título, elegante, impacto, rótulo inferior,
-  subtítulo, manuscrito, capítulo, créditos) con seis tipografías incluidas, contorno,
-  sombra, caja de fondo, alineación, interlineado y espaciado.
+- **Títulos y rótulos**: diez plantillas (título, elegante, impacto, rótulo inferior,
+  subtítulo, manuscrito, máquina de escribir, palabra a palabra, capítulo, créditos) con seis tipografías incluidas, contorno,
+  sombra, caja de fondo, alineación, interlineado y espaciado, y aparición letra a letra,
+  palabra a palabra o línea a línea.
 - **32 transiciones**: fundidos (encadenado, a negro, a blanco, desenfocado, destello),
   cortinillas (laterales, diagonal, reloj, persianas), formas (iris, rombo, caja, abrir),
   movimiento (empujar, deslizar, barrido rápido) y zoom y giro (zoom, alejar, zoom cruzado,

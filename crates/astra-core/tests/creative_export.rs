@@ -286,3 +286,27 @@ fn crop_and_masks_follow_the_flip_like_the_preview() {
     assert!(near(px(&f, 280, 90), RED, 16), "máscara volteada a la derecha: {:?}", px(&f, 280, 90));
     assert!(near(px(&f, 40, 90), [0, 0, 0], 10), "{:?}", px(&f, 40, 90));
 }
+
+#[test]
+fn text_reveal_types_letter_by_letter() {
+    let (env, ids) = setup(&["blue_2s.mp4"]);
+    add(&env, ids[0], 0, Some(60), None);
+    let text = TextSpec {
+        content: "AAAA".into(),
+        size: 0.4,
+        color: "#ffffff".into(),
+        shadow: false,
+        reveal: astra_core::timeline::style::Reveal { kind: astra_core::timeline::style::RevealKind::Typewriter, frames: 30 },
+        ..Default::default()
+    };
+    env.editor.timeline_edit(TimelineOp::AddText { text, track_id: None, start: 0, duration: Some(60), look: None }).unwrap();
+    let out = export(&env, ExportFormat::Mp4H264);
+    let whites = |f: &[u8], x0: usize, x1: usize| (x0..x1).flat_map(|x| (40..140).map(move |y| (x, y))).filter(|&(x, y)| near(px(f, x, y), [255, 255, 255], 40)).count();
+    // Fotograma 5: ⌈(5,5 / 30) × 4⌉ = 1 letra → solo hay blanco a la izquierda.
+    let f = frame(&out, 5);
+    assert!(whites(&f, 0, 130) > 200, "primera letra: {}", whites(&f, 0, 130));
+    assert_eq!(whites(&f, 190, 320), 0, "las últimas aún no");
+    // Terminada la aparición, todo el texto.
+    let f = frame(&out, 45);
+    assert!(whites(&f, 190, 320) > 200);
+}

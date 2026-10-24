@@ -145,6 +145,27 @@ pub fn apply_crop(buf: &mut [u8], width: u32, height: u32, crop: &Crop) {
     });
 }
 
+/// Copia en `dst` solo los rectángulos `rects` (fracciones) de `src`; el resto, transparente.
+pub fn keep_rects(dst: &mut Vec<u8>, src: &[u8], width: u32, height: u32, rects: &[[f64; 4]]) {
+    let (w, h) = (width as usize, height as usize);
+    dst.clear();
+    dst.resize(src.len(), 0);
+    for r in rects {
+        let x0 = ((r[0] * w as f64).round().max(0.0) as usize).min(w);
+        let x1 = ((r[2] * w as f64).round().max(0.0) as usize).min(w);
+        let y0 = ((r[1] * h as f64).round().max(0.0) as usize).min(h);
+        let y1 = ((r[3] * h as f64).round().max(0.0) as usize).min(h);
+        if x1 <= x0 {
+            continue;
+        }
+        for y in y0..y1 {
+            let a = (y * w + x0) * 4;
+            let b = (y * w + x1) * 4;
+            dst[a..b].copy_from_slice(&src[a..b]);
+        }
+    }
+}
+
 /// Desenfoque gaussiano de una imagen RGBA (en premultiplicado, para no oscurecer bordes).
 pub fn blur_rgba(buf: &mut [u8], width: u32, height: u32, sigma: f64) {
     if sigma < 0.3 {

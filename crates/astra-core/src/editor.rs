@@ -93,6 +93,9 @@ pub struct TextPreview {
     pub height: u32,
     /// Altura del cuadro para la que se rasterizó (el tamaño relativo es `height / frame_height`).
     pub frame_height: u32,
+    /// Zonas de los caracteres (para la aparición letra a letra).
+    #[serde(default)]
+    pub units: Vec<timeline::style::RevealUnit>,
 }
 
 /// Exportación en marcha.
@@ -1138,8 +1141,10 @@ impl Editor {
         let frame_height = frame_height.clamp(16, 4320);
         let key = {
             use xxhash_rust::xxh3::xxh3_64;
-            let json = serde_json::to_vec(text).map_err(|e| AstraError::InvalidInput(e.to_string()))?;
-            format!("{:016x}-{frame_height}", xxh3_64(&json))
+            // La aparición no cambia la imagen: no forma parte de la clave.
+            let still = TextSpec { reveal: Default::default(), ..text.clone() };
+            let json = serde_json::to_vec(&still).map_err(|e| AstraError::InvalidInput(e.to_string()))?;
+            format!("v2-{:016x}-{frame_height}", xxh3_64(&json))
         };
         let dir = self.0.cache.texts();
         std::fs::create_dir_all(&dir)?;
@@ -1152,7 +1157,7 @@ impl Editor {
         }
         let img = render::text::render_text(text, frame_height);
         std::fs::write(&path, render::text::encode_png(&img))?;
-        let preview = TextPreview { path, width: img.width, height: img.height, frame_height };
+        let preview = TextPreview { path, width: img.width, height: img.height, frame_height, units: img.units };
         let _ = std::fs::write(&meta, serde_json::to_vec(&preview).unwrap_or_default());
         Ok(preview)
     }
@@ -1170,7 +1175,7 @@ impl Editor {
         let plan = render::plan::build_plan(&project, Some(range), |m| m.path.is_file())?;
         let s = &project.settings;
         let rgba = render::pipeline::render_still(tools, &plan, (s.width, s.height), s.frame_rate, &CancelToken::new())?;
-        let png = render::text::encode_png(&render::text::RenderedText { width: s.width, height: s.height, rgba });
+        let png = render::text::encode_png(&render::text::RenderedText { units: Vec::new(), width: s.width, height: s.height, rgba });
         let tmp = out.with_extension("png.astra-parcial");
         std::fs::write(&tmp, png)?;
         std::fs::rename(&tmp, &out)?;

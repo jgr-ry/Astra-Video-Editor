@@ -233,6 +233,25 @@ export interface TextSpec {
   background: boolean;
   backgroundColor: string;
   backgroundOpacity: number;
+  /** Aparición progresiva (se omite si no hay). */
+  reveal?: Reveal;
+}
+
+export type RevealKind = "none" | "typewriter" | "words" | "lines";
+
+export interface Reveal {
+  kind: RevealKind;
+  frames: Frame;
+}
+
+/** Zona de un carácter en la imagen de un texto (fracciones). */
+export interface RevealUnit {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  word: number;
+  line: number;
 }
 
 export type TransitionKind =
@@ -284,6 +303,7 @@ export interface TextPreview {
   width: number;
   height: number;
   frameHeight: number;
+  units: RevealUnit[];
 }
 
 export interface Clip {

@@ -60,6 +60,8 @@ En la parte superior izquierda, junto a **Medios**, hay tres pestañas más:
 
 - **Títulos**: arrastra una plantilla a la línea de tiempo. Haz clic en el título para cambiar
   el texto, la tipografía, el color, el contorno, la sombra o la caja de fondo en el inspector.
+  En **Aparición** puedes hacer que el texto salga **letra a letra** (máquina de escribir),
+  **palabra a palabra** o **línea a línea**, y elegir cuánto tarda.
 - **Transiciones**: arrastra una sobre el corte entre dos clips. Hay 32: fundidos, cortinillas,
   formas, movimiento, zoom y giro. Pasa el ratón por encima de una para verla en movimiento.
   Para cambiar su tipo o su duración, selecciónala (el distintivo sobre el corte) y usa el inspector.

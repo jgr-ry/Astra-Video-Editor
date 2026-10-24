@@ -44,6 +44,8 @@ export interface LayerView {
   vignette: number;
   dip: { color: number; alpha: number } | null;
   textUrl: string | null;
+  /** Aparición del texto: zonas visibles, como `<clipPath>` en fracciones de la imagen. */
+  revealPoly: { id: string; d: string } | null;
   /** Imagen de la máscara (`mask-image`), si la hay. */
   maskUrl: string | null;
   /** `mix-blend-mode` (si no es el normal). */

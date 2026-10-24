@@ -2,7 +2,7 @@
 // la exportación (crates/astra-core/src/timeline/style.rs y render/layer.rs);
 // las pruebas de ambos lados comparten valores de referencia.
 
-import type { Animation, AnimKind, BlendMode, ChromaKey, ColorAdjust, Ease, Fit, Key, KeyProp, Keyframes, Look, LookData, Mask, TextSpec, Transform, TransitionKind } from "./types";
+import type { Animation, AnimKind, BlendMode, Reveal, RevealKind, RevealUnit, ChromaKey, ColorAdjust, Ease, Fit, Key, KeyProp, Keyframes, Look, LookData, Mask, TextSpec, Transform, TransitionKind } from "./types";
 
 export const NEUTRAL_TRANSFORM: Transform = { x: 0, y: 0, scale: 1, rotation: 0, flipH: false, flipV: false };
 export const NEUTRAL_COLOR: ColorAdjust = { brightness: 1, contrast: 1, saturation: 1, temperature: 0, tint: 0, hue: 0, sepia: 0, blur: 0, vignette: 0 };
@@ -112,6 +112,30 @@ export function applyChroma(p: ChromaParams, rgb: [number, number, number]): [[n
   const k = p.spill * Math.max(0, score);
   return [[clamp(rgb[0] - k * p.u[0], 0, 1), clamp(rgb[1] - k * p.u[1], 0, 1), clamp(rgb[2] - k * p.u[2], 0, 1)], alpha];
 }
+
+// --- Aparición de textos (igual que `reveal_rects` en timeline/style.rs) ---------
+
+/** Progreso (0–1) de la aparición en el fotograma `local`, o `null` si ya se ve entero. */
+export function revealProgress(r: Reveal | undefined, local: number): number | null {
+  if (!r || r.kind === "none" || r.frames <= 0) return null;
+  const p = clamp((local + 0.5) / r.frames, 0, 1);
+  return p < 1 ? p : null;
+}
+
+/** Rectángulos [x0, y0, x1, y1] visibles: las primeras ⌈p·n⌉ letras, palabras o líneas. */
+export function revealRects(units: RevealUnit[], kind: RevealKind, p: number): Array<[number, number, number, number]> {
+  const key = (u: RevealUnit, i: number) => (kind === "words" ? u.word : kind === "lines" ? u.line : i);
+  const groups = units.reduce((m, u, i) => Math.max(m, key(u, i) + 1), 0);
+  const shown = Math.ceil(clamp(p, 0, 1) * groups);
+  return units.filter((u, i) => key(u, i) < shown).map((u) => [u.x0, u.y0, u.x1, u.y1]);
+}
+
+export const REVEALS: Array<{ kind: RevealKind; label: string }> = [
+  { kind: "none", label: "De golpe" },
+  { kind: "typewriter", label: "Máquina de escribir" },
+  { kind: "words", label: "Palabra a palabra" },
+  { kind: "lines", label: "Línea a línea" },
+];
 
 export const KEY_PROPS: KeyProp[] = ["x", "y", "scale", "rotation", "opacity", "volume"];
 
@@ -732,6 +756,18 @@ export const TITLE_PRESETS: Array<{ id: string; label: string; text: Partial<Tex
     label: "Manuscrito",
     text: { content: "Recuerdos", font: "Caveat", size: 0.13, color: "#ffe9b0" },
     look: { animIn: { kind: "slideUp", frames: 18 }, animOut: { kind: "fade", frames: 15 } },
+  },
+  {
+    id: "typewriter",
+    label: "Máquina de escribir",
+    text: { content: "Érase una vez…", font: "Inter", bold: false, size: 0.075, reveal: { kind: "typewriter", frames: 45 } },
+    look: { animOut: { kind: "fade", frames: 12 } },
+  },
+  {
+    id: "words",
+    label: "Palabra a palabra",
+    text: { content: "Cada palabra cuenta", font: "Montserrat", size: 0.085, reveal: { kind: "words", frames: 36 } },
+    look: { animOut: { kind: "fade", frames: 12 } },
   },
   {
     id: "chapter",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { animate, applyChroma, blendChannel, chromaParams, DEFAULT_CHROMA, BLINDS, evalKeys, transformAt, upsertKey, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame } from "./look";
+import { animate, revealProgress, revealRects, applyChroma, blendChannel, chromaParams, DEFAULT_CHROMA, BLINDS, evalKeys, transformAt, upsertKey, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame } from "./look";
 
 const apply = (m: number[][], rgb: [number, number, number]) => [0, 1, 2].map((i) => m[i]![0]! * rgb[0] + m[i]![1]! * rgb[1] + m[i]![2]! * rgb[2] + m[i]![4]!);
 
@@ -148,5 +148,18 @@ describe("máscaras (mismos casos que style.rs)", () => {
     expect(applyChroma(p, [0.8, 0.3, 0.2])).toEqual([[0.8, 0.3, 0.2], 1]);
     expect(applyChroma(p, [0.2, 0.75, 0.2])[1]).toBeCloseTo(0.5, 5);
     expect(chromaParams({ ...DEFAULT_CHROMA, color: "#808080" })).toBeNull();
+  });
+
+  it("aparición de textos: mismos valores que el núcleo", () => {
+    const u = (x0: number, x1: number, word: number, line: number) => ({ x0, x1, y0: line * 0.5, y1: line * 0.5 + 0.5, word, line });
+    // «ab c» / «d»: 4 zonas, 3 palabras, 2 líneas.
+    const units = [u(0, 0.3, 0, 0), u(0.3, 0.6, 0, 0), u(0.6, 0.8, 0, 0), u(0.8, 1, 1, 0), u(0, 1, 2, 1)];
+    expect(revealRects(units, "typewriter", 0.4)).toHaveLength(2);
+    expect(revealRects(units, "words", 0.5)).toHaveLength(4);
+    expect(revealRects(units, "lines", 0.5)).toHaveLength(4);
+    expect(revealRects(units, "typewriter", 0)).toHaveLength(0);
+    expect(revealProgress({ kind: "typewriter", frames: 30 }, 29.5)).toBeNull();
+    expect(revealProgress({ kind: "typewriter", frames: 30 }, 5)).toBeCloseTo(5.5 / 30, 9);
+    expect(revealProgress({ kind: "none", frames: 30 }, 5)).toBeNull();
   });
 });

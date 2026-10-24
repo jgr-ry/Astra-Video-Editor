@@ -1018,6 +1018,69 @@ pub struct TextSpec {
     pub background_color: String,
     /// Opacidad de la caja de fondo, 0–1.
     pub background_opacity: f64,
+    /// Aparición progresiva del texto al empezar el clip.
+    #[serde(skip_serializing_if = "Reveal::is_none")]
+    pub reveal: Reveal,
+}
+
+/// Cómo aparece un texto: letra a letra, palabra a palabra o línea a línea.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum RevealKind {
+    #[default]
+    None,
+    Typewriter,
+    Words,
+    Lines,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Reveal {
+    pub kind: RevealKind,
+    /// Duración de la aparición en fotogramas.
+    pub frames: i64,
+}
+
+impl Reveal {
+    pub fn is_none(&self) -> bool {
+        self.kind == RevealKind::None || self.frames <= 0
+    }
+
+    /// Progreso (0–1) en el fotograma `local` del clip, o `None` si ya se ve entero.
+    pub fn progress(&self, local: f64) -> Option<f64> {
+        if self.is_none() {
+            return None;
+        }
+        let p = ((local + 0.5) / self.frames as f64).clamp(0.0, 1.0);
+        (p < 1.0).then_some(p)
+    }
+}
+
+/// Zona de la imagen de un texto que ocupa un carácter (fracciones del ancho y del alto).
+/// Las zonas se tocan entre sí y cubren toda la imagen.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevealUnit {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+    pub word: u32,
+    pub line: u32,
+}
+
+/// Rectángulos visibles de un texto que aparece (`kind`) con progreso `p` (0–1).
+/// Se ven las primeras ⌈p·n⌉ letras, palabras o líneas.
+pub fn reveal_rects(units: &[RevealUnit], kind: RevealKind, p: f64) -> Vec<[f64; 4]> {
+    let key = |u: &RevealUnit, i: usize| match kind {
+        RevealKind::Words => u.word as usize,
+        RevealKind::Lines => u.line as usize,
+        _ => i,
+    };
+    let groups = units.iter().enumerate().map(|(i, u)| key(u, i) + 1).max().unwrap_or(0);
+    let shown = (p.clamp(0.0, 1.0) * groups as f64).ceil() as usize;
+    units.iter().enumerate().filter(|(i, u)| key(u, *i) < shown).map(|(_, u)| [u.x0, u.y0, u.x1, u.y1]).collect()
 }
 
 impl Default for TextSpec {
@@ -1039,6 +1102,7 @@ impl Default for TextSpec {
             background: false,
             background_color: "#000000".into(),
             background_opacity: 0.6,
+            reveal: Reveal::default(),
         }
     }
 }
@@ -1369,6 +1433,21 @@ mod tests {
         let (_, a) = p.apply([0.2, 0.75, 0.2]);
         assert!((a - 0.5).abs() < 1e-5, "{a}");
         assert!(ChromaKey { color: "#808080".into(), ..Default::default() }.params().is_none(), "un gris no sirve");
+    }
+
+    #[test]
+    fn reveal_matches_shared_reference_values() {
+        // Los mismos casos están en src/lib/look.test.ts.
+        let u = |x0: f64, x1: f64, word: u32, line: u32| RevealUnit { x0, x1, y0: line as f64 * 0.5, y1: line as f64 * 0.5 + 0.5, word, line };
+        let units = [u(0.0, 0.3, 0, 0), u(0.3, 0.6, 0, 0), u(0.6, 0.8, 0, 0), u(0.8, 1.0, 1, 0), u(0.0, 1.0, 2, 1)];
+        assert_eq!(reveal_rects(&units, RevealKind::Typewriter, 0.4).len(), 2);
+        assert_eq!(reveal_rects(&units, RevealKind::Words, 0.5).len(), 4);
+        assert_eq!(reveal_rects(&units, RevealKind::Lines, 0.5).len(), 4);
+        assert_eq!(reveal_rects(&units, RevealKind::Typewriter, 0.0).len(), 0);
+        let r = Reveal { kind: RevealKind::Typewriter, frames: 30 };
+        assert_eq!(r.progress(29.5), None);
+        assert!((r.progress(5.0).unwrap() - 5.5 / 30.0).abs() < 1e-12);
+        assert_eq!(Reveal { kind: RevealKind::None, frames: 30 }.progress(5.0), None);
     }
 
     #[test]

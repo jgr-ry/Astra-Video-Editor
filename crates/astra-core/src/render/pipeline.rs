@@ -429,7 +429,10 @@ struct ActiveLayer {
     vignette: f64,
     mask: crate::timeline::style::Mask,
     crop: Crop,
+    /// Aparición progresiva de un texto: cómo y las zonas de sus caracteres.
+    reveal: Option<(crate::timeline::style::Reveal, Vec<crate::timeline::style::RevealUnit>)>,
     scratch: Vec<u8>,
+    reveal_buf: Vec<u8>,
 }
 
 fn decode_still(tools: &FfmpegTools, path: &Path, w: u32, h: u32, look: &Look, blur_sigma: f64, cancel: &CancelToken) -> Result<Vec<u8>> {
@@ -492,7 +495,7 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
         layer::apply_vignette(&mut px, w, h, vignette);
         layer::apply_mask(&mut px, w, h, &mask);
         layer::apply_crop(&mut px, w, h, &crop);
-        ActiveLayer { seg, source: LayerSource::Still { px, pre }, w, h, base, dscale: scale, chroma: None, post_blur: 0.0, matrix: None, vignette, mask, crop, scratch: Vec::new() }
+        ActiveLayer { seg, source: LayerSource::Still { px, pre }, w, h, base, dscale: scale, chroma: None, post_blur: 0.0, matrix: None, vignette, mask, crop, reveal: None, scratch: Vec::new(), reveal_buf: Vec::new() }
     };
     match &seg.source {
         VisualSource::File { path, is_image, display } => {
@@ -504,7 +507,7 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
             } else {
                 let path = path.clone();
                 let stream = FrameStream::spawn(tools, &path, &seg, (w, h), rate, decode_blur)?;
-                Ok(ActiveLayer { seg, source: LayerSource::Stream(stream), w, h, base, dscale: scale, chroma, post_blur, matrix, vignette, mask, crop, scratch: Vec::new() })
+                Ok(ActiveLayer { seg, source: LayerSource::Stream(stream), w, h, base, dscale: scale, chroma, post_blur, matrix, vignette, mask, crop, reveal: None, scratch: Vec::new(), reveal_buf: Vec::new() })
             }
         }
         VisualSource::Text(spec) => {
@@ -515,7 +518,27 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
             layer::flip(&mut px, w, h, look.transform.flip_h, look.transform.flip_v);
             layer::blur_rgba(&mut px, w, h, blur_sigma);
             let base = (w as f64 / scale, h as f64 / scale);
-            Ok(still(seg, px, w, h, base))
+            let reveal = spec.reveal;
+            // Las zonas se calculan sin voltear: si el texto se voltea, ellas también.
+            let units: Vec<_> = img
+                .units
+                .iter()
+                .map(|u| {
+                    let mut u = *u;
+                    if look.transform.flip_h {
+                        (u.x0, u.x1) = (1.0 - u.x1, 1.0 - u.x0);
+                    }
+                    if look.transform.flip_v {
+                        (u.y0, u.y1) = (1.0 - u.y1, 1.0 - u.y0);
+                    }
+                    u
+                })
+                .collect();
+            let mut layer = still(seg, px, w, h, base);
+            if !reveal.is_none() {
+                layer.reveal = Some((reveal, units));
+            }
+            Ok(layer)
         }
     }
 }
@@ -584,7 +607,10 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
     let tr_blur = (blur_out * blur_out + blur_in * blur_in).sqrt();
     let sigma = tr_blur * ch * layer.dscale;
     let (w, h) = (layer.w, layer.h);
-    let ActiveLayer { source, chroma, post_blur, matrix, vignette, mask, crop, scratch, .. } = layer;
+    let local_frame = (f - layer.seg.clip_start) as f64;
+    let ActiveLayer { source, chroma, post_blur, matrix, vignette, mask, crop, reveal, scratch, reveal_buf, .. } = layer;
+    // Aparición progresiva del texto: solo las zonas de los caracteres que ya se ven.
+    let rects = reveal.as_ref().and_then(|(r, units)| r.progress(local_frame).map(|p| crate::timeline::style::reveal_rects(units, r.kind, p)));
     // Orden de acabado (igual que la vista previa): clave → color → desenfoque de la
     // transición → viñeta → máscara → recorte.
     let finish = |buf: &mut Vec<u8>| {
@@ -595,15 +621,23 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
     };
     if opacity > 0.0 {
         match source {
-            LayerSource::Still { px, pre } => match pre {
-                Some(pre) if sigma >= 0.3 => {
-                    scratch.clear();
-                    scratch.extend_from_slice(pre);
-                    finish(scratch);
-                    layer::draw(canvas, scratch, w, h, &placement);
+            LayerSource::Still { px, pre } => {
+                let src: &[u8] = match pre {
+                    Some(pre) if sigma >= 0.3 => {
+                        scratch.clear();
+                        scratch.extend_from_slice(pre);
+                        finish(scratch);
+                        scratch
+                    }
+                    _ => px,
+                };
+                if let Some(rects) = &rects {
+                    layer::keep_rects(reveal_buf, src, w, h, rects);
+                    layer::draw(canvas, reveal_buf, w, h, &placement);
+                } else {
+                    layer::draw(canvas, src, w, h, &placement);
                 }
-                _ => layer::draw(canvas, px, w, h, &placement),
-            },
+            }
             LayerSource::Stream(stream) => {
                 let px = stream.next(cancel)?;
                 if chroma.is_some() || matrix.is_some() || *vignette > 0.0 || !mask.is_none() || !crop.is_none() || sigma >= 0.3 {

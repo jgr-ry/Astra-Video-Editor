@@ -6,7 +6,7 @@ import { useProject } from "@/stores/project";
 import { usePlayback } from "@/stores/playback";
 import { useJobs } from "@/stores/jobs";
 import { audibleClipsAt, audioFadeGain, clipEnd, mediaIdOf, sourceSecondsAt, textOf, visualItems, windowProgress, type VisualItem } from "@/lib/timeline";
-import { animate, BLEND_CSS, chromaParams, colorMatrix, evalKeys, fitSize, hasColor, lookOf, maskImage, matrixValues, mergeLook, opacityAt, polygonsPath, transformAt, transitionFrame } from "@/lib/look";
+import { animate, BLEND_CSS, revealProgress, revealRects, chromaParams, colorMatrix, evalKeys, fitSize, hasColor, lookOf, maskImage, matrixValues, mergeLook, opacityAt, polygonsPath, transformAt, transitionFrame } from "@/lib/look";
 import { displaySize } from "@/lib/format";
 import { textPreview } from "@/lib/textPreviews";
 import { mediaErrorReason, pickSource } from "@/lib/mediaSource";
@@ -140,10 +140,18 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
   const look = lookOf(patch ? mergeLook(clip.look, patch) : clip.look);
   let base: [number, number];
   let textUrl: string | null = null;
+  let revealPoly: LayerView["revealPoly"] = null;
   if (slot.kind === "text") {
-    const t = textPreview(textOf(clip)!, textHeight.value, clip.id);
+    const spec = textOf(clip)!;
+    const t = textPreview(spec, textHeight.value, clip.id);
     if (!t) return null;
     textUrl = t.url;
+    // Aparición: solo las zonas de los caracteres que ya se ven (en coordenadas de la imagen).
+    const p = revealProgress(spec.reveal, f - clip.start);
+    if (p != null && spec.reveal) {
+      const rects = revealRects(t.units ?? [], spec.reveal.kind, p);
+      revealPoly = { id: `rv-${clip.id}`, d: polygonsPath(rects.map(([x0, y0, x1, y1]) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]])) };
+    }
     base = [(t.width / t.frameHeight) * fh, (t.height / t.frameHeight) * fh];
   } else {
     const vi = media.value.get(slot.mediaId)?.info.video;
@@ -216,6 +224,7 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
     vignette: color.vignette,
     dip,
     textUrl,
+    revealPoly,
     maskUrl: maskImage(look.mask, base[0] / base[1]),
     crop: cropClip(look.crop),
     blend: look.blend === "normal" ? undefined : (BLEND_CSS[look.blend] as LayerView["blend"]),
@@ -423,6 +432,9 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
           <clipPath v-for="l in layers.filter((x) => x.clipPoly)" :id="l.clipPoly!.id" :key="l.clipPoly!.id" clipPathUnits="objectBoundingBox">
             <path :d="l.clipPoly!.d" />
           </clipPath>
+          <clipPath v-for="l in layers.filter((x) => x.revealPoly)" :id="l.revealPoly!.id" :key="l.revealPoly!.id" clipPathUnits="objectBoundingBox">
+            <path :d="l.revealPoly!.d" />
+          </clipPath>
         </defs>
       </svg>
 
@@ -466,7 +478,10 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
               alt=""
               draggable="false"
               class="fill"
-              :style="{ filter: layerById.get(s.clip.id)?.filter }"
+              :style="{
+                filter: layerById.get(s.clip.id)?.filter,
+                clipPath: layerById.get(s.clip.id)?.revealPoly ? `url(#${layerById.get(s.clip.id)!.revealPoly!.id})` : undefined,
+              }"
             />
             <div v-if="(layerById.get(s.clip.id)?.vignette ?? 0) > 0" class="fill vig" :style="{ background: vignetteBg(layerById.get(s.clip.id)!.vignette) }" />
             </div>

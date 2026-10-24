@@ -82,7 +82,8 @@ Las claves usan `camelCase`.
               "size": 0.1,            // fracción de la altura del cuadro
               "color": "#ffffff", "align": "center", "lineHeight": 1.15, "letterSpacing": 0,
               "outline": 0, "outlineColor": "#000000", "shadow": true, "shadowColor": "#000000",
-              "background": false, "backgroundColor": "#000000", "backgroundOpacity": 0.6
+              "background": false, "backgroundColor": "#000000", "backgroundOpacity": 0.6,
+              "reveal": { "kind": "typewriter", "frames": 45 }   // opcional: typewriter | words | lines
             } },
             "start": 0, "duration": 150
           }

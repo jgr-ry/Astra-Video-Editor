@@ -848,6 +848,10 @@ fn split(tl: &mut Timeline, frame: Frame, ids: Option<Vec<Uuid>>, ctx: &Ctx) -> 
         right.look.fade_in = 0;
         right.look.anim_in = Default::default();
         right.audio_fade_in = 0;
+        // Un texto que aparece letra a letra solo lo hace al principio (en la parte izquierda).
+        if let ClipSource::Text { text } = &mut right.source {
+            text.reveal = Default::default();
+        }
         // La transición del final del clip sigue en el mismo corte, ahora con la parte derecha.
         let right_id = right.id;
         for tr in tl.tracks[ti].transitions.iter_mut().filter(|tr| tr.left == id) {

@@ -46,7 +46,7 @@ test("añadir un título, editar su texto y verlo en el monitor", async ({ page 
   const preset = page.locator(".titles .card", { hasText: "Elegante" });
   await expect(preset.locator("img.t")).toBeVisible();
   // Todas las plantillas muestran su texto rasterizado por el núcleo.
-  await expect(page.locator(".titles img.t")).toHaveCount(8);
+  await expect(page.locator(".titles img.t")).toHaveCount(10);
   await preset.hover();
   await preset.locator(".add").click();
   // El texto va a una pista nueva por encima del vídeo.
@@ -148,4 +148,30 @@ test("transiciones con forma y desenfoque en el monitor", async ({ page }) => {
   await page.locator(".transition-inspector .kind", { hasText: "Zoom cruzado" }).click();
   await expect.poll(async () => (await videoTracks())[0]!.transitions![0]!.kind).toBe("crossZoom");
   await expect(page.locator(".program filter feGaussianBlur")).toHaveCount(2);
+});
+
+test("un título que aparece letra a letra", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  await page.getByRole("tab", { name: "Títulos" }).click();
+  const preset = page.locator(".titles .card", { hasText: "Máquina de escribir" });
+  await preset.hover();
+  await preset.locator(".add").click();
+  await expect(page.locator(".row.video .clip.text")).toHaveCount(1);
+  const t = (await videoTracks())[1]!.clips[0]!;
+  expect(t.source.type === "text" && t.source.text.reveal?.kind).toBe("typewriter");
+  // Al principio del texto, la imagen se recorta a las letras que ya se ven.
+  const clip = (await page.locator(".row.video .clip.text").boundingBox())!;
+  const ruler = (await page.locator(".timeline .ruler").boundingBox())!;
+  await page.mouse.click(clip.x + 4, ruler.y + ruler.height / 2);
+  await expect(page.locator(".program clipPath[id^='rv-'] path")).toHaveCount(1);
+  // En el inspector se puede cambiar a palabra a palabra.
+  await page.locator(".row.video .clip.text").click();
+  await page.locator(".inspector").getByRole("combobox", { name: "Aparición del texto" }).selectOption("words");
+  await expect.poll(async () => {
+    const c = (await videoTracks())[1]!.clips[0]!;
+    return c.source.type === "text" ? c.source.text.reveal?.kind : null;
+  }).toBe("words");
+  // Pasada la aparición, se ve entero.
+  await page.mouse.click(clip.x + clip.width - 4, ruler.y + ruler.height / 2);
+  await expect(page.locator(".program clipPath[id^='rv-']")).toHaveCount(0);
 });
