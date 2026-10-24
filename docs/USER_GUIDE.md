@@ -50,7 +50,9 @@ Trucos de montaje:
 - **M** añade un marcador.
 - Clic derecho sobre un clip: separar el audio, congelar fotograma, dividir por cambios de plano…
 
-Las pistas se pueden bloquear (candado), ocultar (ojo) y silenciar (altavoz) desde su cabecera.
+Las pistas se pueden bloquear (candado), ocultar (ojo), silenciar (altavoz) y poner en
+**solo** (botón **S**: solo suenan las pistas en solo) desde su cabecera. Con clic derecho
+sobre la cabecera puedes cambiar el **volumen de toda la pista**.
 
 ## 4. Títulos, transiciones y efectos
 
@@ -58,8 +60,9 @@ En la parte superior izquierda, junto a **Medios**, hay tres pestañas más:
 
 - **Títulos**: arrastra una plantilla a la línea de tiempo. Haz clic en el título para cambiar
   el texto, la tipografía, el color, el contorno, la sombra o la caja de fondo en el inspector.
-- **Transiciones**: arrastra una sobre el corte entre dos clips. Para cambiar su duración,
-  selecciónala (el distintivo sobre el corte) y ajusta su duración en el inspector.
+- **Transiciones**: arrastra una sobre el corte entre dos clips. Hay 32: fundidos, cortinillas,
+  formas, movimiento, zoom y giro. Pasa el ratón por encima de una para verla en movimiento.
+  Para cambiar su tipo o su duración, selecciónala (el distintivo sobre el corte) y usa el inspector.
 - **Efectos**: arrastra un filtro sobre un clip para aplicarlo.
 
 ## 5. Retocar un clip (inspector)
@@ -80,6 +83,35 @@ Al pie del inspector están las acciones rápidas: **Dividir**, **Separar audio*
 
 Las herramientas automáticas funcionan en tu equipo, sin internet, y se deshacen con un solo Ctrl+Z.
 
+### Animar con fotogramas clave
+
+Posición, escala, rotación, opacidad y volumen se pueden animar:
+
+1. Coloca el cabezal donde empieza el movimiento y pulsa el **rombo** junto a la propiedad.
+   Se crea el primer fotograma clave con el valor actual.
+2. Mueve el cabezal a otro punto del clip y cambia el valor (con el control, escribiéndolo o
+   arrastrando el clip en el monitor). Astra crea otro fotograma clave y anima entre los dos.
+3. Las flechas de **Claves** saltan de un fotograma clave a otro. En uno, puedes elegir la
+   **curva** hasta el siguiente: **Suave** (arranca y frena), **Lineal** o **Mantener** (salto).
+
+El rombo relleno indica que hay un fotograma clave en el cabezal (pulsarlo lo quita). Los
+fotogramas clave se ven como rombos ámbar sobre el clip y se mueven con él al recortarlo o
+dividirlo.
+
+### Fusión y croma (pantalla verde)
+
+En la pestaña **Vídeo**, **Fusión** decide cómo se mezcla el clip con lo que tiene debajo:
+**Trama** o **Sumar** para luces y destellos sobre fondo negro, **Multiplicar** para sombras o
+texturas, **Superponer** y **Luz suave** para dar contraste…
+
+Para quitar un fondo verde o azul, activa **Croma**, elige el color (o uno propio) y ajusta:
+
+- **Tolerancia**: cuánto se parece un color al fondo para quitarlo;
+- **Borde suave**: lo gradual que es el borde del sujeto;
+- **Quitar reflejo**: elimina el verde o azul que el fondo deja sobre el sujeto.
+
+Pon el clip con croma en una pista por encima del fondo nuevo.
+
 ## 6. Subtítulos
 
 - **Archivo → Importar subtítulos** carga un archivo SRT o WebVTT como títulos editables en
@@ -89,7 +121,8 @@ Las herramientas automáticas funcionan en tu equipo, sin internet, y se deshace
 ## 7. Exportar
 
 1. Pulsa **Exportar** (arriba a la derecha) o Ctrl+E.
-2. Elige el formato:
+2. Si no quieres pensar en formatos, elige un destino en **Para…**: **YouTube**, **Redes
+   sociales**, **WhatsApp o correo**, **Seguir editando** o **Solo audio**. O elige el formato:
    - **MP4 H.264**: funciona en todas partes (redes sociales, móviles, televisores);
    - **MP4 HEVC**: la misma calidad en menos espacio;
    - **WebM VP9**: para la web;

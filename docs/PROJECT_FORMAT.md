@@ -3,12 +3,12 @@
 Un proyecto es un archivo JSON UTF-8 con sangría, legible y comparable con `diff`.
 Las claves usan `camelCase`.
 
-## Estructura (versión 3)
+## Estructura (versión 4)
 
 ```jsonc
 {
   "format": "astra-project",        // identifica el archivo
-  "formatVersion": 3,               // versión de esta estructura
+  "formatVersion": 4,               // versión de esta estructura
   "id": "3f0c…",                    // UUID del proyecto (cambia al duplicar)
   "name": "Viaje a Lisboa",
   "createdAt": "2026-10-23T00:51:00Z",
@@ -38,6 +38,8 @@ Las claves usan `camelCase`.
       {
         "id": "…", "kind": "video", "name": "Vídeo 1",
         "locked": false, "hidden": false, "muted": false, "height": "normal",
+        "volume": 0.5,              // opcional: ganancia de toda la pista (1 si se omite)
+        "solo": true,               // opcional: con alguna pista en solo, solo suenan esas
         "clips": [
           {
             "id": "…",
@@ -62,7 +64,13 @@ Las claves usan `camelCase`.
               "animIn": { "kind": "slideLeft", "frames": 15 },
               "animOut": { "kind": "fade", "frames": 10 },
               "mask": { "shape": "ellipse", "cx": 0.5, "cy": 0.5, "width": 0.6, "height": 0.6,
-                        "feather": 0.1, "invert": false }   // fracciones del propio clip
+                        "feather": 0.1, "invert": false },  // fracciones del propio clip
+              "blend": "screen",      // normal | multiply | screen | overlay | darken | lighten | add | difference | softLight
+              "chroma": { "color": "#00ff00", "similarity": 0.4, "softness": 0.1, "spill": 0.5 },
+              "keyframes": {          // fotogramas clave por propiedad (relativos al inicio del clip)
+                "x": [ { "frame": 0, "value": -0.25 }, { "frame": 60, "value": 0.25, "ease": "linear" } ],
+                "volume": [ { "frame": 0, "value": 1 }, { "frame": 30, "value": 0.25 } ]
+              }                       // propiedades: x, y, scale, rotation, opacity, volume
             },
             "freeze": false           // fotograma congelado (muestra siempre sourceInUs, sin sonido)
           },
@@ -99,6 +107,14 @@ con una pista de vídeo y una de audio. La versión 3 añade el aspecto de los c
 textos, las transiciones, la velocidad editable y los fundidos de sonido; todos tienen
 valores neutros por defecto, así que la migración `v2 → v3` no cambia nada (la subida de
 versión impide que una Astra antigua abra el proyecto y pierda esos datos al guardar).
+La versión 4 añade fotogramas clave, modos de fusión, clave de color y volumen y solo de
+pista; también son opcionales y neutros, y la migración `v3 → v4` tampoco cambia nada.
+
+Los fotogramas clave (`ease`: `smooth` por omisión, `linear` o `hold`) van en fotogramas
+relativos al inicio del clip y siguen al contenido al recortar, dividir o cambiar la
+velocidad. Pueden quedar fuera del clip (p. ej. tras recortarlo): siguen marcando la curva.
+Con fotogramas clave, el valor fijo de esa propiedad (`transform.x`, `opacity`, `volume`…)
+deja de usarse.
 
 Los desplazamientos (`x`, `y`) son fracciones del ancho y del alto del cuadro, y los
 tamaños de texto y desenfoque, fracciones de su altura: un proyecto se ve igual al
