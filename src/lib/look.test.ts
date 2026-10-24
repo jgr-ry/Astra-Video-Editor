@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { animate, DEFAULT_FILL, fillCss, fillT, revealProgress, revealRects, applyChroma, blendChannel, chromaParams, DEFAULT_CHROMA, BLINDS, evalKeys, transformAt, upsertKey, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame } from "./look";
+import { animate, layoutPresets, DEFAULT_FILL, fillCss, fillT, revealProgress, revealRects, applyChroma, blendChannel, chromaParams, DEFAULT_CHROMA, BLINDS, evalKeys, transformAt, upsertKey, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame } from "./look";
 
 const apply = (m: number[][], rgb: [number, number, number]) => [0, 1, 2].map((i) => m[i]![0]! * rgb[0] + m[i]![1]! * rgb[1] + m[i]![2]! * rgb[2] + m[i]![4]!);
 
@@ -183,5 +183,29 @@ describe("fondos (mismos casos que fills_follow_the_css_gradient_geometry)", () 
     expect(fillCss({ ...DEFAULT_FILL, color: "#000000" })).toBe("#000000");
     expect(fillCss({ kind: "linear", color: "#ff0000", color2: "#0000ff", angle: 45 })).toBe("linear-gradient(45deg, #ff0000, #0000ff)");
     expect(fillCss({ kind: "radial", color: "#ff0000", color2: "#0000ff", angle: 0 })).toBe("radial-gradient(circle farthest-corner at center, #ff0000, #0000ff)");
+  });
+});
+
+describe("composiciones", () => {
+  it("dejan el mismo margen en horizontal y en vertical, dentro del cuadro", () => {
+    const [w, h] = [1920, 1080];
+    for (const p of layoutPresets(w / h).filter((x) => x.id.startsWith("pip"))) {
+      const { left, top, width, height } = p.box;
+      const right = 1 - left - width;
+      const bottom = 1 - top - height;
+      expect(Math.min(left, right) * w).toBeCloseTo(0.04 * w, 6);
+      expect(Math.min(top, bottom) * h).toBeCloseTo(0.04 * w, 6);
+      // La caja coincide con la transformación (centro desplazado por x, y del cuadro).
+      expect(left + width / 2 - 0.5).toBeCloseTo(p.patch.transform!.x!, 9);
+      expect(top + height / 2 - 0.5).toBeCloseTo(p.patch.transform!.y!, 9);
+    }
+  });
+
+  it("la pantalla dividida recorta los lados y llena su mitad", () => {
+    const l = layoutPresets(16 / 9).find((p) => p.id === "split-l")!;
+    expect(l.patch.crop).toEqual({ left: 0.25, top: 0, right: 0.25, bottom: 0 });
+    // Lo que queda visible (la mitad central) se centra en la mitad izquierda.
+    expect(l.patch.transform!.x).toBe(-0.25);
+    expect(l.patch.keyframes).toEqual({ x: [], y: [], scale: [] });
   });
 });

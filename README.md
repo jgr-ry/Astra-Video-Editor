@@ -79,6 +79,8 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
   últimas crean una copia procesada y nunca tocan el original.
 - La vista previa y la exportación usan las mismas fórmulas, comprobadas con pruebas.
 - **Inspector del clip** con pestañas Texto, Fondo, Vídeo, Color y Audio.
+- **Composición** de un clic (imagen en imagen en las cuatro esquinas, pantalla dividida) y
+  **copiar y pegar efectos** de un clip a otros (Ctrl+Alt+C / Ctrl+Alt+V).
 - **Exportación** con destinos de un clic (YouTube, redes sociales, WhatsApp o correo,
   seguir editando, solo audio): MP4 (H.264 o HEVC), WebM (VP9), MOV (ProRes 422) y solo audio (M4A,
   MP3, WAV); resoluciones con la proporción del proyecto, tres niveles de calidad,

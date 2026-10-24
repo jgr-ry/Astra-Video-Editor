@@ -217,3 +217,30 @@ test("un fondo degradado detrás del vídeo, editado en el inspector", async ({ 
   await expect(inspector.getByLabel("Primer color")).toHaveValue("#ff7a59");
   await page.screenshot({ path: resolve(SHOTS, "creative-background.png") });
 });
+
+test("imagen en imagen y copiar los efectos de un clip a otro", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  await addWithPlus(page, "Plano VP9.webm");
+  const clips = page.locator(".row.video .clip");
+  await expect(clips).toHaveCount(2);
+  await clips.first().click();
+  await page.getByRole("tab", { name: "Efectos" }).click();
+  await page.getByRole("button", { name: "Composición: Esquina superior derecha" }).click();
+  await page.getByRole("button", { name: "Filtros: Cálido" }).click();
+  await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.look?.transform?.scale).toBe(0.35);
+  const first = (await videoTracks())[0]!.clips[0]!;
+  expect(first.look!.transform!.x).toBeGreaterThan(0.2);
+  expect(first.look!.transform!.y).toBeLessThan(-0.2);
+  await seekInto(page, clips.first());
+  await page.locator(".effects").getByRole("heading", { name: "Composición" }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: resolve(SHOTS, "creative-pip.png") });
+  // Copiar los efectos (menú del clip) y pegarlos en el segundo con Ctrl+Alt+V.
+  await clips.first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copiar efectos" }).click();
+  await clips.nth(1).click();
+  await page.keyboard.press("Control+Alt+v");
+  await expect.poll(async () => JSON.stringify((await videoTracks())[0]!.clips[1]!.look)).toBe(JSON.stringify(first.look));
+  // Un solo paso de deshacer.
+  await page.keyboard.press("Control+z");
+  await expect.poll(async () => (await videoTracks())[0]!.clips[1]!.look?.transform).toBeUndefined();
+});

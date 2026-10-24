@@ -1,11 +1,23 @@
 import { defineStore } from "pinia";
 import { computed, ref, watch } from "vue";
 import { api } from "@/lib/api";
-import { clipEnd, findClip, linkedIds, nextEditPoint, timelineDuration } from "@/lib/timeline";
+import { clipEnd, findClip, linkedIds, mediaIdOf, nextEditPoint, timelineDuration } from "@/lib/timeline";
 import { evalKeys, keyAt, lookOf, mergeLook, staticPatch, upsertKey } from "@/lib/look";
-import type { Frame, KeyProp, LookData, PasteClip, TimelineOp, Uuid } from "@/lib/types";
+import type { EqPreset, Frame, KeyProp, LookData, PasteClip, TimelineOp, Uuid } from "@/lib/types";
 import { useNotices } from "./notices";
 import { useProject } from "./project";
+
+/** Efectos copiados de un clip. */
+export interface CopiedEffects {
+  look: LookData;
+  volume: number;
+  eq: EqPreset;
+  audioFadeIn: Frame;
+  audioFadeOut: Frame;
+}
+
+/** Todas las propiedades del aspecto (para restablecerlas antes de pegar). */
+const LOOK_KEYS: Array<keyof LookData> = ["crop", "blend", "chroma", "keyframes", "fit", "transform", "opacity", "fadeIn", "fadeOut", "color", "animIn", "animOut", "mask"];
 
 /** Estado de edición de la línea de tiempo (lo que no se guarda en el proyecto). */
 export const useTimeline = defineStore("timeline", () => {
@@ -20,6 +32,8 @@ export const useTimeline = defineStore("timeline", () => {
   const inPoint = ref<Frame | null>(null);
   const outPoint = ref<Frame | null>(null);
   const clipboard = ref<PasteClip[]>([]);
+  /** Efectos copiados de un clip (aspecto y sonido) para pegarlos en otros. */
+  const copiedEffects = ref<CopiedEffects | null>(null);
   /** Qué muestra el monitor: un medio de la biblioteca o la línea de tiempo. */
   const monitor = ref<"source" | "program">("source");
   /** Contador para pedir al panel que encaje la línea de tiempo en el ancho visible. */
@@ -236,6 +250,46 @@ export const useTimeline = defineStore("timeline", () => {
     if (cut) void remove(false);
   }
 
+  // --- Copiar y pegar efectos (aspecto, animaciones, color y sonido) ---
+
+  function copyEffects(clipId?: Uuid) {
+    const found = findClip(timeline.value, clipId ?? selection.value[0] ?? "");
+    if (!found) return;
+    const { clip } = found;
+    copiedEffects.value = {
+      look: structuredClone(clip.look ?? {}),
+      volume: clip.volume,
+      eq: clip.eq ?? "none",
+      audioFadeIn: clip.audioFadeIn ?? 0,
+      audioFadeOut: clip.audioFadeOut ?? 0,
+    };
+    useNotices().push({ level: "info", title: "Efectos copiados", detail: "Selecciona otros clips y usa «Pegar efectos» (Ctrl+Alt+V)." }, 2200);
+  }
+
+  /** Pega los efectos copiados en los clips seleccionados: el aspecto se sustituye
+   *  entero en los clips de imagen y el volumen, la ecualización y los fundidos de
+   *  sonido, en los que suenan. Todo en un paso de deshacer. */
+  function pasteEffects(): Promise<boolean> {
+    const src = copiedEffects.value;
+    const items = selectedClips.value;
+    if (!src || !items.length) return Promise.resolve(false);
+    const visual = items.filter((x) => x.track.kind === "video").map((x) => x.clip.id);
+    const audioTrack = items.filter((x) => x.track.kind === "audio").map((x) => x.clip.id);
+    const sounding = items
+      .filter(({ track, clip }) => (track.kind === "audio" || !clip.audioDetached) && !!project.mediaById.get(mediaIdOf(clip))?.info.audio)
+      .map((x) => x.clip.id);
+    const ops: TimelineOp[] = [];
+    if (visual.length) {
+      // Primero todo a su valor por defecto y después el aspecto copiado (si no, se mezclarían).
+      ops.push({ op: "updateLook", clipIds: visual, patch: Object.fromEntries(LOOK_KEYS.map((k) => [k, null])) as LookData });
+      ops.push({ op: "updateLook", clipIds: visual, patch: src.look });
+    }
+    if (audioTrack.length) ops.push({ op: "updateLook", clipIds: audioTrack, patch: { keyframes: { volume: src.look.keyframes?.volume ?? [] } } });
+    if (sounding.length) ops.push({ op: "setClipProps", clipIds: sounding, volume: src.volume, eq: src.eq, audioFadeIn: src.audioFadeIn, audioFadeOut: src.audioFadeOut });
+    if (!ops.length) return Promise.resolve(false);
+    return edit({ op: "batch", ops, label: "Pegar efectos" }, { select: false });
+  }
+
   const paste = () => (clipboard.value.length ? edit({ op: "pasteClips", clips: clipboard.value, at: playhead.value }) : Promise.resolve(false));
   const duplicate = () => (selection.value.length ? edit({ op: "duplicateClips", clipIds: selection.value }) : Promise.resolve(false));
 
@@ -304,6 +358,9 @@ export const useTimeline = defineStore("timeline", () => {
     inPoint,
     outPoint,
     clipboard,
+    copiedEffects,
+    copyEffects,
+    pasteEffects,
     monitor,
     fitRequest,
     playing,

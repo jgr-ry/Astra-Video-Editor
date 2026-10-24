@@ -246,6 +246,8 @@ function clipMenu(e: MouseEvent, clip: Clip) {
     { id: "copy", label: "Copiar", shortcut: "Ctrl+C", run: () => tl.copy() },
     { id: "paste", label: "Pegar en el cabezal", shortcut: "Ctrl+V", disabled: !tl.clipboard.length, run: () => void tl.paste() },
     { id: "dup", label: "Duplicar", shortcut: "Ctrl+D", run: () => void tl.duplicate() },
+    { id: "copy-fx", label: "Copiar efectos", shortcut: "Ctrl+Alt+C", separatorBefore: true, run: () => tl.copyEffects(clip.id) },
+    { id: "paste-fx", label: "Pegar efectos", shortcut: "Ctrl+Alt+V", disabled: !tl.copiedEffects, run: () => void tl.pasteEffects() },
     { id: "sep", label: "Separar audio", separatorBefore: true, disabled: !canSeparate.value, run: () => void tl.edit({ op: "separateAudio", clipIds: ids }) },
     linked
       ? { id: "unlink", label: "Desvincular audio y vídeo", run: () => void tl.edit({ op: "unlink", clipIds: ids }, { select: false }) }
@@ -375,6 +377,8 @@ function onKey(e: KeyboardEvent) {
     "Ctrl+C": () => tl.copy(),
     "Ctrl+X": () => tl.copy(true),
     "Ctrl+V": () => void tl.paste(),
+    "Ctrl+Alt+C": () => tl.copyEffects(),
+    "Ctrl+Alt+V": () => void tl.pasteEffects(),
     "Ctrl+D": () => void tl.duplicate(),
     "Ctrl+A": () => tl.selectAll(),
     Escape: () => {

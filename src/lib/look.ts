@@ -137,6 +137,54 @@ export const REVEALS: Array<{ kind: RevealKind; label: string }> = [
   { kind: "lines", label: "Línea a línea" },
 ];
 
+// --- Composición: imagen en imagen y pantalla dividida ---------------------------
+
+export interface LayoutPreset {
+  id: string;
+  label: string;
+  patch: LookData;
+  /** Zona que ocupa el clip en el cuadro, en fracciones (para la miniatura). */
+  box: { left: number; top: number; width: number; height: number };
+}
+
+/** Composiciones de un clip que llena el cuadro: en una esquina (imagen en
+ *  imagen, con un margen igual en horizontal y en vertical), en una mitad
+ *  (pantalla dividida, recortando los lados) o a pantalla completa. */
+export function layoutPresets(aspect: number): LayoutPreset[] {
+  const s = 0.35;
+  const margin = 0.04; // del ancho
+  const mx = 0.5 - s / 2 - margin;
+  const my = 0.5 - s / 2 - margin * aspect;
+  // Las posiciones animadas se quitan: si no, mandarían sobre la nueva.
+  const still = { keyframes: { x: [], y: [], scale: [] } };
+  const corner = (id: string, label: string, sx: number, sy: number): LayoutPreset => ({
+    id,
+    label,
+    patch: { ...still, transform: { x: sx * mx, y: sy * my, scale: s }, crop: { left: 0, top: 0, right: 0, bottom: 0 } },
+    box: { left: 0.5 + sx * mx - s / 2, top: 0.5 + sy * my - s / 2, width: s, height: s },
+  });
+  const half = (id: string, label: string, side: number): LayoutPreset => ({
+    id,
+    label,
+    patch: { ...still, transform: { x: side * 0.25, y: 0, scale: 1 }, crop: { left: 0.25, top: 0, right: 0.25, bottom: 0 } },
+    box: { left: side < 0 ? 0 : 0.5, top: 0, width: 0.5, height: 1 },
+  });
+  return [
+    corner("pip-tr", "Esquina superior derecha", 1, -1),
+    corner("pip-tl", "Esquina superior izquierda", -1, -1),
+    corner("pip-br", "Esquina inferior derecha", 1, 1),
+    corner("pip-bl", "Esquina inferior izquierda", -1, 1),
+    half("split-l", "Mitad izquierda", -1),
+    half("split-r", "Mitad derecha", 1),
+    {
+      id: "full",
+      label: "Pantalla completa",
+      patch: { ...still, transform: { x: 0, y: 0, scale: 1 }, crop: { left: 0, top: 0, right: 0, bottom: 0 } },
+      box: { left: 0, top: 0, width: 1, height: 1 },
+    },
+  ];
+}
+
 // --- Fondos (iguales que `Fill::t_at` y `render_fill` en el núcleo) -------------
 
 /** Fondo como `background` de CSS (el navegador usa las mismas fórmulas que el núcleo). */

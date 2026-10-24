@@ -72,7 +72,15 @@ En la parte superior izquierda, junto a **Medios**, hay tres pestañas más:
 - **Transiciones**: arrastra una sobre el corte entre dos clips. Hay 32: fundidos, cortinillas,
   formas, movimiento, zoom y giro. Pasa el ratón por encima de una para verla en movimiento.
   Para cambiar su tipo o su duración, selecciónala (el distintivo sobre el corte) y usa el inspector.
-- **Efectos**: arrastra un filtro sobre un clip para aplicarlo.
+- **Efectos**: arrastra un filtro sobre un clip para aplicarlo (o selecciona el clip y haz clic).
+  En **Composición** están la imagen en imagen (el clip pequeño en una esquina, con el mismo
+  margen por los cuatro lados), la pantalla dividida (mitad izquierda o derecha, recortando
+  los lados del clip) y **Pantalla completa** para volver a llenar el cuadro.
+
+Para dar a varios clips el mismo aspecto, haz clic derecho en el clip ya retocado y elige
+**Copiar efectos** (Ctrl+Alt+C); después selecciona los demás y **Pegar efectos**
+(Ctrl+Alt+V). Se copian la composición, el color, la máscara, el recorte, la fusión, el croma,
+las animaciones, los fotogramas clave y el sonido (volumen, ecualizador y fundidos).
 
 ## 5. Retocar un clip (inspector)
 
