@@ -302,7 +302,7 @@ fn reverse_joins_its_chunks_without_losing_or_repeating_frames() {
     let src = copy_fixtures(&["ramp_3s.mov"], &env.workdir("media")).remove(0);
     let dest = env.workdir("out").join("al-reves.mov");
     // Como si fuera 8K: trozos de 8 fotogramas (12 trozos para 90).
-    let span = astra_core::media::process::Span { path: &src, start_us: 0, dur_us: 3_000_000, has_video: true, has_audio: true, fps: 30.0, size: (7680, 4320) };
+    let span = astra_core::media::process::Span { path: &src, start_us: 0, dur_us: 3_000_000, has_video: true, has_audio: true, fps: 30.0, variable_frame_rate: false, size: (7680, 4320), audio_chunk_us: 700_000 };
     astra_core::media::process::reverse(&common::tools(), &span, &dest, &astra_core::cancel::CancelToken::new(), |_| {}).unwrap();
     let count = Command::new("ffprobe")
         .args(["-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0"])
@@ -335,8 +335,109 @@ fn reverse_joins_its_chunks_without_losing_or_repeating_frames() {
     for (n, (g, w)) in got.iter().zip(&want).enumerate() {
         assert!((g - w).abs() < 1.0, "fotograma {n}: {g} (de una vez: {w})");
     }
+    // El sonido, invertido en trozos de 0,7 s: dura exactamente lo mismo y el tono
+    // (último segundo del original) queda en el primero, sin huecos en las uniones.
+    let audio_s: f64 = String::from_utf8_lossy(
+        &Command::new("ffprobe").args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration", "-of", "csv=p=0"]).arg(&dest).output().unwrap().stdout,
+    )
+    .trim()
+    .parse()
+    .unwrap();
+    assert!((audio_s - 3.0).abs() < 0.002, "sonido de {audio_s} s");
+    for (from, to) in [(0.05, 0.65), (0.65, 0.75), (0.75, 0.95)] {
+        assert!(rms_db(&dest, from, to) > -10.0, "tono entre {from} y {to}");
+    }
+    assert!(rms_db(&dest, 1.05, 2.95) < -50.0);
     // No quedan archivos de trabajo.
     let left: Vec<_> = std::fs::read_dir(dest.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(left, vec![std::ffi::OsString::from("al-reves.mov")]);
 }
 
+
+fn media_of(env: &TestEnv, clip: Uuid) -> astra_core::media::MediaItem {
+    let snap = env.editor.snapshot().unwrap();
+    let c = snap.project.timeline.find_clip(clip).unwrap().1.clone();
+    snap.project.media.iter().find(|m| Some(m.id) == c.media_id()).unwrap().clone()
+}
+
+#[test]
+fn reverse_of_a_variable_frame_rate_video_keeps_its_length() {
+    // 2 s a 30 fps y después 5 s a 12 fps: la imagen invertida debe durar lo mismo que el original.
+    let (env, ids) = setup(&["vfr_phone.mp4"]);
+    let clip = add(&env, ids[0], 0);
+    let job = env.editor.process_clip(clip, ClipProcess::Reverse).unwrap();
+    finish(&env, job);
+    let m = media_of(&env, clip);
+    let frames = Command::new("ffprobe")
+        .args(["-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0"])
+        .arg(&m.path)
+        .output()
+        .unwrap();
+    let n: f64 = String::from_utf8_lossy(&frames.stdout).trim().parse().unwrap();
+    let total = m.info.duration.unwrap();
+    let original = env.editor.snapshot().unwrap().project.media.iter().find(|x| x.id == ids[0]).unwrap().info.duration.unwrap();
+    assert!((total - original).abs() < 0.1, "duración {total} (original {original})");
+    assert!((n / 30.0 - total).abs() < 0.1, "{n} fotogramas para {total} s");
+}
+
+#[test]
+fn processing_twice_at_once_never_reuses_a_file_name() {
+    let (env, ids) = setup(&["tone_48k.wav"]);
+    let a = add(&env, ids[0], 0);
+    let b = add(&env, ids[0], 90);
+    // Las dos a la vez (sin esperar a que termine la primera).
+    let ja = env.editor.process_clip(a, ClipProcess::Reverse).unwrap();
+    let jb = env.editor.process_clip(b, ClipProcess::Reverse).unwrap();
+    finish(&env, ja);
+    finish(&env, jb);
+    let (ma, mb) = (media_of(&env, a), media_of(&env, b));
+    assert_ne!(ma.path, mb.path);
+    assert!(ma.path.is_file() && mb.path.is_file());
+    assert_eq!(ma.fingerprint, astra_core::media::Fingerprint::compute(&ma.path).unwrap(), "el primero no se ha sobrescrito");
+}
+
+#[test]
+fn a_clip_changed_during_processing_gets_nothing_and_leaves_no_file() {
+    let (env, ids) = setup(&["noisy_tone.wav"]);
+    let clip = add(&env, ids[0], 0);
+    let job = env.editor.process_clip(clip, ClipProcess::Denoise { strength: DenoiseStrength::Medium }).unwrap();
+    // Se recorta enseguida, antes de que termine el trabajo.
+    env.editor.timeline_edit(TimelineOp::TrimClip { clip_id: clip, edge: astra_core::timeline::ops::Edge::End, frame: 30, ripple: false }).unwrap();
+    assert!(env.editor.job_manager().wait_idle(Duration::from_secs(120)));
+    assert_eq!(env.editor.job_manager().info(job).unwrap().state, JobState::Failed);
+    let snap = env.editor.snapshot().unwrap();
+    assert_eq!(snap.project.media.len(), 1, "no entra ningún medio nuevo");
+    assert_eq!(snap.project.timeline.find_clip(clip).unwrap().1.media_id(), Some(ids[0]));
+    let dir = env.root.path().join("data").join("medios procesados");
+    let left: Vec<_> = walk(&dir);
+    assert!(left.is_empty(), "quedan archivos: {left:?}");
+}
+
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
+    rd.flat_map(|e| {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            walk(&p)
+        } else {
+            vec![p]
+        }
+    })
+    .collect()
+}
+
+#[test]
+fn reversing_only_the_sound_of_a_video_makes_a_sound_file() {
+    let (env, ids) = setup(&["ramp_3s.mov"]);
+    let v = add(&env, ids[0], 0);
+    let audio = env.editor.timeline_edit(TimelineOp::SeparateAudio { clip_ids: vec![v] }).unwrap().outcome.selection[0];
+    env.editor.timeline_edit(TimelineOp::Unlink { clip_ids: vec![v] }).unwrap();
+    let job = env.editor.process_clip(audio, ClipProcess::Reverse).unwrap();
+    finish(&env, job);
+    let m = media_of(&env, audio);
+    assert!(m.path.extension().is_some_and(|e| e == "wav"), "{:?}", m.path);
+    assert_eq!(media_of(&env, v).id, ids[0], "la imagen no cambia");
+    // El tono del último segundo suena ahora al principio.
+    assert!(rms_db(&m.path, 0.05, 0.9) > -12.0);
+    assert!(rms_db(&m.path, 1.2, 2.9) < -50.0);
+}

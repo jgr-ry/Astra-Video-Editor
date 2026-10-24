@@ -543,3 +543,27 @@ fn batch_applies_all_or_nothing() {
     assert!(r.is_err());
     assert_eq!(f.clip(v).volume, 0.5);
 }
+
+#[test]
+fn replace_source_swaps_the_medium_without_moving_anything() {
+    let mut fx = Fx::new();
+    let v = fx.add_trimmed(fx.video10, 30, 60, 1_000_000);
+    let swap = |clip, media, source_in_us| TimelineOp::ReplaceSource { items: vec![SourceSwap { clip_id: clip, media_id: media, source_in_us }], label: None };
+    // Un vídeo que suena no puede pasar a un medio mudo (se quedaría sin sonido sin avisar).
+    assert!(fx.run(swap(v, fx.video4, 0)).is_err());
+    // Ni a un sonido, ni a un tramo que no cabe en el medio nuevo.
+    assert!(fx.run(swap(v, fx.audio20, 0)).is_err());
+    let other = Uuid::new_v4();
+    fx.media.insert(other, MediaLimits { kind: MediaKind::Video, duration_us: Some(3_000_000), has_audio: true });
+    assert!(fx.run(swap(v, other, 2_000_000)).is_err(), "2 s + 2 s no caben en 3 s");
+    fx.ok(swap(v, other, 500_000));
+    let c = fx.tl.find_clip(v).unwrap().1;
+    assert_eq!((c.media_id(), c.source_in_us, c.start, c.duration), (Some(other), 500_000, 30, 60));
+    // Con el sonido separado, sí puede pasar a un medio mudo; con la pista bloqueada, no.
+    fx.ok(TimelineOp::SetClipProps { clip_ids: vec![v], enabled: None, muted: None, volume: None, audio_detached: Some(true), audio_fade_in: None, audio_fade_out: None, eq: None });
+    let v1 = fx.v1();
+    fx.ok(TimelineOp::UpdateTrack { track_id: v1, name: None, locked: Some(true), hidden: None, muted: None, height: None, volume: None, solo: None });
+    assert!(fx.run(swap(v, fx.video4, 0)).is_err());
+    fx.ok(TimelineOp::UpdateTrack { track_id: v1, name: None, locked: Some(false), hidden: None, muted: None, height: None, volume: None, solo: None });
+    fx.ok(swap(v, fx.video4, 0));
+}

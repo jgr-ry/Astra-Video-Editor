@@ -1550,12 +1550,15 @@ fn replace_source(tl: &mut Timeline, items: &[SourceSwap], label: Option<String>
     for it in items {
         let lim = ctx.limits(Some(it.media_id))?;
         let (track, c) = tl.find_clip(it.clip_id).ok_or_else(|| AstraError::UnknownId(it.clip_id.to_string()))?;
+        ensure_unlocked(track)?;
         if c.media_id().is_none() || c.freeze {
             return err("Solo se puede cambiar el medio de un clip de vídeo o de sonido.");
         }
+        // Un vídeo que suena por sí mismo no puede quedarse mudo sin avisar.
+        let keeps_sound = c.audio_detached || !ctx.limits(c.media_id())?.has_audio || lim.has_audio;
         let fits = match track.kind {
             TrackKind::Audio => lim.has_audio,
-            TrackKind::Video => lim.kind == MediaKind::Video,
+            TrackKind::Video => lim.kind == MediaKind::Video && keeps_sound,
         };
         if !fits {
             return err("El medio nuevo no sirve para esta pista.");

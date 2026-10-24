@@ -59,8 +59,12 @@ pub struct Span<'a> {
     pub has_audio: bool,
     /// Frecuencia de la imagen (fotogramas por segundo), para trocear al invertir.
     pub fps: f64,
+    /// La imagen no llega a intervalos regulares (se pasa a `fps` constantes al invertir).
+    pub variable_frame_rate: bool,
     /// Tamaño de la imagen (para decidir cuánto cabe en memoria al invertir).
     pub size: (u32, u32),
+    /// Duración de cada trozo de sonido al invertir (normalmente [`AUDIO_CHUNK_US`]).
+    pub audio_chunk_us: i64,
 }
 
 /// Extensión del archivo resultante: MOV (ProRes + PCM) con imagen, WAV sin ella.
@@ -99,6 +103,9 @@ fn run(cmd: &mut Command, cancel: &CancelToken, dur_us: i64) -> Result<()> {
     Ok(())
 }
 
+/// Duración de cada trozo de sonido al invertir (unos 46 MB en estéreo a 48 kHz).
+pub const AUDIO_CHUNK_US: i64 = 120_000_000;
+
 /// Fotogramas por trozo al invertir: la inversión guarda en memoria todos los
 /// fotogramas del trozo, así que se limita a unos 400 MB.
 pub fn reverse_chunk_frames(size: (u32, u32)) -> i64 {
@@ -124,16 +131,23 @@ pub fn reverse<P: FnMut(f64)>(tools: &FfmpegTools, span: &Span<'_>, dest: &Path,
                 let (a, b) = (i * per, ((i + 1) * per).min(frames));
                 let part = work.join(format!("v{k:05}.mov"));
                 let mut cmd = base_cmd(tools);
-                // Medio fotograma antes: así el primer fotograma entra seguro y el
-                // siguiente trozo no lo repite (las marcas de tiempo no son exactas).
-                let half = (5e5 / fps).round() as i64;
                 // La duración va ANTES de `-i`: así solo se lee el trozo (como opción de
                 // salida, la inversión recibiría todo lo que queda hasta el final).
-                cmd.args(["-ss", &secs(frame_us(a) - half), "-t", &secs(frame_us(b) - frame_us(a)), "-i"]).arg(span.path);
+                let filter = if span.variable_frame_rate {
+                    // Frecuencia variable: primero a fotogramas regulares (exactamente los del trozo).
+                    let extra = (1e6 / fps).round() as i64;
+                    cmd.args(["-ss", &secs(frame_us(a)), "-t", &secs(frame_us(b) - frame_us(a) + extra), "-i"]).arg(span.path);
+                    format!("fps={fps:.6},trim=end_frame={},reverse,setpts=N/({fps:.6}*TB)", b - a)
+                } else {
+                    // Medio fotograma antes: así el primer fotograma entra seguro y el
+                    // siguiente trozo no lo repite (las marcas de tiempo no son exactas).
+                    let half = (5e5 / fps).round() as i64;
+                    cmd.args(["-ss", &secs(frame_us(a) - half), "-t", &secs(frame_us(b) - frame_us(a)), "-i"]).arg(span.path);
+                    format!("reverse,setpts=N/({fps:.6}*TB)")
+                };
                 // Marcas de tiempo regulares desde cero en cada trozo, sin que FFmpeg
                 // duplique fotogramas para «rellenar» (se unen después tal cual).
-                cmd.args(["-map", "0:v:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough", "-vf"]);
-                cmd.arg(format!("reverse,setpts=N/({fps:.6}*TB)"));
+                cmd.args(["-map", "0:v:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough", "-vf"]).arg(filter);
                 video_codec(&mut cmd);
                 cmd.args(["-f", "mov"]).arg(&part);
                 run(&mut cmd, cancel, frame_us(b) - frame_us(a))?;
@@ -143,14 +157,29 @@ pub fn reverse<P: FnMut(f64)>(tools: &FfmpegTools, span: &Span<'_>, dest: &Path,
         }
         let audio = work.join("a.wav");
         if span.has_audio {
-            cancel.check()?;
+            // También por trozos (la inversión guarda en memoria todo lo que invierte).
+            let per = span.audio_chunk_us.max(100_000);
+            let chunks = (span.dur_us + per - 1) / per;
+            let mut aparts = Vec::new();
+            for (k, i) in (0..chunks).rev().enumerate() {
+                cancel.check()?;
+                let a = span.start_us + i * per;
+                let d = (span.start_us + span.dur_us).min(a + per) - a;
+                let part = work.join(format!("a{k:05}.wav"));
+                let mut cmd = base_cmd(tools);
+                cmd.args(["-ss", &secs(a), "-t", &secs(d), "-i"]).arg(span.path);
+                // Con la duración exacta del trozo: si el sonido acaba un poco antes que el
+                // archivo (pasa con AAC u Opus), se completa con silencio antes de invertir.
+                cmd.args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-af", &format!("asetpts=N/SR/TB,apad=whole_dur={},areverse", secs(d)), "-t", &secs(d)]);
+                audio_codec(&mut cmd);
+                cmd.args(["-f", "wav"]).arg(&part);
+                run(&mut cmd, cancel, d)?;
+                aparts.push(part);
+            }
+            let list = work.join("audio.txt");
+            std::fs::write(&list, aparts.iter().map(|p| format!("file '{}'\n", concat_escape(p))).collect::<String>())?;
             let mut cmd = base_cmd(tools);
-            cmd.args(["-ss", &secs(span.start_us), "-t", &secs(span.dur_us), "-i"]).arg(span.path);
-            // Con la duración exacta del tramo: si el sonido acaba un poco antes que el
-            // archivo (pasa con AAC u Opus), se completa con silencio antes de invertir.
-            cmd.args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-af", &format!("asetpts=N/SR/TB,apad=whole_dur={},areverse", secs(span.dur_us)), "-t", &secs(span.dur_us)]);
-            audio_codec(&mut cmd);
-            cmd.args(["-f", "wav"]).arg(&audio);
+            cmd.args(["-f", "concat", "-safe", "0", "-i"]).arg(&list).args(["-c", "copy", "-f", "wav"]).arg(&audio);
             run(&mut cmd, cancel, span.dur_us)?;
         }
         let temp = temp_sibling(dest);
