@@ -301,6 +301,9 @@ export interface Track {
   locked: boolean;
   hidden: boolean;
   muted: boolean;
+  /** Ganancia lineal de la pista (1 si se omite). */
+  volume?: number;
+  solo?: boolean;
   height: TrackHeight;
   clips: Clip[];
   transitions?: Transition[];
@@ -370,7 +373,7 @@ export type TimelineOp =
   | { op: "unlink"; clipIds: Uuid[] }
   | { op: "addTrack"; kind: TrackKind; index?: number | null }
   | { op: "removeTrack"; trackId: Uuid }
-  | { op: "updateTrack"; trackId: Uuid; name?: string; locked?: boolean; hidden?: boolean; muted?: boolean; height?: TrackHeight }
+  | { op: "updateTrack"; trackId: Uuid; name?: string; locked?: boolean; hidden?: boolean; muted?: boolean; height?: TrackHeight; volume?: number; solo?: boolean }
   | { op: "moveTrack"; trackId: Uuid; index: number }
   | { op: "addMarker"; frame: Frame; name?: string; color?: string }
   | { op: "updateMarker"; markerId: Uuid; frame?: Frame; name?: string; color?: string }

@@ -286,7 +286,7 @@ fn locked_tracks_cannot_be_edited() {
     let mut f = Fx::new();
     let v1 = f.v1();
     let v = f.add(f.video10, 0, PlaceMode::Overwrite);
-    f.ok(TimelineOp::UpdateTrack { track_id: v1, name: None, locked: Some(true), hidden: None, muted: None, height: None });
+    f.ok(TimelineOp::UpdateTrack { track_id: v1, name: None, locked: Some(true), hidden: None, muted: None, height: None, volume: None, solo: None });
     assert!(f.run(TimelineOp::DeleteClips { clip_ids: vec![v], ripple: false }).is_err());
     assert!(f.run(TimelineOp::MoveClips { clip_ids: vec![v], delta: 10, track_shift: 0, shift_kind: TrackKind::Video }).is_err());
     // Dividir todo ignora las pistas bloqueadas.

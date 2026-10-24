@@ -7,7 +7,7 @@ import Modal from "@/components/common/Modal.vue";
 import { api, AstraError } from "@/lib/api";
 import { formatBytes, baseName, dirName } from "@/lib/format";
 import { formatDuration } from "@/lib/timecode";
-import { resolutionChoices, sanitizeFileName, joinPath } from "@/lib/exportOptions";
+import { EXPORT_PRESETS, presetResolution, resolutionChoices, sanitizeFileName, joinPath, type ExportPreset } from "@/lib/exportOptions";
 import * as flows from "@/lib/workflows";
 import type { ExportCheck, ExportFormat, ExportOption, ExportQuality, ExportSettings, JobInfo, Uuid } from "@/lib/types";
 import { useProject } from "@/stores/project";
@@ -59,6 +59,20 @@ const form = reactive({
 });
 
 const hasRange = computed(() => tl.inPoint != null || tl.outPoint != null);
+
+// --- Destinos (preajustes) ---
+const presetAvailable = (p: ExportPreset) => !!options.value?.find((o) => o.format === p.format)?.available;
+function applyPreset(p: ExportPreset) {
+  form.format = p.format;
+  form.quality = p.quality;
+  form.resolution = presetResolution(p, resolutions.value);
+}
+/** El preajuste que coincide con los ajustes actuales (si alguno). */
+const activePreset = computed(() =>
+  EXPORT_PRESETS.find(
+    (p) => p.format === form.format && p.quality === form.quality && (!option.value?.video || presetResolution(p, resolutions.value) === form.resolution),
+  )?.id ?? null,
+);
 const option = computed(() => options.value?.find((o) => o.format === form.format));
 const hasHardware = computed(() => !!option.value?.encoders.some((e) => e.hardware));
 const hasSoftware = computed(() => !!option.value?.encoders.some((e) => !e.hardware));
@@ -287,6 +301,24 @@ const title = computed(() =>
       </fieldset>
 
       <div class="fields">
+        <div v-if="options" class="field">
+          <span>Para…</span>
+          <div class="presets" role="group" aria-label="Destino">
+            <button
+              v-for="p in EXPORT_PRESETS"
+              :key="p.id"
+              type="button"
+              class="preset"
+              :aria-pressed="activePreset === p.id"
+              :disabled="!presetAvailable(p)"
+              :title="presetAvailable(p) ? p.hint : 'Este equipo no tiene el codificador necesario.'"
+              @click="applyPreset(p)"
+            >
+              {{ p.label }}
+            </button>
+          </div>
+        </div>
+
         <label class="field">
           <span>Nombre del archivo</span>
           <div class="name-row">
@@ -671,5 +703,38 @@ const title = computed(() =>
   to {
     transform: rotate(360deg);
   }
+}
+
+.presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.preset {
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--field);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--text-2);
+  font-size: var(--fs-12);
+  cursor: pointer;
+}
+
+.preset:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.preset[aria-pressed="true"] {
+  background: color-mix(in oklab, var(--accent) 22%, var(--field));
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--text);
+}
+
+.preset:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 </style>

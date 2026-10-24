@@ -179,7 +179,7 @@ async function removeTrack(track: Track) {
   void tl.edit({ op: "removeTrack", trackId: track.id }, { select: false });
 }
 
-function updateTrack(track: Track, patch: { name?: string; locked?: boolean; hidden?: boolean; muted?: boolean }) {
+function updateTrack(track: Track, patch: { name?: string; locked?: boolean; hidden?: boolean; muted?: boolean; solo?: boolean }) {
   void tl.edit({ op: "updateTrack", trackId: track.id, ...patch }, { select: false });
 }
 
@@ -212,6 +212,21 @@ function trackMenu(e: MouseEvent, track: Track) {
       disabled: track.kind === "video" ? index === 0 : index === sameKind.length - 1,
       run: () => void tl.edit({ op: "moveTrack", trackId: track.id, index: track.kind === "video" ? index - 1 : index + 1 }, { select: false }),
     },
+    {
+      id: "volume",
+      label: "Volumen de la pista",
+      separatorBefore: true,
+      children: [6, 3, 0, -3, -6, -12, -20].map((db) => {
+        const gain = Math.pow(10, db / 20);
+        return {
+          id: `db${db}`,
+          label: db === 0 ? "0 dB (original)" : `${db > 0 ? "+" : "−"}${Math.abs(db)} dB`,
+          checked: Math.abs((track.volume ?? 1) - gain) < 0.01,
+          run: () => void tl.edit({ op: "updateTrack", trackId: track.id, volume: db === 0 ? 1 : gain }, { select: false }),
+        };
+      }),
+    },
+    { id: "solo", label: track.solo ? "Quitar el solo" : "Solo (escuchar solo esta pista)", checked: !!track.solo, run: () => void tl.edit({ op: "updateTrack", trackId: track.id, solo: !track.solo }, { select: false }) },
     { id: "remove", label: "Eliminar pista", danger: true, separatorBefore: true, disabled: track.locked, run: () => void removeTrack(track) },
   ]);
 }

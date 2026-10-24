@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref } from "vue";
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Check, ChevronRight } from "@lucide/vue";
 import type { MenuItem } from "@/stores/ui";
 
@@ -9,6 +9,19 @@ const emit = defineEmits<{ done: [] }>();
 const root = ref<HTMLElement | null>(null);
 const openSub = ref<string | null>(null);
 const subFlip = ref(false);
+/** Desplazamiento vertical del submenú para que no se salga por abajo de la ventana. */
+const subShift = ref(0);
+const subEl = ref<HTMLElement | null>(null);
+
+watch(openSub, async (id) => {
+  subShift.value = 0;
+  if (!id) return;
+  await nextTick();
+  const r = subEl.value?.getBoundingClientRect();
+  if (!r) return;
+  const overflow = r.bottom - (window.innerHeight - 8);
+  if (overflow > 0) subShift.value = -Math.min(overflow, Math.max(0, r.top - 8));
+});
 
 function activate(item: MenuItem) {
   if (item.disabled) return;
@@ -42,13 +55,25 @@ function onKey(e: KeyboardEvent) {
   }
 }
 
+// Al ir en diagonal hacia un submenú abierto se pasa por otras opciones: el
+// submenú espera un momento antes de cerrarse, por si el ratón llega a él.
+let closeTimer = 0;
+function cancelClose() {
+  window.clearTimeout(closeTimer);
+}
+
 function hover(item: MenuItem, el: HTMLElement) {
-  openSub.value = item.children && !item.disabled ? item.id : null;
-  if (item.children) {
+  cancelClose();
+  if (item.children && !item.disabled) {
+    openSub.value = item.id;
     const r = el.getBoundingClientRect();
     subFlip.value = r.right + 240 > window.innerWidth;
+  } else if (openSub.value) {
+    closeTimer = window.setTimeout(() => (openSub.value = null), 300);
   }
 }
+
+onBeforeUnmount(cancelClose);
 
 onMounted(async () => {
   if (props.autofocus) {
@@ -81,7 +106,14 @@ onMounted(async () => {
           <kbd v-if="item.shortcut">{{ item.shortcut }}</kbd>
           <ChevronRight v-if="item.children" :size="13" class="chev" />
         </button>
-        <div v-if="item.children && openSub === item.id" class="submenu" :class="{ flip: subFlip }">
+        <div
+          v-if="item.children && openSub === item.id"
+          :ref="(el) => (subEl = (el as HTMLElement | null) ?? null)"
+          class="submenu"
+          :class="{ flip: subFlip }"
+          :style="subShift ? { transform: `translateY(${subShift}px)` } : undefined"
+          @pointerenter="cancelClose"
+        >
           <MenuList v-if="item.children.length" :items="item.children" @done="emit('done')" />
           <div v-else class="menu empty">Sin elementos</div>
         </div>

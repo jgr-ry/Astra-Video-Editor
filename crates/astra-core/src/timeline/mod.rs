@@ -54,6 +54,14 @@ pub enum TrackHeight {
     Large,
 }
 
+fn unit_gain() -> f64 {
+    1.0
+}
+
+fn is_unit_gain(v: &f64) -> bool {
+    *v == 1.0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Track {
@@ -68,6 +76,12 @@ pub struct Track {
     /// Sin sonido (pistas de audio, y el audio de los clips de una pista de vídeo).
     #[serde(default)]
     pub muted: bool,
+    /// Ganancia lineal de toda la pista (1 = sin cambio), además de la de cada clip.
+    #[serde(default = "unit_gain", skip_serializing_if = "is_unit_gain")]
+    pub volume: f64,
+    /// Solo: si alguna pista está en solo, solo suenan las que lo están.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub solo: bool,
     #[serde(default)]
     pub height: TrackHeight,
     #[serde(default)]
@@ -499,6 +513,8 @@ impl Track {
             locked: false,
             hidden: false,
             muted: false,
+            volume: 1.0,
+            solo: false,
             height: TrackHeight::Medium,
             clips: Vec::new(),
             transitions: Vec::new(),

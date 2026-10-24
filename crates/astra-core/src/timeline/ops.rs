@@ -133,6 +133,8 @@ pub enum TimelineOp {
         #[serde(default)] hidden: Option<bool>,
         #[serde(default)] muted: Option<bool>,
         #[serde(default)] height: Option<TrackHeight>,
+        #[serde(default)] volume: Option<f64>,
+        #[serde(default)] solo: Option<bool>,
     },
     MoveTrack { track_id: Uuid, index: usize },
     AddMarker { frame: Frame, #[serde(default)] name: Option<String>, #[serde(default)] color: Option<String> },
@@ -289,8 +291,8 @@ pub fn apply(tl: &mut Timeline, op: TimelineOp, ctx: &Ctx) -> Result<OpOutcome> 
             OpOutcome::new("Añadir pista", vec![id])
         }
         TimelineOp::RemoveTrack { track_id } => remove_track(tl, track_id)?,
-        TimelineOp::UpdateTrack { track_id, name, locked, hidden, muted, height } => {
-            update_track(tl, track_id, name, locked, hidden, muted, height)?
+        TimelineOp::UpdateTrack { track_id, name, locked, hidden, muted, height, volume, solo } => {
+            update_track(tl, track_id, TrackPatch { name, locked, hidden, muted, height, volume, solo })?
         }
         TimelineOp::MoveTrack { track_id, index } => move_track(tl, track_id, index)?,
         TimelineOp::AddMarker { frame, name, color } => {
@@ -1122,15 +1124,19 @@ fn remove_track(tl: &mut Timeline, track_id: Uuid) -> Result<OpOutcome> {
     Ok(OpOutcome::new("Eliminar pista", vec![]))
 }
 
-fn update_track(
-    tl: &mut Timeline,
-    track_id: Uuid,
+/// Cambios de una pista (lo que viene en `UpdateTrack`).
+struct TrackPatch {
     name: Option<String>,
     locked: Option<bool>,
     hidden: Option<bool>,
     muted: Option<bool>,
     height: Option<TrackHeight>,
-) -> Result<OpOutcome> {
+    volume: Option<f64>,
+    solo: Option<bool>,
+}
+
+fn update_track(tl: &mut Timeline, track_id: Uuid, patch: TrackPatch) -> Result<OpOutcome> {
+    let TrackPatch { name, locked, hidden, muted, height, volume, solo } = patch;
     let t = tl.track_mut(track_id).ok_or_else(|| AstraError::UnknownId(track_id.to_string()))?;
     let mut label = "Cambiar pista";
     if let Some(n) = name {
@@ -1148,6 +1154,17 @@ fn update_track(
     if let Some(h) = hidden {
         t.hidden = h;
         label = if h { "Ocultar pista" } else { "Mostrar pista" };
+    }
+    if let Some(v) = volume {
+        if !v.is_finite() || !(0.0..=4.0).contains(&v) {
+            return err("El volumen de la pista debe estar entre −∞ y +12 dB.");
+        }
+        t.volume = v;
+        label = "Volumen de la pista";
+    }
+    if let Some(sv) = solo {
+        t.solo = sv;
+        label = if sv { "Solo de la pista" } else { "Quitar el solo" };
     }
     if let Some(m) = muted {
         t.muted = m;

@@ -101,6 +101,8 @@ pub struct AudioSegment {
     pub fade_out: Frame,
     /// Fotogramas clave del volumen (sustituyen a `gain` si los hay).
     pub volume_keys: Vec<crate::timeline::style::Key>,
+    /// Volumen de la pista (se multiplica por el del clip).
+    pub track_gain: f64,
 }
 
 impl AudioSegment {
@@ -118,7 +120,7 @@ impl AudioSegment {
 
     /// Ganancia total (volumen, fotogramas clave y fundidos) en una posición del clip.
     pub fn gain_at(&self, pos: f64) -> f64 {
-        crate::timeline::style::eval_keys(&self.volume_keys, pos).unwrap_or(self.gain) * self.fade_gain(pos)
+        crate::timeline::style::eval_keys(&self.volume_keys, pos).unwrap_or(self.gain) * self.track_gain * self.fade_gain(pos)
     }
 }
 
@@ -157,6 +159,8 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
     let media: HashMap<Uuid, &MediaItem> = project.media.iter().map(|m| (m.id, m)).collect();
     let mut video = Vec::new();
     let mut audio = Vec::new();
+    // Con alguna pista en solo, solo suenan las pistas en solo.
+    let any_solo = project.timeline.tracks.iter().any(|t| t.solo);
     let mut missing: Vec<String> = Vec::new();
 
     let mut z_track = 0usize;
@@ -189,6 +193,7 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
             // Audio: sin extensiones (las transiciones son solo de imagen).
             if let Some(m) = media_item {
                 let wants_audio = !track.muted
+                    && (!any_solo || track.solo)
                     && !clip.muted
                     && !clip.freeze
                     && m.info.audio.is_some()
@@ -216,6 +221,7 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
                         fade_in: clip.audio_fade_in,
                         fade_out: clip.audio_fade_out,
                         volume_keys: clip.look.keyframes.volume.clone(),
+                        track_gain: track.volume,
                     });
                 }
             }
@@ -372,6 +378,23 @@ mod tests {
         assert!(plan.audio.is_empty());
         p.timeline.tracks[0].clips[0].enabled = false;
         assert!(build_plan(&p, None, |_| true).unwrap().video.is_empty());
+    }
+
+    #[test]
+    fn solo_and_track_volume() {
+        let v = item("a.mp4", MediaKind::Video, 4.0, true);
+        let mut p = project_with(vec![v.clone()]);
+        add(&mut p, &[v.id]);
+        p.timeline.tracks[0].volume = 0.5;
+        let plan = build_plan(&p, None, |_| true).unwrap();
+        assert_eq!(plan.audio[0].track_gain, 0.5);
+        assert_eq!(plan.audio[0].gain_at(10.0), 0.5);
+        // Otra pista en solo deja en silencio a las demás.
+        let audio_track = p.timeline.tracks.iter().position(|t| t.kind == TrackKind::Audio).unwrap();
+        p.timeline.tracks[audio_track].solo = true;
+        assert!(build_plan(&p, None, |_| true).unwrap().audio.is_empty());
+        p.timeline.tracks[0].solo = true;
+        assert_eq!(build_plan(&p, None, |_| true).unwrap().audio.len(), 1);
     }
 
     #[test]

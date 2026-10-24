@@ -13,6 +13,8 @@ export interface Slot {
   visible: boolean;
   /** El elemento aporta sonido. */
   audible: boolean;
+  /** Volumen de la pista del clip. */
+  trackGain: number;
   src: string | null;
   proxy: boolean;
   offline: boolean;

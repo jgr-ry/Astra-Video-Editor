@@ -267,7 +267,7 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
                     }
                 }
             }
-            mix.add(at + written, &floats[..take], if varying { 1.0 } else { gain })?;
+            mix.add(at + written, &floats[..take], if varying { 1.0 } else { gain * seg.track_gain as f32 })?;
             written += samples.min(wanted - written);
             pending.drain(..whole);
             Ok(())

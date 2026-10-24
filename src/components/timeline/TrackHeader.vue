@@ -1,16 +1,22 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { AudioLines, Eye, EyeOff, Film, Lock, LockOpen, Volume2, VolumeX } from "@lucide/vue";
 import type { Track } from "@/lib/types";
 import InlineRename from "@/components/library/InlineRename.vue";
 
 const props = defineProps<{ track: Track; height: number }>();
 const emit = defineEmits<{
-  update: [patch: { name?: string; locked?: boolean; hidden?: boolean; muted?: boolean }];
+  update: [patch: { name?: string; locked?: boolean; hidden?: boolean; muted?: boolean; solo?: boolean }];
   menu: [e: MouseEvent];
 }>();
 
 const renaming = ref(false);
+const gainLabel = computed(() => {
+  const v = props.track.volume ?? 1;
+  if (v <= 0) return "−∞";
+  const db = Math.round(20 * Math.log10(v));
+  return `${db > 0 ? "+" : db < 0 ? "−" : ""}${Math.abs(db)} dB`;
+});
 
 function commit(name: string) {
   renaming.value = false;
@@ -29,6 +35,7 @@ function commit(name: string) {
     <component :is="track.kind === 'video' ? Film : AudioLines" :size="13" class="kind" />
     <InlineRename v-if="renaming" :value="track.name" label="Nombre de la pista" @commit="commit" @cancel="renaming = false" />
     <span v-else class="name truncate" :title="`${track.name} (doble clic para renombrar)`">{{ track.name }}</span>
+    <span v-if="(track.volume ?? 1) !== 1" class="gain num" :title="'Volumen de la pista (clic derecho para cambiarlo)'">{{ gainLabel }}</span>
     <div class="buttons">
       <button
         v-if="track.kind === 'video'"
@@ -52,6 +59,16 @@ function commit(name: string) {
       >
         <VolumeX v-if="track.muted" :size="13" />
         <Volume2 v-else :size="13" />
+      </button>
+      <button
+        type="button"
+        class="tb solo"
+        :aria-pressed="!!track.solo"
+        :title="track.solo ? 'Quitar el solo' : 'Solo: escuchar solo esta pista'"
+        :aria-label="track.solo ? 'Quitar el solo' : 'Solo de la pista'"
+        @click.stop="emit('update', { solo: !track.solo })"
+      >
+        S
       </button>
       <button
         type="button"
@@ -127,6 +144,21 @@ function commit(name: string) {
 
 .tb[aria-pressed="true"] {
   color: var(--warn);
+}
+
+.tb.solo {
+  font-size: 11px;
+  font-weight: var(--fw-semibold);
+}
+
+.tb.solo[aria-pressed="true"] {
+  background: color-mix(in oklab, var(--warn) 22%, transparent);
+}
+
+.gain {
+  flex: none;
+  color: var(--text-3);
+  font-size: var(--fs-11);
 }
 
 .header.locked {

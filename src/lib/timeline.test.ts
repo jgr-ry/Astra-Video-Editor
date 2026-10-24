@@ -94,6 +94,10 @@ describe("timeline math", () => {
     tl.tracks[2]!.muted = true;
     tl.tracks[0]!.clips[0]!.audioDetached = true;
     expect(audibleClipsAt(tl, 10, mediaMap).map((l) => l.clip.id)).toEqual(["s"]);
+    // Con una pista en solo, solo suena esa (igual que en la exportación).
+    tl.tracks[0]!.clips[0]!.audioDetached = false;
+    tl.tracks[0]!.solo = true;
+    expect(audibleClipsAt(tl, 10, mediaMap).map((l) => l.clip.id)).toEqual(["a"]);
   });
 
   it("navigates edit points and expands links", () => {

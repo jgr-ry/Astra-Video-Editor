@@ -215,9 +215,11 @@ export function videoLayersAt(tl: Timeline, frame: Frame): Layer[] {
 export function audibleClipsAt(tl: Timeline, frame: Frame, media: Map<Uuid, MediaItem>): Layer[] {
   const out: Layer[] = [];
   let z = 0;
+  // Con alguna pista en solo, solo suenan las pistas en solo (igual que render/plan.rs).
+  const anySolo = tl.tracks.some((t) => t.solo);
   for (const track of tl.tracks) {
     z++;
-    if (track.muted) continue;
+    if (track.muted || (anySolo && !track.solo)) continue;
     for (const clip of track.clips) {
       if (!clip.enabled || clip.muted || frame < clip.start || frame >= clipEnd(clip)) continue;
       if (track.kind === "video") {

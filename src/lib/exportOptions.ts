@@ -45,3 +45,34 @@ export function joinPath(folder: string, file: string): string {
   const sep = folder.includes("\\") ? "\\" : "/";
   return folder.endsWith(sep) ? folder + file : folder + sep + file;
 }
+
+/** Destinos habituales: un clic deja formato, resolución y calidad listos. */
+export type ExportPresetId = "youtube" | "social" | "small" | "edit" | "podcast";
+
+export interface ExportPreset {
+  id: ExportPresetId;
+  label: string;
+  hint: string;
+  format: "mp4H264" | "movProres" | "mp3";
+  quality: "high" | "balanced" | "small";
+  /** Lado corto deseado (null = la resolución del proyecto). */
+  shortSide: number | null;
+}
+
+export const EXPORT_PRESETS: ExportPreset[] = [
+  { id: "youtube", label: "YouTube", hint: "MP4 H.264 en alta calidad, a la resolución del proyecto", format: "mp4H264", quality: "high", shortSide: null },
+  { id: "social", label: "Redes sociales", hint: "TikTok, Reels, Shorts, Instagram: MP4 a 1080p, calidad equilibrada", format: "mp4H264", quality: "balanced", shortSide: 1080 },
+  { id: "small", label: "WhatsApp o correo", hint: "MP4 a 720p y archivo pequeño, fácil de enviar", format: "mp4H264", quality: "small", shortSide: 720 },
+  { id: "edit", label: "Seguir editando", hint: "MOV ProRes 422 sin apenas pérdida, para otro programa", format: "movProres", quality: "high", shortSide: null },
+  { id: "podcast", label: "Solo audio", hint: "MP3 de alta calidad (podcast, música)", format: "mp3", quality: "high", shortSide: null },
+];
+
+/** Resolución (clave «ancho×alto») que corresponde a un preajuste. */
+export function presetResolution(p: ExportPreset, choices: ResolutionChoice[]): string {
+  const project = choices[0]!;
+  if (p.shortSide == null) return project.key;
+  const projectShort = Math.min(project.width, project.height);
+  // Nunca se amplía: si el proyecto es más pequeño, se usa el del proyecto.
+  if (p.shortSide >= projectShort) return project.key;
+  return choices.find((r) => Math.min(r.width, r.height) === p.shortSide)?.key ?? project.key;
+}

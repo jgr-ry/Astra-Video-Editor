@@ -115,3 +115,17 @@ test("modo de fusión y clave de color en el monitor", async ({ page }) => {
   await expect.poll(async () => (await videoTrack()).clips[0]!.look?.chroma ?? null).toBeNull();
   await expect(page.locator(".program canvas.chroma")).toHaveCount(0);
 });
+
+test("solo y volumen de pista", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  const header = page.locator(".header.audio").first();
+  await header.getByRole("button", { name: "Solo de la pista" }).click();
+  const snapshot = async () => (await (await fetch(`${CORE}/invoke/project_snapshot`, { method: "POST", body: "{}" })).json()) as ProjectSnapshot;
+  await expect.poll(async () => (await snapshot()).project.timeline.tracks.find((t) => t.kind === "audio")!.solo).toBe(true);
+  await header.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Volumen de la pista" }).hover();
+  // Ir en diagonal hasta el submenú pasa por otra opción: el submenú no debe cerrarse.
+  await page.getByRole("menuitem", { name: "−6 dB" }).click();
+  await expect.poll(async () => (await snapshot()).project.timeline.tracks.find((t) => t.kind === "audio")!.volume).toBeCloseTo(0.501, 2);
+  await expect(header.locator(".gain")).toHaveText("−6 dB");
+});

@@ -66,7 +66,7 @@ const slots = computed<Slot[]>(() => {
   const out = new Map<Uuid, Slot>();
   const make = (clip: Clip, visual: VisualItem | null, audioOnly: boolean): Slot | null => {
     if (textOf(clip)) {
-      return { clip, mediaId: "", kind: "text", visual, visible: false, audible: false, src: null, proxy: false, offline: false, preparing: false };
+      return { clip, mediaId: "", kind: "text", visual, visible: false, audible: false, trackGain: 1, src: null, proxy: false, offline: false, preparing: false };
     }
     const m = media.value.get(mediaIdOf(clip));
     if (!m) return null;
@@ -79,6 +79,7 @@ const slots = computed<Slot[]>(() => {
       visual,
       visible: false,
       audible: false,
+      trackGain: 1,
       src: src?.url ?? null,
       proxy: src?.proxy ?? false,
       offline: !rt?.online,
@@ -95,11 +96,15 @@ const slots = computed<Slot[]>(() => {
   }
   for (const a of audibleClipsAt(t, f, media.value)) {
     const existing = out.get(a.clip.id);
-    if (existing) existing.audible = true;
-    else {
+    const gain = a.track.volume ?? 1;
+    if (existing) {
+      existing.audible = true;
+      existing.trackGain = gain;
+    } else {
       const s = make(a.clip, null, true);
       if (s) {
         s.audible = true;
+        s.trackGain = gain;
         out.set(a.clip.id, s);
       }
     }
@@ -241,7 +246,7 @@ function expectedTime(clip: Clip, f: number, center: boolean): number {
 function applyAudio(el: HTMLMediaElement, slot: Slot, f: number) {
   const silent = !slot.audible || playback.muted;
   const volume = evalKeys(lookOf(slot.clip.look).keyframes.volume, f - slot.clip.start) ?? slot.clip.volume;
-  setElementGain(el, silent ? 0 : volume * audioFadeGain(slot.clip, f) * playback.volume);
+  setElementGain(el, silent ? 0 : volume * slot.trackGain * audioFadeGain(slot.clip, f) * playback.volume);
 }
 
 function sync(f: number, playing: boolean) {
