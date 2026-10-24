@@ -326,3 +326,28 @@ fn eq_presets_filter_the_exported_audio() {
     let after = peak(&cut, 0.5, 1.5);
     assert!((after - 0.5 * 0.2425).abs() < 0.02, "{after}");
 }
+
+#[test]
+fn color_and_gradient_backgrounds_are_exported() {
+    let env = TestEnv::new();
+    let settings = ProjectSettings { width: W as u32, height: H as u32, ..ProjectSettings::default() };
+    env.editor.new_project("Fondos", settings).unwrap();
+    use astra_core::timeline::style::{Fill, FillKind};
+    let grad = Fill { kind: FillKind::Linear, color: "#e02020".into(), color2: "#2040e0".into(), angle: 90.0 };
+    let r = env.editor.timeline_edit(TimelineOp::AddFill { fill: grad, track_id: None, start: 0, duration: Some(30) }).unwrap();
+    let id = r.outcome.selection[0];
+    assert_eq!(r.snapshot.project.timeline.tracks[0].clips[0].id, id, "el fondo va en la pista de abajo");
+    let solid = Fill { kind: FillKind::Solid, color: "#20c040".into(), ..Default::default() };
+    env.editor.timeline_edit(TimelineOp::AddFill { fill: solid, track_id: None, start: 30, duration: Some(30) }).unwrap();
+    let out = export(&env, ExportFormat::Mp4H264);
+    let f = frame(&out, 10);
+    assert!(near(px(&f, 1, 90), RED, 16), "{:?}", px(&f, 1, 90));
+    assert!(near(px(&f, 318, 90), BLUE, 16), "{:?}", px(&f, 318, 90));
+    let mid = px(&f, 160, 90);
+    assert!(near(mid, [(RED[0] + BLUE[0]) / 2, (RED[1] + BLUE[1]) / 2, (RED[2] + BLUE[2]) / 2], 14), "{mid:?}");
+    assert!(near(px(&frame(&out, 45), 160, 90), [32, 192, 64], 14));
+    // Cambiar el fondo con un parche.
+    env.editor.timeline_edit(TimelineOp::UpdateFill { clip_id: id, patch: json!({ "kind": "radial" }) }).unwrap();
+    let c = env.editor.snapshot().unwrap().project.timeline.find_clip(id).unwrap().1.clone();
+    assert_eq!(c.fill().unwrap().kind, FillKind::Radial);
+}

@@ -298,7 +298,18 @@ export interface Transition {
   frames: Frame;
 }
 
-export type ClipSource = { type: "media"; mediaId: Uuid } | { type: "text"; text: TextSpec };
+export type FillKind = "solid" | "linear" | "radial";
+
+/** Fondo de color o degradado. */
+export interface Fill {
+  kind: FillKind;
+  color: string;
+  color2: string;
+  /** Grados, como en CSS (0 = hacia arriba, 90 = hacia la derecha). */
+  angle: number;
+}
+
+export type ClipSource = { type: "media"; mediaId: Uuid } | { type: "text"; text: TextSpec } | { type: "fill"; fill: Fill };
 
 export interface TextPreview {
   path: string;
@@ -409,6 +420,8 @@ export type TimelineOp =
   | { op: "addTrack"; kind: TrackKind; index?: number | null }
   | { op: "removeTrack"; trackId: Uuid }
   | { op: "batch"; ops: TimelineOp[]; label: string }
+  | { op: "addFill"; fill: Fill; trackId?: Uuid | null; start: Frame; duration?: Frame }
+  | { op: "updateFill"; clipId: Uuid; patch: Partial<Fill> }
   | { op: "updateTrack"; trackId: Uuid; name?: string; locked?: boolean; hidden?: boolean; muted?: boolean; height?: TrackHeight; volume?: number; solo?: boolean }
   | { op: "moveTrack"; trackId: Uuid; index: number }
   | { op: "addMarker"; frame: Frame; name?: string; color?: string }

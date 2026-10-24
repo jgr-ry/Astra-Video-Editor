@@ -2,7 +2,7 @@
 // Las reglas de límites reflejan las de crates/astra-core/src/timeline/ops.rs
 // para que lo que se ve al arrastrar coincida con lo que aplica el núcleo.
 
-import type { Clip, Frame, MediaItem, Rational, TextSpec, Timeline, Track, TrackHeight, TrackKind, TransitionKind, Uuid } from "./types";
+import type { Fill, Clip, Frame, MediaItem, Rational, TextSpec, Timeline, Track, TrackHeight, TrackKind, TransitionKind, Uuid } from "./types";
 
 export const fpsOf = (r: Rational) => r.num / r.den;
 
@@ -24,6 +24,9 @@ export const clipEnd = (c: Clip) => c.start + c.duration;
 
 /** Medio de origen de un clip ("" en los clips generados, como los textos). */
 export const mediaIdOf = (c: Clip): Uuid => (c.source.type === "media" ? c.source.mediaId : "");
+
+/** Relleno de un clip de fondo. */
+export const fillOf = (c: Clip): Fill | null => (c.source.type === "fill" ? c.source.fill : null);
 
 /** Texto de un clip de texto. */
 export const textOf = (c: Clip): TextSpec | null => (c.source.type === "text" ? c.source.text : null);

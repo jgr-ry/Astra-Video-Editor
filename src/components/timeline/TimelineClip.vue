@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { EyeOff, Gauge, Link2, Snowflake, Sparkles, Type, Unlink, VolumeX } from "@lucide/vue";
+import { EyeOff, Gauge, Link2, PaintBucket, Snowflake, Sparkles, Type, Unlink, VolumeX } from "@lucide/vue";
 import type { Clip, MediaItem, MediaRuntime, Track } from "@/lib/types";
 import { fileUrl } from "@/lib/api";
 import { formatDuration } from "@/lib/timecode";
 import { displaySize } from "@/lib/format";
+import { fillCss } from "@/lib/look";
 import WaveformCanvas from "@/components/common/WaveformCanvas.vue";
 
 // Un clip en la línea de tiempo. Solo dibuja la parte visible (tira de
@@ -25,6 +26,7 @@ const props = defineProps<{
 }>();
 
 const text = computed(() => (props.clip.source.type === "text" ? props.clip.source.text : null));
+const fill = computed(() => (props.clip.source.type === "fill" ? props.clip.source.fill : null));
 const styled = computed(() => {
   const l = props.clip.look;
   return !!l && (!!l.color || !!l.transform || l.opacity != null || !!l.animIn || !!l.animOut || !!l.fadeIn || !!l.fadeOut || !!l.fit || !!l.keyframes);
@@ -45,7 +47,11 @@ const isAudioTrack = computed(() => props.track.kind === "audio");
 const showEmbeddedWave = computed(
   () => !isAudioTrack.value && props.media?.kind === "video" && !!props.media.info.audio && !props.clip.audioDetached && props.height >= 50,
 );
-const label = computed(() => (text.value ? text.value.content.replace(/\s+/g, " ").trim() || "Texto" : (props.media?.name ?? "Medio eliminado")));
+const label = computed(() => {
+  if (text.value) return text.value.content.replace(/\s+/g, " ").trim() || "Texto";
+  if (fill.value) return "Fondo";
+  return props.media?.name ?? "Medio eliminado";
+});
 
 /** Tramo visible del clip, en fotogramas relativos a su inicio. */
 const visible = computed<[number, number]>(() => {
@@ -118,7 +124,7 @@ const wave = computed(() => {
 <template>
   <div
     class="clip"
-    :class="[track.kind, { selected, offline, disabled: !clip.enabled, image: media?.kind === 'image', text: !!text, tiny: width < 28, 'drop-target': dropTarget }]"
+    :class="[track.kind, { selected, offline, disabled: !clip.enabled, image: media?.kind === 'image', text: !!text, bg: !!fill, tiny: width < 28, 'drop-target': dropTarget }]"
     :style="{ width: `${width}px`, height: `${height}px` }"
     :data-clip-id="clip.id"
     role="button"
@@ -140,11 +146,13 @@ const wave = computed(() => {
       </div>
     </div>
 
+    <div v-if="fill" class="bg-fill" :style="{ height: `${filmHeight}px`, background: fillCss(fill) }" />
     <div v-if="text" class="text-fill" :style="{ height: `${filmHeight}px` }">
       <span class="t-preview" :style="{ color: text.color }">{{ label }}</span>
     </div>
     <div class="label">
       <Type v-if="text" :size="11" class="ic" />
+      <PaintBucket v-if="fill" :size="11" class="ic" />
       <span class="name">{{ label }}</span>
       <Snowflake v-if="clip.freeze" :size="11" class="ic" />
       <Gauge v-if="clip.speed !== 1 && !clip.freeze" :size="11" class="ic" />
@@ -209,6 +217,15 @@ const wave = computed(() => {
 
 .clip.drop-target {
   box-shadow: inset 0 0 0 2px #ffd166, 0 0 0 2px rgb(255 209 102 / 0.4);
+}
+
+.bg-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  opacity: 0.85;
+  pointer-events: none;
 }
 
 .text-fill {

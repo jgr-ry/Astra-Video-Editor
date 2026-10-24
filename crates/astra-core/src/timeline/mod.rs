@@ -100,6 +100,8 @@ pub enum ClipSource {
     },
     /// Texto generado por Astra (títulos, rótulos). Se comporta como una imagen.
     Text { text: TextSpec },
+    /// Fondo de color o degradado generado por Astra.
+    Fill { fill: style::Fill },
 }
 
 fn one() -> f64 {
@@ -173,7 +175,7 @@ impl Clip {
     pub fn media_id(&self) -> Option<Uuid> {
         match &self.source {
             ClipSource::Media { media_id } => Some(*media_id),
-            ClipSource::Text { .. } => None,
+            ClipSource::Text { .. } | ClipSource::Fill { .. } => None,
         }
     }
 
@@ -190,7 +192,14 @@ impl Clip {
     pub fn text(&self) -> Option<&TextSpec> {
         match &self.source {
             ClipSource::Text { text } => Some(text),
-            ClipSource::Media { .. } => None,
+            _ => None,
+        }
+    }
+
+    pub fn fill(&self) -> Option<&style::Fill> {
+        match &self.source {
+            ClipSource::Fill { fill } => Some(fill),
+            _ => None,
         }
     }
 

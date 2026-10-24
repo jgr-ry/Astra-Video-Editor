@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { AudioLines, AudioWaveform, Film, Image as ImageIcon, Scissors, ScissorsLineDashed, Snowflake, SquareSplitVertical, Trash2, Type, Volume2, VolumeX, Wand2 } from "@lucide/vue";
+import { AudioLines, PaintBucket, AudioWaveform, Film, Image as ImageIcon, Scissors, ScissorsLineDashed, Snowflake, SquareSplitVertical, Trash2, Type, Volume2, VolumeX, Wand2 } from "@lucide/vue";
 import * as flows from "@/lib/workflows";
 import type { Clip, MediaItem, Track } from "@/lib/types";
-import { clipEnd, framesToUs, mediaIdOf, textOf } from "@/lib/timeline";
+import { clipEnd, fillOf, framesToUs, mediaIdOf, textOf } from "@/lib/timeline";
 import InspectorVideo from "./InspectorVideo.vue";
 import InspectorColor from "./InspectorColor.vue";
 import InspectorText from "./InspectorText.vue";
+import InspectorFill from "./InspectorFill.vue";
 import SliderField from "./SliderField.vue";
 import { formatTimecode } from "@/lib/timecode";
 import { useTimeline } from "@/stores/timeline";
@@ -34,13 +35,15 @@ const audioItems = computed(() =>
   }),
 );
 
-type Tab = "text" | "video" | "color" | "audio";
+type Tab = "text" | "fill" | "video" | "color" | "audio";
 const tab = ref<Tab>("video");
 const hasVideo = computed(() => props.items.some(({ track }) => track.kind === "video"));
 const textClip = computed(() => (single.value && textOf(single.value.clip) ? single.value.clip : null));
+const fillClip = computed(() => (single.value && fillOf(single.value.clip) ? single.value.clip : null));
 const tabs = computed(() => {
   const t: Array<{ id: Tab; label: string }> = [];
   if (textClip.value) t.push({ id: "text", label: "Texto" });
+  if (fillClip.value) t.push({ id: "fill", label: "Fondo" });
   if (hasVideo.value) t.push({ id: "video", label: "Vídeo" }, { id: "color", label: "Color" });
   if (audioItems.value.length) t.push({ id: "audio", label: "Audio" });
   return t;
@@ -50,6 +53,7 @@ watch(
   () => {
     if (!tabs.value.some((t) => t.id === tab.value)) tab.value = tabs.value[0]?.id ?? "video";
     if (textClip.value) tab.value = "text";
+    if (fillClip.value) tab.value = "fill";
   },
   { immediate: true },
 );
@@ -66,6 +70,7 @@ const kindIcon = computed(() => {
   if (!s) return Film;
   if (s.track.kind === "audio") return AudioLines;
   if (textOf(s.clip)) return Type;
+  if (fillOf(s.clip)) return PaintBucket;
   return mediaOf(s.clip)?.kind === "image" ? ImageIcon : Film;
 });
 
@@ -74,6 +79,7 @@ const title = computed(() => {
   if (s) {
     const t = textOf(s.clip);
     if (t) return t.content.split("\n")[0]?.trim() || "Texto";
+    if (fillOf(s.clip)) return "Fondo";
     return mediaOf(s.clip)?.name ?? "Clip";
   }
   return `${props.items.length} clips`;
@@ -217,7 +223,7 @@ function showInLibrary() {
       <component :is="kindIcon" :size="16" class="kind" />
       <div class="names">
         <h2 class="truncate" :title="title">{{ title }}</h2>
-        <button v-if="single && !textClip" type="button" class="link faint" @click="showInLibrary">Ver el medio original</button>
+        <button v-if="single && !textClip && !fillClip" type="button" class="link faint" @click="showInLibrary">Ver el medio original</button>
       </div>
     </header>
 
@@ -226,12 +232,13 @@ function showInLibrary() {
     </div>
 
     <InspectorText v-if="tab === 'text' && textClip" :clip="textClip" />
+    <InspectorFill v-if="tab === 'fill' && fillClip" :clip="fillClip" />
     <InspectorColor v-if="tab === 'color'" :items="items" />
     <template v-if="tab === 'video'">
       <InspectorVideo :items="items" />
     </template>
 
-    <template v-if="tab === 'video' || tab === 'text' || !tabs.length">
+    <template v-if="tab === 'video' || tab === 'text' || tab === 'fill' || !tabs.length">
       <PropList title="Tiempo" :rows="timing" />
       <section class="group">
         <label class="row-switch">

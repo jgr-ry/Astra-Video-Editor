@@ -5,8 +5,8 @@ import { useTimeline } from "@/stores/timeline";
 import { useProject } from "@/stores/project";
 import { usePlayback } from "@/stores/playback";
 import { useJobs } from "@/stores/jobs";
-import { audibleClipsAt, audioFadeGain, clipEnd, mediaIdOf, sourceSecondsAt, textOf, visualItems, windowProgress, type VisualItem } from "@/lib/timeline";
-import { animate, BLEND_CSS, revealProgress, revealRects, chromaParams, colorMatrix, evalKeys, fitSize, hasColor, lookOf, maskImage, matrixValues, mergeLook, opacityAt, polygonsPath, transformAt, transitionFrame } from "@/lib/look";
+import { audibleClipsAt, audioFadeGain, clipEnd, fillOf, mediaIdOf, sourceSecondsAt, textOf, visualItems, windowProgress, type VisualItem } from "@/lib/timeline";
+import { animate, BLEND_CSS, fillCss, revealProgress, revealRects, chromaParams, colorMatrix, evalKeys, fitSize, hasColor, lookOf, maskImage, matrixValues, mergeLook, opacityAt, polygonsPath, transformAt, transitionFrame } from "@/lib/look";
 import { displaySize } from "@/lib/format";
 import { textPreview } from "@/lib/textPreviews";
 import { mediaErrorReason, pickSource } from "@/lib/mediaSource";
@@ -66,6 +66,9 @@ const slots = computed<Slot[]>(() => {
   const ahead = Math.round(LOOKAHEAD_S * tl.fps);
   const out = new Map<Uuid, Slot>();
   const make = (clip: Clip, visual: VisualItem | null, audioOnly: boolean): Slot | null => {
+    if (fillOf(clip)) {
+      return { clip, mediaId: "", kind: "fill", visual, visible: false, audible: false, trackGain: 1, src: null, proxy: false, offline: false, preparing: false };
+    }
     if (textOf(clip)) {
       return { clip, mediaId: "", kind: "text", visual, visible: false, audible: false, trackGain: 1, src: null, proxy: false, offline: false, preparing: false };
     }
@@ -124,7 +127,7 @@ const slots = computed<Slot[]>(() => {
 });
 
 const visibleLayers = computed(() => slots.value.filter((s) => s.visible && s.kind !== "audio"));
-const missingLayer = computed(() => visibleLayers.value.find((s) => s.kind !== "text" && (s.offline || (!s.src && !s.preparing))));
+const missingLayer = computed(() => visibleLayers.value.find((s) => s.kind !== "text" && s.kind !== "fill" && (s.offline || (!s.src && !s.preparing))));
 const preparingLayer = computed(() => visibleLayers.value.find((s) => s.preparing));
 
 function bind(id: Uuid, el: unknown) {
@@ -154,6 +157,9 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
       revealPoly = { id: `rv-${clip.id}`, d: polygonsPath(rects.map(([x0, y0, x1, y1]) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]])) };
     }
     base = [(t.width / t.frameHeight) * fh, (t.height / t.frameHeight) * fh];
+  } else if (slot.kind === "fill") {
+    // Los fondos ocupan el cuadro entero.
+    base = [fw, fh];
   } else {
     const vi = media.value.get(slot.mediaId)?.info.video;
     if (!vi) return null;
@@ -229,7 +235,7 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
     maskUrl: maskImage(look.mask, base[0] / base[1]),
     crop: cropClip(look.crop),
     blend: look.blend === "normal" ? undefined : (BLEND_CSS[look.blend] as LayerView["blend"]),
-    chroma: slot.kind !== "text" && look.chroma ? chromaParams(look.chroma) : null,
+    chroma: (slot.kind === "video" || slot.kind === "image") && look.chroma ? chromaParams(look.chroma) : null,
   };
 }
 
@@ -473,6 +479,11 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
               draggable="false"
               class="fill"
               :style="{ filter: layerById.get(s.clip.id)?.filter }"
+            />
+            <div
+              v-else-if="s.kind === 'fill'"
+              class="fill bgfill"
+              :style="{ background: fillCss(fillOf(s.clip)!), filter: layerById.get(s.clip.id)?.filter }"
             />
             <img
               v-else-if="s.kind === 'text' && layerById.get(s.clip.id)?.textUrl"

@@ -41,6 +41,7 @@ impl FrameRange {
 pub enum VisualSource {
     File { path: PathBuf, is_image: bool, display: (u32, u32) },
     Text(TextSpec),
+    Fill(crate::timeline::style::Fill),
 }
 
 /// Tramo de una transición en el que participa un clip (relativo al rango).
@@ -243,6 +244,7 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
                     VisualSource::File { path: m.path.clone(), is_image: m.kind == MediaKind::Image, display }
                 }
                 (None, Some(text)) => VisualSource::Text(text.clone()),
+                (None, None) if clip.fill().is_some() => VisualSource::Fill(clip.fill().expect("relleno").clone()),
                 _ => continue,
             };
             let from = (clip.start - pre).max(range.start);

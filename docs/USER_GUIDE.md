@@ -62,6 +62,13 @@ En la parte superior izquierda, junto a **Medios**, hay tres pestañas más:
   el texto, la tipografía, el color, el contorno, la sombra o la caja de fondo en el inspector.
   En **Aparición** puedes hacer que el texto salga **letra a letra** (máquina de escribir),
   **palabra a palabra** o **línea a línea**, y elegir cuánto tarda.
+  Debajo de los títulos están los **Fondos**: un color liso o un degradado (lineal o radial)
+  que ocupa todo el cuadro. Al añadirlo con **+** va a la pista de vídeo de abajo, detrás de
+  todo (si está ocupada, se crea una pista nueva debajo); también puedes arrastrarlo a la pista
+  que quieras. En la pestaña **Fondo** del inspector cambias el tipo, los dos colores
+  (con un botón para intercambiarlos) y el ángulo del degradado lineal. Como cualquier capa,
+  admite posición, escala, opacidad, recorte, máscaras, fusión y fotogramas clave: con un
+  fondo recortado tienes una barra de color para un rótulo.
 - **Transiciones**: arrastra una sobre el corte entre dos clips. Hay 32: fundidos, cortinillas,
   formas, movimiento, zoom y giro. Pasa el ratón por encima de una para verla en movimiento.
   Para cambiar su tipo o su duración, selecciónala (el distintivo sobre el corte) y usa el inspector.

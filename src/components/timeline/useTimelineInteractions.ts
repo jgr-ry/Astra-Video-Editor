@@ -4,7 +4,7 @@
 
 import { computed, reactive, type Ref } from "vue";
 import { clipEnd, findClip, linkedIds, snap, snapMove, snapPoints, trimBounds, usToFramesFloor, mediaDurationUs, mediaIdOf } from "@/lib/timeline";
-import type { Clip, Frame, LookData, MediaItem, TextSpec, Track, TrackKind, TransitionKind, Uuid } from "@/lib/types";
+import type { Clip, Fill, Frame, LookData, MediaItem, TextSpec, Track, TrackKind, TransitionKind, Uuid } from "@/lib/types";
 import type { DragPayload } from "@/components/library/useMediaDrag";
 import { useTimeline } from "@/stores/timeline";
 import { useProject } from "@/stores/project";
@@ -31,6 +31,7 @@ export type DragState =
   | { kind: "scrub" }
   | { kind: "drop"; mediaIds: Uuid[]; trackId: Uuid | null; trackKind: TrackKind; frame: Frame; insert: boolean; snappedTo: Frame | null }
   | { kind: "dropTitle"; text: TextSpec; look: LookData; trackId: Uuid | null; frame: Frame; snappedTo: Frame | null }
+  | { kind: "dropFill"; fill: Fill; label: string; trackId: Uuid | null; frame: Frame; snappedTo: Frame | null }
   | { kind: "dropTransition"; transition: TransitionKind; left: Uuid; right: Uuid; trackId: Uuid; at: Frame }
   | { kind: "dropEffect"; label: string; patch: LookData; clipId: Uuid };
 
@@ -382,7 +383,7 @@ export function useTimelineInteractions(opts: {
 
   const snapLine = computed<Frame | null>(() => {
     const s = drag.s;
-    if (s.kind === "move" || s.kind === "trim" || s.kind === "drop" || s.kind === "dropTitle") return s.snappedTo;
+    if (s.kind === "move" || s.kind === "trim" || s.kind === "drop" || s.kind === "dropTitle" || s.kind === "dropFill") return s.snappedTo;
     return null;
   });
 
@@ -435,7 +436,8 @@ export function useTimelineInteractions(opts: {
       drag.s = c ? { kind: "dropEffect", label: payload.label, patch: payload.patch, clipId: c.id } : { kind: "none" };
       return true;
     }
-    if (payload.type === "title") {
+    if (payload.type === "title" || payload.type === "fill") {
+      // Títulos y fondos: un clip de 5 s en la pista de vídeo de debajo del puntero.
       const row = rowAt(y);
       const trackId = row && row.track.kind === "video" && !row.track.locked ? row.track.id : null;
       let frame = Math.max(0, Math.round(frameAtClient(x)));
@@ -446,7 +448,10 @@ export function useTimelineInteractions(opts: {
         frame = Math.max(0, frame + r.delta);
         snappedTo = r.snappedTo;
       }
-      drag.s = { kind: "dropTitle", text: payload.text, look: payload.look, trackId, frame, snappedTo };
+      drag.s =
+        payload.type === "title"
+          ? { kind: "dropTitle", text: payload.text, look: payload.look, trackId, frame, snappedTo }
+          : { kind: "dropFill", fill: payload.fill, label: payload.label, trackId, frame, snappedTo };
       return true;
     }
     const ids = payload.ids;
@@ -493,6 +498,12 @@ export function useTimelineInteractions(opts: {
       await tl.edit({ op: "addText", text: s.text, look: s.look, trackId: s.trackId, start: s.frame });
       return;
     }
+    if (s.kind === "dropFill") {
+      drag.s = { kind: "none" };
+      tl.monitor = "program";
+      await tl.edit({ op: "addFill", fill: s.fill, trackId: s.trackId, start: s.frame });
+      return;
+    }
     if (s.kind !== "drop") return;
     drag.s = { kind: "none" };
     tl.monitor = "program";
@@ -501,15 +512,16 @@ export function useTimelineInteractions(opts: {
   }
 
   function dropLeave() {
-    if (["drop", "dropTitle", "dropTransition", "dropEffect"].includes(drag.s.kind)) drag.s = { kind: "none" };
+    if (["drop", "dropTitle", "dropFill", "dropTransition", "dropEffect"].includes(drag.s.kind)) drag.s = { kind: "none" };
   }
 
   const dropGhosts = computed(() => {
     const s = drag.s;
-    if (s.kind === "dropTitle") {
+    if (s.kind === "dropTitle" || s.kind === "dropFill") {
       const row = opts.rows.value.find((r) => r.track.id === s.trackId);
       const top = row?.top ?? 0;
-      return [{ id: "title", name: s.text.content.split("\n")[0] ?? "Texto", left: s.frame * zoom(), width: Math.round(5 * tl.fps) * zoom(), top: row ? top : -4, height: row?.height ?? 8 }];
+      const name = s.kind === "dropTitle" ? (s.text.content.split("\n")[0] ?? "Texto") : s.label;
+      return [{ id: "title", name, left: s.frame * zoom(), width: Math.round(5 * tl.fps) * zoom(), top: row ? top : -4, height: row?.height ?? 8 }];
     }
     if (s.kind !== "drop") return [];
     const row =

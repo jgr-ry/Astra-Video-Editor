@@ -1000,7 +1000,7 @@ impl Editor {
     fn clip_source(&self, clip_id: Uuid) -> Result<(timeline::Clip, Uuid, MediaItem, TimeBase)> {
         self.with_session(|s| {
             let (track, clip) = s.project.timeline.find_clip(clip_id).ok_or_else(|| AstraError::UnknownId(clip_id.to_string()))?;
-            let media_id = clip.media_id().ok_or_else(|| AstraError::InvalidInput("Los textos no tienen sonido ni imagen que analizar.".into()))?;
+            let media_id = clip.media_id().ok_or_else(|| AstraError::InvalidInput("Los textos y los fondos no tienen sonido ni imagen que analizar.".into()))?;
             let item = s.project.media(media_id).ok_or_else(|| AstraError::UnknownId(media_id.to_string()))?.clone();
             if !item.path.is_file() {
                 return Err(AstraError::NotFound(item.path.clone()));

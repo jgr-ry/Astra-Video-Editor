@@ -20,6 +20,8 @@ const ids = computed(() => visual.value.map((x) => x.clip.id));
 const first = computed(() => visual.value[0]?.clip);
 const look = computed(() => lookOf(first.value?.look));
 const isText = computed(() => visual.value.every((x) => !!textOf(x.clip)));
+/** Todos los clips vienen de un medio (encuadre y croma solo tienen sentido en ellos). */
+const isMedia = computed(() => visual.value.every((x) => x.clip.source.type === "media"));
 const speedable = computed(() =>
   props.items.filter(({ clip }) => {
     const m = project.mediaById.get(mediaIdOf(clip));
@@ -148,7 +150,7 @@ function resetComposition() {
           <RotateCcw :size="12" />Restablecer
         </button>
       </header>
-      <div v-if="!isText" class="row">
+      <div v-if="isMedia" class="row">
         <span class="row-label">Encuadre</span>
         <div class="segmented fit" role="radiogroup" aria-label="Encuadre">
           <button type="button" :aria-pressed="look.fit === 'contain'" title="Entero, con bandas si hace falta" @click="commit({ fit: 'contain' }, 'Encuadre')">Ajustar</button>
@@ -291,7 +293,7 @@ function resetComposition() {
           <option v-for="b in BLEND_MODES" :key="b.mode" :value="b.mode">{{ b.label }}</option>
         </select>
       </div>
-      <template v-if="!isText">
+      <template v-if="isMedia">
         <label class="row">
           <span class="row-label">Croma</span>
           <span class="chroma-toggle">

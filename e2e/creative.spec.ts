@@ -175,3 +175,45 @@ test("un título que aparece letra a letra", async ({ page }) => {
   await page.mouse.click(clip.x + clip.width - 4, ruler.y + ruler.height / 2);
   await expect(page.locator(".program clipPath[id^='rv-']")).toHaveCount(0);
 });
+
+test("un fondo degradado detrás del vídeo, editado en el inspector", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  // El cabezal, al principio del vídeo.
+  await seekInto(page, page.locator(".row.video .clip").first());
+  await page.getByRole("tab", { name: "Títulos" }).click();
+  // Las miniaturas de los fondos son el propio degradado.
+  const preset = page.locator(".titles .card", { hasText: "Atardecer" });
+  await expect(preset.locator(".stage")).toHaveCSS("background-image", /linear-gradient/);
+  await preset.hover();
+  await preset.locator(".add").click();
+  // La pista de vídeo está ocupada en el cabezal: el fondo va a una pista nueva DEBAJO.
+  await expect.poll(async () => (await videoTracks()).length).toBe(2);
+  const tracks = await videoTracks();
+  const bg = tracks[0]!.clips[0]!;
+  expect(bg.source.type).toBe("fill");
+  await expect(page.locator(".row.video .clip.bg")).toHaveCount(1);
+  const inspector = page.locator(".inspector");
+  await expect(inspector.getByRole("tab", { name: "Fondo" })).toHaveAttribute("aria-selected", "true");
+  // Cambiar a radial y a color liso desde el inspector.
+  await inspector.getByRole("radio", { name: "Radial" }).click();
+  await expect.poll(async () => {
+    const c = (await videoTracks())[0]!.clips[0]!;
+    return c.source.type === "fill" ? c.source.fill.kind : null;
+  }).toBe("radial");
+  await inspector.getByRole("button", { name: "Intercambiar colores" }).click();
+  await expect.poll(async () => {
+    const c = (await videoTracks())[0]!.clips[0]!;
+    return c.source.type === "fill" ? c.source.fill.color : null;
+  }).toBe("#8b3fb8");
+  // En el monitor se dibuja con el degradado de CSS.
+  await seekInto(page, page.locator(".row.video .clip.bg"));
+  await expect(page.locator(".program .clipbox.shown .bgfill")).toHaveCSS("background-image", /radial-gradient/);
+  // Deshacer vuelve al color anterior.
+  await page.keyboard.press("Control+z");
+  await expect.poll(async () => {
+    const c = (await videoTracks())[0]!.clips[0]!;
+    return c.source.type === "fill" ? c.source.fill.color : null;
+  }).toBe("#ff7a59");
+  await expect(inspector.getByLabel("Primer color")).toHaveValue("#ff7a59");
+  await page.screenshot({ path: resolve(SHOTS, "creative-background.png") });
+});

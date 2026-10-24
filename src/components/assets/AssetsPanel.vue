@@ -11,9 +11,9 @@ import EffectsBrowser from "./EffectsBrowser.vue";
 
 type Tab = "media" | "titles" | "transitions" | "effects";
 const tab = ref<Tab>("media");
-const TABS: Array<{ id: Tab; label: string; icon: unknown }> = [
+const TABS: Array<{ id: Tab; label: string; icon: unknown; hint?: string }> = [
   { id: "media", label: "Medios", icon: Film },
-  { id: "titles", label: "Títulos", icon: Type },
+  { id: "titles", label: "Títulos", icon: Type, hint: "Títulos y fondos de color" },
   { id: "transitions", label: "Transiciones", icon: ArrowRightLeft },
   { id: "effects", label: "Efectos", icon: Sparkles },
 ];
@@ -30,6 +30,7 @@ const TABS: Array<{ id: Tab; label: string; icon: unknown }> = [
         class="tab"
         :aria-selected="tab === t.id"
         :class="{ on: tab === t.id }"
+        :title="t.hint"
         @click="tab = t.id"
       >
         <component :is="t.icon" :size="15" />

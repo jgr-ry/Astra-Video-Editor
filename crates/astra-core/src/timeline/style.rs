@@ -831,6 +831,64 @@ impl ChromaParams {
     }
 }
 
+/// Tipo de relleno de un clip de fondo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum FillKind {
+    /// Un solo color.
+    #[default]
+    Solid,
+    /// Degradado lineal de `color` a `color2` en la dirección `angle`.
+    Linear,
+    /// Degradado circular desde el centro (`color`) hasta las esquinas (`color2`).
+    Radial,
+}
+
+/// Fondo de color o degradado (se comporta como una imagen del tamaño del cuadro).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Fill {
+    pub kind: FillKind,
+    pub color: String,
+    pub color2: String,
+    /// Ángulo del degradado lineal en grados, como en CSS: 0 = hacia arriba, 90 = hacia la derecha.
+    pub angle: f64,
+}
+
+impl Default for Fill {
+    fn default() -> Self {
+        Self { kind: FillKind::Solid, color: "#1e2a44".into(), color2: "#0b0d12".into(), angle: 180.0 }
+    }
+}
+
+impl Fill {
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        if parse_hex(&self.color).is_none() || parse_hex(&self.color2).is_none() || !self.angle.is_finite() {
+            return Err("El color del fondo no es válido.".into());
+        }
+        Ok(())
+    }
+
+    /// Posición (0–1) en el degradado del punto (x, y) de un cuadro de `w`×`h`
+    /// (las fórmulas de `linear-gradient` y `radial-gradient(circle farthest-corner)` de CSS).
+    pub fn t_at(&self, x: f64, y: f64, w: f64, h: f64) -> f64 {
+        let (cx, cy) = (x - w / 2.0, y - h / 2.0);
+        match self.kind {
+            FillKind::Solid => 0.0,
+            FillKind::Linear => {
+                let (s, c) = self.angle.to_radians().sin_cos();
+                // Longitud de la línea del degradado: llega justo a las esquinas.
+                let len = (w * s).abs() + (h * c).abs();
+                ((cx * s - cy * c) / len.max(1e-9) + 0.5).clamp(0.0, 1.0)
+            }
+            FillKind::Radial => {
+                let r = (w * w + h * h).sqrt() / 2.0;
+                ((cx * cx + cy * cy).sqrt() / r.max(1e-9)).clamp(0.0, 1.0)
+            }
+        }
+    }
+}
+
 /// Ecualización predefinida del sonido de un clip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -1529,6 +1587,23 @@ mod tests {
         assert_eq!(r.progress(29.5), None);
         assert!((r.progress(5.0).unwrap() - 5.5 / 30.0).abs() < 1e-12);
         assert_eq!(Reveal { kind: RevealKind::None, frames: 30 }.progress(5.0), None);
+    }
+
+    #[test]
+    fn fills_follow_the_css_gradient_geometry() {
+        // Los mismos casos están en src/lib/look.test.ts.
+        let lin = Fill { kind: FillKind::Linear, angle: 90.0, ..Default::default() };
+        assert!((lin.t_at(0.0, 50.0, 200.0, 100.0) - 0.0).abs() < 1e-9, "a la izquierda, el primer color");
+        assert!((lin.t_at(100.0, 10.0, 200.0, 100.0) - 0.5).abs() < 1e-9);
+        assert!((lin.t_at(200.0, 50.0, 200.0, 100.0) - 1.0).abs() < 1e-9);
+        let down = Fill { kind: FillKind::Linear, angle: 180.0, ..Default::default() };
+        assert!((down.t_at(100.0, 25.0, 200.0, 100.0) - 0.25).abs() < 1e-9, "180° = de arriba abajo");
+        let diag = Fill { kind: FillKind::Linear, angle: 45.0, ..Default::default() };
+        assert!((diag.t_at(0.0, 100.0, 200.0, 100.0)).abs() < 1e-9, "la esquina inferior izquierda empieza");
+        assert!((diag.t_at(200.0, 0.0, 200.0, 100.0) - 1.0).abs() < 1e-9);
+        let rad = Fill { kind: FillKind::Radial, ..Default::default() };
+        assert_eq!(rad.t_at(100.0, 50.0, 200.0, 100.0), 0.0);
+        assert!((rad.t_at(0.0, 0.0, 200.0, 100.0) - 1.0).abs() < 1e-9);
     }
 
     #[test]

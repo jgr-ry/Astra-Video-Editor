@@ -514,6 +514,15 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
                 Ok(ActiveLayer { seg, source: LayerSource::Stream(stream), w, h, base, dscale: scale, chroma, post_blur, matrix, vignette, mask, crop, reveal: None, scratch: Vec::new(), reveal_buf: Vec::new() })
             }
         }
+        VisualSource::Fill(fill) => {
+            // Del tamaño del cuadro (a la escala a la que se va a dibujar).
+            let base = (canvas.0 as f64, canvas.1 as f64);
+            let (w, h) = decoded(base);
+            let mut px = render_fill(fill, w, h);
+            layer::flip(&mut px, w, h, look.transform.flip_h, look.transform.flip_v);
+            layer::blur_rgba(&mut px, w, h, blur_sigma);
+            Ok(still(seg, px, w, h, base))
+        }
         VisualSource::Text(spec) => {
             // Se rasteriza ya a la escala final para que el texto quede nítido.
             let img = text::render_text(spec, ((canvas.1 as f64) * scale).round().max(1.0) as u32);
@@ -545,6 +554,23 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
             Ok(layer)
         }
     }
+}
+
+/// Imagen RGBA de un fondo de color o degradado (interpolación en sRGB, como CSS).
+fn render_fill(fill: &crate::timeline::style::Fill, w: u32, h: u32) -> Vec<u8> {
+    use crate::timeline::style::{parse_hex, FillKind};
+    let a = parse_hex(&fill.color).unwrap_or([0.0; 3]);
+    let b = parse_hex(&fill.color2).unwrap_or(a);
+    let mut px = vec![255u8; w as usize * h as usize * 4];
+    let (fw, fh) = (w as f64, h as f64);
+    for (i, p) in px.chunks_exact_mut(4).enumerate() {
+        let (x, y) = ((i % w as usize) as f64 + 0.5, (i / w as usize) as f64 + 0.5);
+        let t = if fill.kind == FillKind::Solid { 0.0 } else { fill.t_at(x, y, fw, fh) };
+        for c in 0..3 {
+            p[c] = ((a[c] + (b[c] - a[c]) * t) * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    px
 }
 
 /// Dibuja una capa en el fotograma `f` (relativo al rango).

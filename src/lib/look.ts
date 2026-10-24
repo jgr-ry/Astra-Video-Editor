@@ -2,7 +2,7 @@
 // la exportación (crates/astra-core/src/timeline/style.rs y render/layer.rs);
 // las pruebas de ambos lados comparten valores de referencia.
 
-import type { Animation, AnimKind, BlendMode, Reveal, RevealKind, RevealUnit, ChromaKey, ColorAdjust, Ease, Fit, Key, KeyProp, Keyframes, Look, LookData, Mask, TextSpec, Transform, TransitionKind } from "./types";
+import type { Animation, AnimKind, BlendMode, Fill, Reveal, RevealKind, RevealUnit, ChromaKey, ColorAdjust, Ease, Fit, Key, KeyProp, Keyframes, Look, LookData, Mask, TextSpec, Transform, TransitionKind } from "./types";
 
 export const NEUTRAL_TRANSFORM: Transform = { x: 0, y: 0, scale: 1, rotation: 0, flipH: false, flipV: false };
 export const NEUTRAL_COLOR: ColorAdjust = { brightness: 1, contrast: 1, saturation: 1, temperature: 0, tint: 0, hue: 0, sepia: 0, blur: 0, vignette: 0 };
@@ -135,6 +135,41 @@ export const REVEALS: Array<{ kind: RevealKind; label: string }> = [
   { kind: "typewriter", label: "Máquina de escribir" },
   { kind: "words", label: "Palabra a palabra" },
   { kind: "lines", label: "Línea a línea" },
+];
+
+// --- Fondos (iguales que `Fill::t_at` y `render_fill` en el núcleo) -------------
+
+/** Fondo como `background` de CSS (el navegador usa las mismas fórmulas que el núcleo). */
+export function fillCss(f: Fill): string {
+  if (f.kind === "linear") return `linear-gradient(${f.angle}deg, ${f.color}, ${f.color2})`;
+  if (f.kind === "radial") return `radial-gradient(circle farthest-corner at center, ${f.color}, ${f.color2})`;
+  return f.color;
+}
+
+/** Posición (0–1) en el degradado del punto (x, y) de un cuadro de w×h. */
+export function fillT(f: Fill, x: number, y: number, w: number, h: number): number {
+  const cx = x - w / 2;
+  const cy = y - h / 2;
+  if (f.kind === "linear") {
+    const a = (f.angle * Math.PI) / 180;
+    const len = Math.abs(w * Math.sin(a)) + Math.abs(h * Math.cos(a));
+    return clamp((cx * Math.sin(a) - cy * Math.cos(a)) / Math.max(1e-9, len) + 0.5, 0, 1);
+  }
+  if (f.kind === "radial") return clamp(Math.hypot(cx, cy) / Math.max(1e-9, Math.hypot(w, h) / 2), 0, 1);
+  return 0;
+}
+
+export const DEFAULT_FILL: Fill = { kind: "solid", color: "#1e2a44", color2: "#0b0d12", angle: 180 };
+
+export const FILL_PRESETS: Array<{ id: string; label: string; fill: Fill }> = [
+  { id: "black", label: "Negro", fill: { ...DEFAULT_FILL, color: "#000000" } },
+  { id: "white", label: "Blanco", fill: { ...DEFAULT_FILL, color: "#ffffff" } },
+  { id: "night", label: "Azul noche", fill: { ...DEFAULT_FILL, color: "#1e2a44" } },
+  { id: "sunset", label: "Atardecer", fill: { kind: "linear", color: "#ff7a59", color2: "#8b3fb8", angle: 160 } },
+  { id: "ocean", label: "Océano", fill: { kind: "linear", color: "#2fb6c7", color2: "#1d3a8a", angle: 180 } },
+  { id: "mint", label: "Menta", fill: { kind: "linear", color: "#b8f2c9", color2: "#3fbf8f", angle: 135 } },
+  { id: "spot", label: "Foco", fill: { kind: "radial", color: "#4a5578", color2: "#0b0d12", angle: 180 } },
+  { id: "gold", label: "Dorado", fill: { kind: "radial", color: "#ffe08a", color2: "#b8741a", angle: 180 } },
 ];
 
 export const KEY_PROPS: KeyProp[] = ["x", "y", "scale", "rotation", "opacity", "volume"];

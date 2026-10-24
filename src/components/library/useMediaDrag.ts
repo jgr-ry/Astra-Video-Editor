@@ -1,15 +1,16 @@
 import { reactive } from "vue";
-import type { LookData, TextSpec, TransitionKind, Uuid } from "@/lib/types";
+import type { Fill, LookData, TextSpec, TransitionKind, Uuid } from "@/lib/types";
 import { useProject } from "@/stores/project";
 
 // Arrastre interno con eventos de puntero: medios hacia carpetas y colecciones
 // del árbol (`data-drop-bin` / `data-drop-collection`) o hacia la línea de
-// tiempo, y también títulos, transiciones y efectos desde sus paneles.
+// tiempo, y también títulos, fondos, transiciones y efectos desde sus paneles.
 
 /** Lo que se arrastra. */
 export type DragPayload =
   | { type: "media"; ids: Uuid[] }
   | { type: "title"; text: TextSpec; look: LookData }
+  | { type: "fill"; fill: Fill; label: string }
   | { type: "transition"; kind: TransitionKind }
   | { type: "effect"; label: string; patch: LookData };
 

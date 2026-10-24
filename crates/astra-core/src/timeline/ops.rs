@@ -8,7 +8,7 @@
 //! (material disponible, clips vecinos) en lugar de fallar, igual que al
 //! arrastrar con el ratón.
 
-use super::style::{EqPreset, Look, TextSpec, Transition, TransitionKind};
+use super::style::{EqPreset, Fill, Look, TextSpec, Transition, TransitionKind};
 use super::*;
 use std::collections::{HashMap, HashSet};
 
@@ -141,6 +141,10 @@ pub enum TimelineOp {
     AddMarker { frame: Frame, #[serde(default)] name: Option<String>, #[serde(default)] color: Option<String> },
     UpdateMarker { marker_id: Uuid, #[serde(default)] frame: Option<Frame>, #[serde(default)] name: Option<String>, #[serde(default)] color: Option<String> },
     RemoveMarker { marker_id: Uuid },
+    /// Añade un fondo de color o degradado (por defecto, en la pista de vídeo de más abajo).
+    AddFill { fill: Fill, #[serde(default)] track_id: Option<Uuid>, start: Frame, #[serde(default)] duration: Option<Frame> },
+    /// Cambia el relleno de un fondo con un parche JSON.
+    UpdateFill { clip_id: Uuid, patch: serde_json::Value },
     /// Varias operaciones como un solo paso de deshacer (todas o ninguna).
     Batch { ops: Vec<TimelineOp>, label: String },
 }
@@ -203,6 +207,16 @@ impl Ctx<'_> {
 /// Aplica una operación. Si devuelve error, quien llama descarta los cambios.
 pub fn apply(tl: &mut Timeline, op: TimelineOp, ctx: &Ctx) -> Result<OpOutcome> {
     let out = match op {
+        TimelineOp::AddFill { fill, track_id, start, duration } => add_fill(tl, fill, track_id, start, duration, ctx)?,
+        TimelineOp::UpdateFill { clip_id, patch } => {
+            let (t, c) = tl.find_clip(clip_id).ok_or_else(|| AstraError::UnknownId(clip_id.to_string()))?;
+            ensure_unlocked(t)?;
+            let Some(fill) = c.fill() else { return err("Este clip no es un fondo.") };
+            let next: Fill = patched(fill, &patch)?;
+            next.validate().map_err(AstraError::InvalidInput)?;
+            tl.find_clip_mut(clip_id).expect("existe").source = ClipSource::Fill { fill: next };
+            OpOutcome::new("Cambiar fondo", vec![clip_id])
+        }
         TimelineOp::Batch { ops, label } => {
             if ops.is_empty() || ops.len() > 100 || ops.iter().any(|o| matches!(o, TimelineOp::Batch { .. })) {
                 return err("Grupo de operaciones no válido.");
@@ -1474,6 +1488,46 @@ fn freeze_frame(tl: &mut Timeline, clip_id: Uuid, frame: Frame, duration: Frame,
     let id = still.id;
     tl.tracks[ti].clips.push(still);
     Ok(OpOutcome::new("Congelar fotograma", vec![id]))
+}
+
+fn add_fill(tl: &mut Timeline, fill: Fill, track_id: Option<Uuid>, start: Frame, duration: Option<Frame>, ctx: &Ctx) -> Result<OpOutcome> {
+    fill.validate().map_err(AstraError::InvalidInput)?;
+    let duration = duration.unwrap_or_else(|| ctx.tb.seconds_to_frames(DEFAULT_IMAGE_SECONDS)).max(1);
+    let start = start.max(0);
+    let end = start + duration;
+    // Un fondo va detrás: la pista de vídeo de abajo si está libre; si no, una nueva debajo de todas.
+    let ti = match track_id {
+        Some(id) => pick_track(tl, TrackKind::Video, Some(id), start, end, false)?,
+        None => match tl.tracks.iter().position(|t| t.kind == TrackKind::Video) {
+            Some(i) if !tl.tracks[i].locked && tl.tracks[i].is_free(start, end, &[]) => i,
+            _ => {
+                let id = add_track(tl, TrackKind::Video, Some(0));
+                track_index(tl, id)?
+            }
+        },
+    };
+    carve(&mut tl.tracks[ti], start, end, ctx.tb);
+    let clip = Clip {
+        id: Uuid::new_v4(),
+        source: ClipSource::Fill { fill },
+        start,
+        duration,
+        source_in_us: 0,
+        speed: 1.0,
+        link_id: None,
+        enabled: true,
+        muted: false,
+        audio_detached: false,
+        volume: 1.0,
+        audio_fade_in: 0,
+        audio_fade_out: 0,
+        look: Look::default(),
+        freeze: false,
+        eq: Default::default(),
+    };
+    let id = clip.id;
+    tl.tracks[ti].clips.push(clip);
+    Ok(OpOutcome::new("Añadir fondo", vec![id]))
 }
 
 fn add_text_track(tl: &mut Timeline, name: String, items: Vec<TextItem>, look: Option<Look>) -> Result<OpOutcome> {

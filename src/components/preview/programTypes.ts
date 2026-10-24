@@ -6,7 +6,7 @@ import type { Clip, Look, Transform, Uuid } from "@/lib/types";
 export interface Slot {
   clip: Clip;
   mediaId: Uuid;
-  kind: "video" | "image" | "audio" | "text";
+  kind: "video" | "image" | "audio" | "text" | "fill";
   /** Capa visual (null en los clips que solo suenan). */
   visual: VisualItem | null;
   /** Se ve en el fotograma actual. */

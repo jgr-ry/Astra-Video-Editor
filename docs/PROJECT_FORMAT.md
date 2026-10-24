@@ -87,6 +87,14 @@ Las claves usan `camelCase`.
               "reveal": { "kind": "typewriter", "frames": 45 }   // opcional: typewriter | words | lines
             } },
             "start": 0, "duration": 150
+          },
+          {
+            "id": "…",
+            // Fondo de color o degradado del tamaño del cuadro (interpolado en sRGB).
+            // linear: como linear-gradient(<angle>deg, color, color2) de CSS (0 = hacia arriba);
+            // radial: como radial-gradient(circle farthest-corner, color, color2).
+            "source": { "type": "fill", "fill": { "kind": "linear", "color": "#ff7a59", "color2": "#8b3fb8", "angle": 160 } },
+            "start": 0, "duration": 150
           }
         ],
         "transitions": [            // entre dos clips seguidos de la pista, centradas en el corte
@@ -110,8 +118,9 @@ con una pista de vídeo y una de audio. La versión 3 añade el aspecto de los c
 textos, las transiciones, la velocidad editable y los fundidos de sonido; todos tienen
 valores neutros por defecto, así que la migración `v2 → v3` no cambia nada (la subida de
 versión impide que una Astra antigua abra el proyecto y pierda esos datos al guardar).
-La versión 4 añade fotogramas clave, recorte, modos de fusión, clave de color y volumen y
-solo de pista; también son opcionales y neutros, y la migración `v3 → v4` tampoco cambia nada.
+La versión 4 añade fotogramas clave, recorte, modos de fusión, clave de color, volumen y
+solo de pista, ecualización, aparición de textos y clips de fondo (`"type": "fill"`); también
+son opcionales y neutros, y la migración `v3 → v4` tampoco cambia nada.
 
 Los fotogramas clave (`ease`: `smooth` por omisión, `linear` o `hold`) van en fotogramas
 relativos al inicio del clip y siguen al contenido al recortar, dividir o cambiar la

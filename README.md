@@ -49,6 +49,8 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
   subtítulo, manuscrito, máquina de escribir, palabra a palabra, capítulo, créditos) con seis tipografías incluidas, contorno,
   sombra, caja de fondo, alineación, interlineado y espaciado, y aparición letra a letra,
   palabra a palabra o línea a línea.
+- **Fondos** de color liso o degradado (lineal con ángulo, o radial), con ocho
+  preajustes; se colocan detrás de todo y se editan en el inspector.
 - **32 transiciones**: fundidos (encadenado, a negro, a blanco, desenfocado, destello),
   cortinillas (laterales, diagonal, reloj, persianas), formas (iris, rombo, caja, abrir),
   movimiento (empujar, deslizar, barrido rápido) y zoom y giro (zoom, alejar, zoom cruzado,

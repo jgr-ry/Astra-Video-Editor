@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { animate, revealProgress, revealRects, applyChroma, blendChannel, chromaParams, DEFAULT_CHROMA, BLINDS, evalKeys, transformAt, upsertKey, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame } from "./look";
+import { animate, DEFAULT_FILL, fillCss, fillT, revealProgress, revealRects, applyChroma, blendChannel, chromaParams, DEFAULT_CHROMA, BLINDS, evalKeys, transformAt, upsertKey, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame } from "./look";
 
 const apply = (m: number[][], rgb: [number, number, number]) => [0, 1, 2].map((i) => m[i]![0]! * rgb[0] + m[i]![1]! * rgb[1] + m[i]![2]! * rgb[2] + m[i]![4]!);
 
@@ -161,5 +161,27 @@ describe("máscaras (mismos casos que style.rs)", () => {
     expect(revealProgress({ kind: "typewriter", frames: 30 }, 29.5)).toBeNull();
     expect(revealProgress({ kind: "typewriter", frames: 30 }, 5)).toBeCloseTo(5.5 / 30, 9);
     expect(revealProgress({ kind: "none", frames: 30 }, 5)).toBeNull();
+  });
+});
+
+describe("fondos (mismos casos que fills_follow_the_css_gradient_geometry)", () => {
+  it("sigue la geometría de los degradados de CSS", () => {
+    const lin = { ...DEFAULT_FILL, kind: "linear" as const, angle: 90 };
+    expect(fillT(lin, 0, 50, 200, 100)).toBeCloseTo(0, 9);
+    expect(fillT(lin, 100, 10, 200, 100)).toBeCloseTo(0.5, 9);
+    expect(fillT(lin, 200, 50, 200, 100)).toBeCloseTo(1, 9);
+    expect(fillT({ ...lin, angle: 180 }, 100, 25, 200, 100)).toBeCloseTo(0.25, 9);
+    const diag = { ...lin, angle: 45 };
+    expect(fillT(diag, 0, 100, 200, 100)).toBeCloseTo(0, 9);
+    expect(fillT(diag, 200, 0, 200, 100)).toBeCloseTo(1, 9);
+    const rad = { ...DEFAULT_FILL, kind: "radial" as const };
+    expect(fillT(rad, 100, 50, 200, 100)).toBe(0);
+    expect(fillT(rad, 0, 0, 200, 100)).toBeCloseTo(1, 9);
+  });
+
+  it("se traduce a CSS", () => {
+    expect(fillCss({ ...DEFAULT_FILL, color: "#000000" })).toBe("#000000");
+    expect(fillCss({ kind: "linear", color: "#ff0000", color2: "#0000ff", angle: 45 })).toBe("linear-gradient(45deg, #ff0000, #0000ff)");
+    expect(fillCss({ kind: "radial", color: "#ff0000", color2: "#0000ff", angle: 0 })).toBe("radial-gradient(circle farthest-corner at center, #ff0000, #0000ff)");
   });
 });
