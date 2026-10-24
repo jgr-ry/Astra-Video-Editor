@@ -63,6 +63,15 @@ pub struct ClipVolume {
     pub volume: f64,
 }
 
+/// Nuevo origen de un clip (el medio procesado que sustituye al original).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceSwap {
+    pub clip_id: Uuid,
+    pub media_id: Uuid,
+    pub source_in_us: i64,
+}
+
 /// Clip copiado al portapapeles.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -147,6 +156,9 @@ pub enum TimelineOp {
     UpdateFill { clip_id: Uuid, patch: serde_json::Value },
     /// Varias operaciones como un solo paso de deshacer (todas o ninguna).
     Batch { ops: Vec<TimelineOp>, label: String },
+    /// Cambia el medio de unos clips (p. ej. por su versión invertida o sin ruido)
+    /// sin mover nada en la línea de tiempo.
+    ReplaceSource { items: Vec<SourceSwap>, #[serde(default)] label: Option<String> },
 }
 
 fn video_kind() -> TrackKind {
@@ -311,6 +323,7 @@ pub fn apply(tl: &mut Timeline, op: TimelineOp, ctx: &Ctx) -> Result<OpOutcome> 
             OpOutcome::new("Quitar transición", vec![])
         }
         TimelineOp::SeparateAudio { clip_ids } => separate_audio(tl, &clip_ids, ctx)?,
+        TimelineOp::ReplaceSource { items, label } => replace_source(tl, &items, label, ctx)?,
         TimelineOp::Link { clip_ids } => link(tl, &clip_ids)?,
         TimelineOp::Unlink { clip_ids } => unlink(tl, &clip_ids)?,
         TimelineOp::AddTrack { kind, index } => {
@@ -1528,6 +1541,30 @@ fn add_fill(tl: &mut Timeline, fill: Fill, track_id: Option<Uuid>, start: Frame,
     let id = clip.id;
     tl.tracks[ti].clips.push(clip);
     Ok(OpOutcome::new("Añadir fondo", vec![id]))
+}
+
+fn replace_source(tl: &mut Timeline, items: &[SourceSwap], label: Option<String>, ctx: &Ctx) -> Result<OpOutcome> {
+    if items.is_empty() {
+        return err("No hay clips que cambiar.");
+    }
+    for it in items {
+        let lim = ctx.limits(Some(it.media_id))?;
+        let (track, c) = tl.find_clip(it.clip_id).ok_or_else(|| AstraError::UnknownId(it.clip_id.to_string()))?;
+        if c.media_id().is_none() || c.freeze {
+            return err("Solo se puede cambiar el medio de un clip de vídeo o de sonido.");
+        }
+        let fits = match track.kind {
+            TrackKind::Audio => lim.has_audio,
+            TrackKind::Video => lim.kind == MediaKind::Video,
+        };
+        if !fits {
+            return err("El medio nuevo no sirve para esta pista.");
+        }
+        let c = tl.find_clip_mut(it.clip_id).expect("comprobado arriba");
+        c.source = ClipSource::Media { media_id: it.media_id };
+        c.source_in_us = it.source_in_us.max(0);
+    }
+    Ok(OpOutcome::new(label.as_deref().unwrap_or("Cambiar el medio"), items.iter().map(|i| i.clip_id).collect()))
 }
 
 fn add_text_track(tl: &mut Timeline, name: String, items: Vec<TextItem>, look: Option<Look>) -> Result<OpOutcome> {

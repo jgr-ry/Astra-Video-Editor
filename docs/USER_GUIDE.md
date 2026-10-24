@@ -88,11 +88,24 @@ Selecciona un clip y usa las pestañas de la derecha:
   - **Normalizar**: deja el clip a una sonoridad estándar;
   - **Quitar silencios**: corta las pausas y cierra los huecos;
   - **Bajar con la voz**: en la música, baja el volumen mientras se habla en otras pistas y lo
-    sube después. Crea fotogramas clave de volumen, así que puedes retocar el resultado.
+    sube después. Crea fotogramas clave de volumen, así que puedes retocar el resultado;
+  - **Reducir ruido** (suave, medio o fuerte): quita el ruido de fondo constante, como un
+    zumbido, un siseo o un ventilador. Astra mide primero el nivel del ruido en las partes
+    más silenciosas y solo limpia lo que queda por debajo, así que la voz no cambia. En un
+    vídeo, el sonido se separa a su propia pista para usar la versión limpia.
 
 Al pie del inspector están las acciones rápidas: **Dividir**, **Separar audio**,
-**Congelar fotograma** (inserta 2 s del fotograma del cabezal como imagen fija) y
-**Dividir por planos** (corta el vídeo en cada cambio de plano).
+**Congelar fotograma** (inserta 2 s del fotograma del cabezal como imagen fija),
+**Dividir por planos** (corta el vídeo en cada cambio de plano) e **Invertir** (el clip se
+reproduce al revés, con su sonido). Invertir y reducir el ruido también están en el menú del
+clip (clic derecho).
+
+Invertir y reducir ruido crean una **copia procesada** del tramo del clip (con hasta 2 s de
+margen a cada lado, para que puedas alargarlo después) y el clip pasa a usarla; el archivo
+original no cambia nunca. Las copias se guardan en la carpeta «*nombre del proyecto* - medios
+procesados», junto al proyecto (si aún no lo has guardado, en la carpeta de datos de Astra), y
+aparecen en la biblioteca. Las de vídeo se guardan en ProRes, con la máxima calidad, y Astra
+prepara su proxy para la vista previa.
 
 Las herramientas automáticas funcionan en tu equipo, sin internet, y se deshacen con un solo Ctrl+Z.
 

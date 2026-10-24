@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { AudioLines, PaintBucket, AudioWaveform, Film, Image as ImageIcon, Scissors, ScissorsLineDashed, Snowflake, SquareSplitVertical, Trash2, Type, Volume2, VolumeX, Wand2 } from "@lucide/vue";
+import { AudioLines, PaintBucket, Rewind, AudioWaveform, Film, Image as ImageIcon, Scissors, ScissorsLineDashed, Snowflake, SquareSplitVertical, Trash2, Type, Volume2, VolumeX, Wand2 } from "@lucide/vue";
 import * as flows from "@/lib/workflows";
 import type { Clip, MediaItem, Track } from "@/lib/types";
 import { clipEnd, fillOf, framesToUs, mediaIdOf, textOf } from "@/lib/timeline";
@@ -15,7 +15,7 @@ import { useProject } from "@/stores/project";
 import PropList from "./PropList.vue";
 import KeyButton from "./KeyButton.vue";
 import { EQ_PRESETS } from "@/lib/audioFx";
-import type { EqPreset } from "@/lib/types";
+import type { DenoiseStrength, EqPreset } from "@/lib/types";
 import { lookOf } from "@/lib/look";
 
 const props = defineProps<{ items: Array<{ track: Track; clip: Clip }> }>();
@@ -201,6 +201,15 @@ const removeSilences = () => single.value && tool(() => flows.removeSilences(sin
 const splitScenes = () => videoClip.value && tool(() => flows.splitScenes(videoClip.value!.id));
 const duckDb = ref(-12);
 const duck = () => single.value && tool(() => flows.duckUnderVoice(single.value!.clip.id, duckDb.value));
+const denoiseStrength = ref<DenoiseStrength>("medium");
+const denoise = () => single.value && tool(() => flows.denoiseClip(single.value!.clip.id, denoiseStrength.value));
+/** Clip de un medio de vídeo o de sonido que se puede invertir. */
+const reversible = computed(() => {
+  const s = single.value;
+  const m = s && mediaOf(s.clip);
+  return !!s && !!m && m.kind !== "image" && !s.clip.freeze;
+});
+const reverse = () => single.value && tool(() => flows.reverseClip(single.value!.clip.id));
 
 const canSplit = computed(() => props.items.some((x) => tl.playhead > x.clip.start && tl.playhead < clipEnd(x.clip)));
 const canSeparate = computed(() =>
@@ -339,6 +348,22 @@ function showInLibrary() {
             <AudioLines :size="14" />Bajar con la voz
           </button>
         </div>
+        <div v-if="single && !single.clip.freeze" class="row-tool">
+          <select v-model="denoiseStrength" class="select" aria-label="Intensidad de la reducción de ruido">
+            <option value="light">Ruido suave</option>
+            <option value="medium">Ruido medio</option>
+            <option value="strong">Ruido fuerte</option>
+          </select>
+          <button
+            type="button"
+            class="btn small"
+            :disabled="busyTool"
+            title="Quita el ruido de fondo constante (zumbido, siseo, ventilador). Crea una copia limpia del sonido; el original no cambia"
+            @click="denoise"
+          >
+            <AudioWaveform :size="14" />Reducir ruido
+          </button>
+        </div>
         <p class="hint faint">Se analiza el sonido en tu equipo. Puedes deshacer el resultado con Ctrl+Z.</p>
       </section>
       <section class="group fades">
@@ -383,6 +408,16 @@ function showInLibrary() {
       </button>
       <button v-if="videoClip" type="button" class="btn small" :disabled="busyTool" title="Divide el clip en cada cambio de plano" @click="splitScenes">
         <Wand2 :size="14" />Dividir por planos
+      </button>
+      <button
+        v-if="reversible"
+        type="button"
+        class="btn small"
+        :disabled="busyTool"
+        title="Reproduce el clip al revés (imagen y sonido). Crea una copia invertida; el original no cambia"
+        @click="reverse"
+      >
+        <Rewind :size="14" />Invertir
       </button>
       <button type="button" class="btn small del" @click="tl.remove(false)"><Trash2 :size="14" />Eliminar</button>
     </section>

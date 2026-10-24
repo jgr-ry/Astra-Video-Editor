@@ -96,6 +96,7 @@ fn dispatch(editor: &Editor, cmd: &str, a: &Value) -> Result<Value, ErrorPayload
         "import_subtitles" => ok(editor.import_subtitles(&arg::<PathBuf>(a, "path")?)),
         "export_subtitles" => ok(editor.export_subtitles(arg(a, "trackId")?, &arg::<PathBuf>(a, "path")?)),
         "normalize_audio" => ok(editor.normalize_audio(arg(a, "clipIds")?, arg(a, "targetLufs")?)),
+        "process_clip" => ok(editor.process_clip(arg(a, "clipId")?, arg(a, "process")?)),
         "duck_under_voice" => ok(editor.duck_under_voice(arg(a, "clipId")?, arg(a, "duckDb")?)),
         "remove_silences" => ok(editor.remove_silences(arg(a, "clipId")?, arg(a, "thresholdDb")?, arg(a, "minSilence")?)),
         "split_scenes" => ok(editor.split_scenes(arg(a, "clipId")?, arg(a, "threshold")?)),

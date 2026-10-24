@@ -1,5 +1,6 @@
 //! Análisis automático con FFmpeg, todo en el equipo: sonoridad (para
-//! normalizar), silencios (para quitarlos) y cambios de plano (para dividir).
+//! normalizar), silencios (para quitarlos), ruido de fondo (para limpiarlo) y
+//! cambios de plano (para dividir).
 
 use crate::cancel::CancelToken;
 use crate::ffmpeg::{run, FfmpegTools};
@@ -81,6 +82,40 @@ pub fn scene_changes(tools: &FfmpegTools, path: &Path, start_us: i64, dur_us: i6
     Ok(parse_scene_times(&String::from_utf8_lossy(&out.stderr)))
 }
 
+/// Nivel del ruido de fondo (dBFS RMS) de un tramo: el de las ventanas de
+/// 100 ms más silenciosas (percentil 10, sin contar el silencio digital).
+pub fn noise_floor(tools: &FfmpegTools, path: &Path, start_us: i64, dur_us: i64, cancel: &CancelToken) -> Result<Option<f64>> {
+    let mut cmd = tools.ffmpeg_cmd();
+    cmd.args(["-hide_banner", "-nostdin"]);
+    let [a, b, c, d] = window_args(start_us, dur_us);
+    cmd.args([a, b]).arg("-i").arg(path).args([c, d]);
+    cmd.args([
+        "-vn",
+        "-sn",
+        "-dn",
+        "-af",
+        "aresample=48000,asetnsamples=n=4800:p=0,astats=metadata=1:reset=1:measure_perchannel=none,ametadata=print:key=lavfi.astats.Overall.RMS_level",
+        "-f",
+        "null",
+        "-",
+    ]);
+    let out = run(&mut cmd, cancel, timeout_for(dur_us))?;
+    Ok(parse_noise_floor(&String::from_utf8_lossy(&out.stderr)))
+}
+
+pub fn parse_noise_floor(stderr: &str) -> Option<f64> {
+    let mut levels: Vec<f64> = stderr
+        .lines()
+        .filter_map(|l| l.split("lavfi.astats.Overall.RMS_level=").nth(1)?.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > -90.0)
+        .collect();
+    if levels.is_empty() {
+        return None;
+    }
+    levels.sort_by(f64::total_cmp);
+    Some(levels[(levels.len() - 1) / 10])
+}
+
 pub fn parse_scene_times(stderr: &str) -> Vec<f64> {
     stderr
         .lines()
@@ -105,5 +140,12 @@ mod tests {
         assert_eq!(parse_silences(sd, 10.0), vec![(1.5, 2.75), (9.1, 10.0)]);
         let sc = "[Parsed_showinfo_2 @ 0x] n:   0 pts:  45045 pts_time:1.5015  duration:1001\n[Parsed_showinfo_2 @ 0x] n:   1 pts: 90090 pts_time:3.003 duration";
         assert_eq!(parse_scene_times(sc), vec![1.5015, 3.003]);
+        let nf: String = [-20.0, -35.5, -36.0, -34.0, -19.0, -21.0, -22.0, -23.0, -24.0, -25.0, -26.0]
+            .iter()
+            .map(|v| format!("[Parsed_ametadata_3 @ 0x] lavfi.astats.Overall.RMS_level={v}\n"))
+            .collect::<String>()
+            + "[Parsed_ametadata_3 @ 0x] lavfi.astats.Overall.RMS_level=-inf\n";
+        assert_eq!(parse_noise_floor(&nf), Some(-35.5), "el percentil 10, sin el silencio digital");
+        assert_eq!(parse_noise_floor("nada"), None);
     }
 }

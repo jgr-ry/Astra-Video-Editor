@@ -8,6 +8,7 @@ use crate::events::{EventSink, Notice, NoticeLevel, ProjectChanged};
 use crate::ffmpeg::{EncoderCatalog, FfmpegTools};
 use crate::jobs::{JobId, JobInfo, JobKind, JobManager};
 use crate::media::assets::{self, CacheDirs};
+use crate::media::process::{self, ClipProcess};
 use crate::media::{probe, relink, scan, Fingerprint, MediaItem, MediaKind, MediaRuntime, PreviewSupport};
 use crate::project::{format, templates, Bin, Collection, Project, ProjectSettings};
 use crate::recent::{RecentProject, RecentStore};
@@ -17,7 +18,7 @@ use crate::session::{ProjectSnapshot, Session};
 use crate::settings::{AppSettings, SettingsStore};
 use crate::timeline::ops::{OpOutcome, TimelineOp};
 use crate::timeline::style::TextSpec;
-use crate::timeline::{self, TimeBase};
+use crate::timeline::{self, TimeBase, TrackKind};
 use crate::{AstraError, Result};
 use chrono::Utc;
 use parking_lot::Mutex;
@@ -113,6 +114,9 @@ pub struct CacheInfo {
     pub path: PathBuf,
     pub bytes: u64,
 }
+
+/// Margen que se procesa antes y después de un clip (para poder alargarlo después).
+const PROCESS_HANDLE_US: i64 = 2_000_000;
 
 struct Shared {
     paths: AppPaths,
@@ -1224,6 +1228,157 @@ impl Editor {
             editor.notice(NoticeLevel::Info, format!("Clip dividido en {} planos", n + 1), None);
             Ok(())
         }))
+    }
+
+    /// Procesa un clip en un archivo nuevo (invertirlo o quitarle el ruido) y
+    /// pone ese archivo como su medio. El original no se toca; deshacer vuelve
+    /// a dejar el clip como estaba.
+    pub fn process_clip(&self, clip_id: Uuid, process: ClipProcess) -> Result<JobId> {
+        self.tools()?;
+        let (clip, track_id, item, tb) = self.clip_source(clip_id)?;
+        if clip.freeze {
+            return Err(AstraError::InvalidInput("Un fotograma congelado no se puede procesar.".into()));
+        }
+        if item.kind == MediaKind::Image {
+            return Err(AstraError::InvalidInput("Las imágenes fijas no se pueden invertir ni limpiar.".into()));
+        }
+        let total_us = item.info.duration.map(|d| (d * 1e6) as i64).ok_or_else(|| AstraError::InvalidInput("No se conoce la duración de este medio.".into()))?;
+        let (targets, separate) = self.with_session(|s| {
+            let tl = &s.project.timeline;
+            let kind = tl.track(track_id).map(|t| t.kind).ok_or_else(|| AstraError::UnknownId(track_id.to_string()))?;
+            // Los vinculados con el mismo tramo del mismo medio cambian a la vez.
+            let same = |c: &timeline::Clip| c.media_id() == clip.media_id() && c.source_in_us == clip.source_in_us && c.duration == clip.duration && c.speed == clip.speed && !c.freeze;
+            let linked: Vec<(TrackKind, Uuid)> = tl
+                .linked_ids(clip.id)
+                .into_iter()
+                .filter_map(|id| tl.find_clip(id).filter(|(_, c)| same(c)).map(|(t, c)| (t.kind, c.id)))
+                .collect();
+            Ok(match process {
+                ClipProcess::Reverse => (linked.iter().map(|(_, id)| *id).collect::<Vec<_>>(), false),
+                ClipProcess::Denoise { .. } => {
+                    if item.info.audio.is_none() {
+                        return Err(AstraError::InvalidInput("Este clip no tiene sonido.".into()));
+                    }
+                    match kind {
+                        TrackKind::Audio => (vec![clip.id], false),
+                        // El sonido de un vídeo se separa para sustituirlo por el limpio.
+                        TrackKind::Video if !clip.audio_detached => (vec![clip.id], true),
+                        TrackKind::Video => {
+                            let audio: Vec<Uuid> = linked.iter().filter(|(k, _)| *k == TrackKind::Audio).map(|(_, id)| *id).collect();
+                            if audio.is_empty() {
+                                return Err(AstraError::InvalidInput("El sonido de este vídeo está separado: limpia el clip de sonido.".into()));
+                            }
+                            (audio, false)
+                        }
+                    }
+                }
+            })
+        })?;
+        // Se procesa también un poco antes y después (hasta 2 s) para poder alargar el clip.
+        let adv = clip.source_advance(tb, clip.duration);
+        let pre = clip.source_in_us.clamp(0, PROCESS_HANDLE_US);
+        let post = (total_us - (clip.source_in_us + adv)).clamp(0, PROCESS_HANDLE_US);
+        let reverse = matches!(process, ClipProcess::Reverse);
+        let has_video = reverse && item.kind == MediaKind::Video;
+        let has_audio = item.info.audio.is_some();
+        let dest = self.processed_path(&item, process, has_video)?;
+        let (verb, label) = match process {
+            ClipProcess::Reverse => ("Invirtiendo", "Invertir clip"),
+            ClipProcess::Denoise { .. } => ("Limpiando el sonido de", "Reducir ruido"),
+        };
+        let editor = self.clone();
+        Ok(self.0.jobs.spawn(JobKind::Analyze, format!("{verb} {}", item.name), None, move |ctx| {
+            let tools = editor.tools()?;
+            let vi = item.info.video.as_ref();
+            let span = process::Span {
+                path: &item.path,
+                start_us: clip.source_in_us - pre,
+                dur_us: adv + pre + post,
+                has_video,
+                has_audio,
+                fps: vi.and_then(|v| v.frame_rate.or(v.nominal_frame_rate)).map_or(30.0, |r| r.as_f64()),
+                size: vi.map_or((1920, 1080), |v| v.display_size()),
+            };
+            match process {
+                ClipProcess::Reverse => process::reverse(tools, &span, &dest, &ctx.cancel, |f| ctx.progress(Some(f * 0.95), None))?,
+                ClipProcess::Denoise { strength } => process::denoise(tools, &span, strength, &dest, &ctx.cancel, |f| ctx.progress(Some(f * 0.95), None))?,
+            }
+            let probed = probe::probe(tools, &dest, &ctx.cancel)?;
+            let new_total = probed.info.duration.map_or(0, |d| (d * 1e6) as i64);
+            // Al invertir, lo que iba después del clip queda delante.
+            let wanted_in = if reverse { post } else { pre };
+            let source_in_us = wanted_in.min(new_total - adv).max(0);
+            let new_item = MediaItem {
+                id: Uuid::new_v4(),
+                name: display_name(&dest),
+                path: dest.clone(),
+                relative_path: None,
+                kind: probed.kind,
+                fingerprint: Fingerprint::compute(&dest)?,
+                info: probed.info,
+                bin_id: item.bin_id,
+                favorite: false,
+                imported_at: Utc::now(),
+            };
+            let new_id = new_item.id;
+            if !editor.clip_unchanged(&clip, track_id) {
+                return Ok(());
+            }
+            let cache = editor.0.cache.clone();
+            let rev = editor.with_session(|s| {
+                s.mutate(label, None, |p| {
+                    // En la misma carpeta que el original (si sigue existiendo).
+                    let bin_id = new_item.bin_id.filter(|b| p.bin(*b).is_some());
+                    p.media.push(MediaItem { bin_id, ..new_item.clone() });
+                    let media = timeline::media_lookup(&p.media);
+                    let octx = timeline::ops::Ctx { media: &media, tb: TimeBase::new(p.settings.frame_rate) };
+                    let mut targets = targets.clone();
+                    if separate {
+                        let out = timeline::ops::apply(&mut p.timeline, TimelineOp::SeparateAudio { clip_ids: vec![clip.id] }, &octx)?;
+                        targets = out.selection;
+                    }
+                    let items = targets.iter().map(|id| timeline::ops::SourceSwap { clip_id: *id, media_id: new_id, source_in_us }).collect();
+                    timeline::ops::apply(&mut p.timeline, TimelineOp::ReplaceSource { items, label: Some(label.into()) }, &octx)?;
+                    Ok(())
+                })?;
+                s.refresh_media_runtime(new_id, &cache);
+                Ok(s.revision())
+            })?;
+            editor.emit_changed(rev);
+            editor.schedule_assets(new_id);
+            ctx.progress(Some(1.0), None);
+            Ok(())
+        }))
+    }
+
+    /// Dónde se guarda un medio procesado: junto al proyecto si ya está guardado
+    /// (en «<proyecto> - medios procesados») y, si no, en los datos de la aplicación.
+    /// Nunca sustituye un archivo existente.
+    fn processed_path(&self, item: &MediaItem, process: ClipProcess, has_video: bool) -> Result<PathBuf> {
+        let dir = self.with_session(|s| {
+            Ok(match &s.path {
+                Some(p) => {
+                    let stem = p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Proyecto".into());
+                    p.parent().unwrap_or(Path::new(".")).join(format!("{stem} - medios procesados"))
+                }
+                None => self.0.paths.data_dir.join("medios procesados").join(s.project.id.to_string()),
+            })
+        })?;
+        std::fs::create_dir_all(&dir)?;
+        let stem = item.path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "clip".into());
+        let tag = match process {
+            ClipProcess::Reverse => "invertido",
+            ClipProcess::Denoise { .. } => "sin ruido",
+        };
+        let ext = process::output_extension(has_video);
+        for n in 1..1000 {
+            let name = if n == 1 { format!("{stem} ({tag}).{ext}") } else { format!("{stem} ({tag} {n}).{ext}") };
+            let path = dir.join(name);
+            if !path.exists() {
+                return Ok(path);
+            }
+        }
+        Err(AstraError::InvalidInput("Hay demasiados archivos procesados de este medio.".into()))
     }
 
     // -----------------------------------------------------------------------

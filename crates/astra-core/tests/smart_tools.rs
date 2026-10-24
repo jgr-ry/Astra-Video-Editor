@@ -1,10 +1,11 @@
 //! Herramientas automáticas y avanzadas con medios reales: normalizar volumen,
-//! quitar silencios, dividir por planos, subtítulos, congelar fotograma y
-//! capturar un fotograma.
+//! quitar silencios, dividir por planos, subtítulos, congelar fotograma,
+//! capturar un fotograma, invertir y reducir ruido.
 
 mod common;
 
 use astra_core::jobs::{JobId, JobState};
+use astra_core::media::process::{ClipProcess, DenoiseStrength};
 use astra_core::project::ProjectSettings;
 use astra_core::render::presets::{ExportFormat, Quality};
 use astra_core::render::ExportSettings;
@@ -160,3 +161,182 @@ fn ducking_lowers_the_music_while_someone_speaks() {
     let alone = add(&env2, ids2[0], 0);
     assert!(env2.editor.duck_under_voice(alone, -12.0).is_err());
 }
+
+/// Brillo medio (0–255, en RGB) de un fotograma de un archivo.
+fn luma(path: &std::path::Path, n: usize) -> f64 {
+    let px = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-vf", &format!("select=eq(n\\,{n})"), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        .output()
+        .unwrap()
+        .stdout;
+    assert!(!px.is_empty(), "no hay fotograma {n}");
+    px.iter().map(|v| *v as f64).sum::<f64>() / px.len() as f64
+}
+
+/// Nivel RMS (dBFS) de un tramo del sonido de un archivo.
+fn rms_db(path: &std::path::Path, from: f64, to: f64) -> f64 {
+    let out = Command::new("ffmpeg")
+        .args(["-v", "info", "-i"])
+        .arg(path)
+        .args(["-vn", "-af", &format!("atrim={from}:{to},astats=measure_perchannel=none"), "-f", "null", "-"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    let line = text.lines().find(|l| l.contains("RMS level dB")).expect("astats");
+    let v = line.rsplit(':').next().unwrap().trim();
+    if v == "-inf" {
+        -150.0
+    } else {
+        v.parse().unwrap()
+    }
+}
+
+fn export_all(env: &TestEnv, name: &str) -> std::path::PathBuf {
+    let out = env.workdir("out").join(name);
+    let s = ExportSettings { path: out.clone(), format: ExportFormat::Mp4H264, width: 320, height: 180, quality: Quality::High, encoder: None, hardware: false, range: None };
+    let started = env.editor.export(s).unwrap();
+    finish(env, started.job_id);
+    started.path
+}
+
+#[test]
+fn reverse_plays_the_clip_backwards_without_touching_the_original() {
+    let (env, ids) = setup(&["ramp_3s.mov"]);
+    let original = env.editor.snapshot().unwrap().project.media[0].clone();
+    let before = std::fs::read(&original.path).unwrap();
+    // Del segundo 0,5 al 2,5 (con medio segundo de margen a cada lado).
+    let clip = env
+        .editor
+        .timeline_edit(TimelineOp::AddClips { items: vec![NewClip { media_id: ids[0], track_id: None, start: Some(0), source_in_us: Some(500_000), duration: Some(60) }], mode: PlaceMode::Overwrite })
+        .unwrap()
+        .outcome
+        .selection[0];
+    let job = env.editor.process_clip(clip, ClipProcess::Reverse).unwrap();
+    finish(&env, job);
+    let snap = env.editor.snapshot().unwrap();
+    assert_eq!(snap.undo_label.as_deref(), Some("Invertir clip"));
+    let c = snap.project.timeline.find_clip(clip).unwrap().1.clone();
+    let m = snap.project.media.iter().find(|m| Some(m.id) == c.media_id()).unwrap();
+    assert_ne!(m.id, ids[0], "el clip usa el archivo invertido");
+    assert!(m.path.file_name().unwrap().to_string_lossy().contains("(invertido)"));
+    assert!(m.path.starts_with(env.root.path().join("data")), "sin guardar, va a los datos de la aplicación: {:?}", m.path);
+    // 3 s de origen = 2 s del clip + 0,5 s de margen a cada lado.
+    assert!((m.info.duration.unwrap() - 3.0).abs() < 0.05, "{:?}", m.info.duration);
+    assert!((c.source_in_us - 500_000).abs() < 40_000, "{}", c.source_in_us);
+    assert_eq!((c.start, c.duration), (0, 60), "no se mueve nada en la línea de tiempo");
+    // El original sigue igual.
+    assert_eq!(std::fs::read(&original.path).unwrap(), before);
+
+    // Exportado: empieza claro (fotograma 74 del original) y acaba oscuro (fotograma 15).
+    let out = export_all(&env, "invertido.mp4");
+    let (first, last) = (luma(&out, 0), luma(&out, 59));
+    let (want_first, want_last) = (luma(&original.path, 74), luma(&original.path, 15));
+    assert!((first - want_first).abs() < 3.5, "primer fotograma {first} (original {want_first})");
+    assert!((last - want_last).abs() < 3.5, "último fotograma {last} (original {want_last})");
+    for n in [10usize, 30, 50] {
+        assert!(luma(&out, n) > luma(&out, n + 5), "baja de brillo en el fotograma {n}");
+    }
+    // El tono (2–2,5 s del original) suena ahora al principio.
+    assert!(rms_db(&out, 0.05, 0.45) > -12.0, "tono al principio");
+    assert!(rms_db(&out, 0.6, 1.9) < -50.0, "silencio después");
+
+    // Deshacer devuelve el clip a su medio original.
+    env.editor.undo().unwrap();
+    let snap = env.editor.snapshot().unwrap();
+    let c = snap.project.timeline.find_clip(clip).unwrap().1;
+    assert_eq!((c.media_id(), c.source_in_us), (Some(ids[0]), 500_000));
+    assert_eq!(snap.project.media.len(), 1);
+}
+
+#[test]
+fn denoise_cleans_the_hiss_and_keeps_the_tone() {
+    let (env, ids) = setup(&["noisy_tone.wav"]);
+    let clip = add(&env, ids[0], 0);
+    let job = env.editor.process_clip(clip, ClipProcess::Denoise { strength: DenoiseStrength::Medium }).unwrap();
+    finish(&env, job);
+    let snap = env.editor.snapshot().unwrap();
+    assert_eq!(snap.undo_label.as_deref(), Some("Reducir ruido"));
+    let c = snap.project.timeline.find_clip(clip).unwrap().1;
+    let src = &snap.project.media.iter().find(|m| m.id == ids[0]).unwrap().path;
+    let clean = &snap.project.media.iter().find(|m| Some(m.id) == c.media_id()).unwrap().path;
+    assert!(clean.to_string_lossy().ends_with("(sin ruido).wav"), "{clean:?}");
+    let (hiss_before, hiss_after) = (rms_db(src, 1.5, 2.9), rms_db(clean, 1.5, 2.9));
+    assert!(hiss_after < hiss_before - 12.0, "siseo {hiss_before:.1} → {hiss_after:.1} dB");
+    let (tone_before, tone_after) = (rms_db(src, 0.1, 0.9), rms_db(clean, 0.1, 0.9));
+    assert!((tone_after - tone_before).abs() < 1.0, "tono {tone_before:.1} → {tone_after:.1} dB");
+}
+
+#[test]
+fn denoise_on_a_video_separates_its_sound_first() {
+    // Opus empieza unos milisegundos antes de cero: la copia limpia debe durar lo mismo.
+    let (env, ids) = setup(&["vp9_360p25.webm"]);
+    let clip = add(&env, ids[0], 0);
+    let job = env.editor.process_clip(clip, ClipProcess::Denoise { strength: DenoiseStrength::Light }).unwrap();
+    finish(&env, job);
+    let snap = env.editor.snapshot().unwrap();
+    let tl = &snap.project.timeline;
+    let (vt, v) = tl.find_clip(clip).unwrap();
+    assert_eq!(vt.kind, TrackKind::Video);
+    assert!(v.audio_detached, "el vídeo ya no suena por sí mismo");
+    assert_eq!(v.media_id(), Some(ids[0]), "la imagen sigue siendo la original");
+    let linked = tl.linked_ids(clip);
+    let audio = linked.iter().filter_map(|id| tl.find_clip(*id)).find(|(t, _)| t.kind == TrackKind::Audio).expect("clip de sonido").1;
+    assert_ne!(audio.media_id(), Some(ids[0]));
+    assert_eq!((audio.start, audio.duration), (v.start, v.duration));
+    // Un solo paso de deshacer lo devuelve todo.
+    env.editor.undo().unwrap();
+    let snap = env.editor.snapshot().unwrap();
+    assert_eq!(snap.project.timeline.clips().count(), 1);
+    assert!(!snap.project.timeline.find_clip(clip).unwrap().1.audio_detached);
+    // Imágenes y textos no se procesan.
+    let (env2, ids2) = setup(&["still.png"]);
+    let still = add(&env2, ids2[0], 0);
+    assert!(env2.editor.process_clip(still, ClipProcess::Reverse).is_err());
+}
+
+#[test]
+fn reverse_joins_its_chunks_without_losing_or_repeating_frames() {
+    let env = TestEnv::new();
+    let src = copy_fixtures(&["ramp_3s.mov"], &env.workdir("media")).remove(0);
+    let dest = env.workdir("out").join("al-reves.mov");
+    // Como si fuera 8K: trozos de 8 fotogramas (12 trozos para 90).
+    let span = astra_core::media::process::Span { path: &src, start_us: 0, dur_us: 3_000_000, has_video: true, has_audio: true, fps: 30.0, size: (7680, 4320) };
+    astra_core::media::process::reverse(&common::tools(), &span, &dest, &astra_core::cancel::CancelToken::new(), |_| {}).unwrap();
+    let count = Command::new("ffprobe")
+        .args(["-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0"])
+        .arg(&dest)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&count.stdout).trim(), "90");
+    // Igual que invertirlo de una sola vez (fotograma a fotograma, también en las uniones).
+    let reference = env.workdir("ref").join("referencia.mov");
+    let ok = Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(&src)
+        .args(["-map", "0:v:0", "-vf", "reverse", "-c:v", "prores_ks", "-profile:v", "2", "-pix_fmt", "yuv422p10le"])
+        .arg(&reference)
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let means = |p: &std::path::Path| -> Vec<f64> {
+        let px = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(p)
+            .args(["-vf", "scale=8:8:flags=area", "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "gray", "-"])
+            .output()
+            .unwrap()
+            .stdout;
+        px.chunks(64).map(|c| c.iter().map(|v| *v as f64).sum::<f64>() / 64.0).collect()
+    };
+    let (got, want) = (means(&dest), means(&reference));
+    assert_eq!(got.len(), want.len());
+    for (n, (g, w)) in got.iter().zip(&want).enumerate() {
+        assert!((g - w).abs() < 1.0, "fotograma {n}: {g} (de una vez: {w})");
+    }
+    // No quedan archivos de trabajo.
+    let left: Vec<_> = std::fs::read_dir(dest.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, vec![std::ffi::OsString::from("al-reves.mov")]);
+}
+

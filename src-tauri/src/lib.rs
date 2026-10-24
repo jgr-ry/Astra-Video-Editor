@@ -142,6 +142,7 @@ pub fn run() {
             commands::normalize_audio,
             commands::remove_silences,
             commands::duck_under_voice,
+            commands::process_clip,
             commands::split_scenes,
             commands::capture_frame,
             commands::export_check,

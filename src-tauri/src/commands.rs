@@ -290,6 +290,11 @@ pub fn duck_under_voice(state: State<AppState>, clip_id: Uuid, duck_db: f64) -> 
 }
 
 #[tauri::command]
+pub fn process_clip(state: State<AppState>, clip_id: Uuid, process: astra_core::media::process::ClipProcess) -> CmdResult<JobId> {
+    state.editor.process_clip(clip_id, process).map_err(err)
+}
+
+#[tauri::command]
 pub fn split_scenes(state: State<AppState>, clip_id: Uuid, threshold: f64) -> CmdResult<JobId> {
     state.editor.split_scenes(clip_id, threshold).map_err(err)
 }

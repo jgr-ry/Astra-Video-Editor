@@ -73,10 +73,12 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
   **medidor de nivel** de audio en el monitor.
 - **Subtítulos**: importar SRT o WebVTT como textos editables y exportarlos como SRT.
 - **Herramientas automáticas** (todo en el equipo, con FFmpeg): normalizar el volumen a
-  una sonoridad objetivo (EBU R128), quitar silencios cerrando los huecos y dividir un
-  vídeo por cambios de plano. Cada una se deshace en un paso.
+  una sonoridad objetivo (EBU R128), quitar silencios cerrando los huecos, dividir un
+  vídeo por cambios de plano, **reducir el ruido** de fondo (midiendo antes el nivel del
+  ruido) e **invertir** un clip (imagen y sonido). Cada una se deshace en un paso; las dos
+  últimas crean una copia procesada y nunca tocan el original.
 - La vista previa y la exportación usan las mismas fórmulas, comprobadas con pruebas.
-- **Inspector del clip** con pestañas Texto, Vídeo, Color y Audio.
+- **Inspector del clip** con pestañas Texto, Fondo, Vídeo, Color y Audio.
 - **Exportación** con destinos de un clic (YouTube, redes sociales, WhatsApp o correo,
   seguir editando, solo audio): MP4 (H.264 o HEVC), WebM (VP9), MOV (ProRes 422) y solo audio (M4A,
   MP3, WAV); resoluciones con la proporción del proyecto, tres niveles de calidad,

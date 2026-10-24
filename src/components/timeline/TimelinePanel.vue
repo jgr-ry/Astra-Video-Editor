@@ -267,6 +267,17 @@ function clipMenu(e: MouseEvent, clip: Clip) {
     { id: "scenes", label: "Dividir por cambios de plano", disabled: m?.kind !== "video" || !!clip.freeze, run: () => void flows.splitScenes(clip.id) },
     { id: "silence", label: "Quitar silencios", disabled: !m?.info.audio || !!clip.freeze, run: () => void flows.removeSilences(clip.id) },
     { id: "normalize", label: "Normalizar volumen", disabled: !m?.info.audio, run: () => void flows.normalizeAudio(ids, -16) },
+    {
+      id: "denoise",
+      label: "Reducir ruido",
+      disabled: !single || !m?.info.audio || !!clip.freeze,
+      children: [
+        { id: "light", label: "Suave", run: () => void flows.denoiseClip(clip.id, "light") },
+        { id: "medium", label: "Media", run: () => void flows.denoiseClip(clip.id, "medium") },
+        { id: "strong", label: "Fuerte", run: () => void flows.denoiseClip(clip.id, "strong") },
+      ],
+    },
+    { id: "reverse", label: "Invertir clip", disabled: !single || !m || m.kind === "image" || !!clip.freeze, run: () => void flows.reverseClip(clip.id) },
     { id: "enable", label: allEnabled ? "Desactivar clip" : "Activar clip", run: () => void tl.edit({ op: "setClipProps", clipIds: ids, enabled: !allEnabled }) },
     { id: "reveal", label: "Mostrar en la biblioteca", separatorBefore: true, disabled: !m, run: () => m && revealInLibrary(m.id) },
     { id: "del", label: "Eliminar", shortcut: "Supr", danger: true, separatorBefore: true, run: () => void tl.remove(false) },

@@ -165,4 +165,9 @@ En `%LOCALAPPDATA%\com.jgr-ry.astra-video-editor\cache\media-cache\`:
 | `waveforms/<hash>.awf` | Forma de onda: `AWF1`, u32 picos/s (LE), u64 número de picos (LE), pares (mín, máx) en i8 |
 | `proxies/<hash>.mp4\|webm\|m4a\|png` | Copia ligera para previsualizar (máx. 720 p) |
 
+Los **medios procesados** (clips invertidos o sin ruido) no son recursos derivados: son
+medios del proyecto, en la carpeta `<proyecto> - medios procesados` junto al archivo
+`.astra` (o en `%LOCALAPPDATA%\…\medios procesados\<id del proyecto>\` si el proyecto
+aún no se ha guardado). «Recopilar medios» los copia como cualquier otro.
+
 Las copias de recuperación están en `%LOCALAPPDATA%\…\recovery\<id>.astra` con su ficha `<id>.json`.

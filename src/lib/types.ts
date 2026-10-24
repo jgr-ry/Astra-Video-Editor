@@ -525,6 +525,10 @@ export interface CacheInfo {
   bytes: number;
 }
 
+export type DenoiseStrength = "light" | "medium" | "strong";
+/** Procesado de un clip en un archivo nuevo (el original no se toca). */
+export type ClipProcess = { kind: "reverse" } | { kind: "denoise"; strength: DenoiseStrength };
+
 export type JobKind = "import" | "thumbnail" | "waveform" | "filmstrip" | "proxy" | "collect" | "relink" | "export" | "analyze";
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 

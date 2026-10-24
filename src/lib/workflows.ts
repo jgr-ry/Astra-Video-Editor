@@ -6,7 +6,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, AstraError } from "./api";
 import { formatRelative } from "./format";
 import { AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "./extensions";
-import type { ProjectSettings, RecoveryInfo, Uuid } from "./types";
+import type { DenoiseStrength, ProjectSettings, RecoveryInfo, Uuid } from "./types";
 import { useApp } from "@/stores/app";
 import { useDialogs } from "@/stores/dialogs";
 import { useJobs } from "@/stores/jobs";
@@ -412,4 +412,7 @@ async function runTool(start: () => Promise<Uuid>, title: string): Promise<void>
 export const normalizeAudio = (clipIds: Uuid[], targetLufs: number) => runTool(() => api.normalizeAudio(clipIds, targetLufs), "No se pudo normalizar el volumen");
 export const removeSilences = (clipId: Uuid, thresholdDb = -38, minSilence = 0.6) => runTool(() => api.removeSilences(clipId, thresholdDb, minSilence), "No se pudieron quitar los silencios");
 export const duckUnderVoice = (clipId: Uuid, duckDb = -12) => runTool(() => api.duckUnderVoice(clipId, duckDb), "No se pudo bajar el volumen con la voz");
+export const reverseClip = (clipId: Uuid) => runTool(() => api.processClip(clipId, { kind: "reverse" }), "No se pudo invertir el clip");
+export const denoiseClip = (clipId: Uuid, strength: DenoiseStrength = "medium") =>
+  runTool(() => api.processClip(clipId, { kind: "denoise", strength }), "No se pudo reducir el ruido");
 export const splitScenes = (clipId: Uuid, threshold = 0.3) => runTool(() => api.splitScenes(clipId, threshold), "No se pudieron detectar los planos");

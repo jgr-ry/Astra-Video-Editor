@@ -52,6 +52,14 @@ recursos derivados en la caché, nombrados por la huella del archivo
 (XXH3-128 del tamaño + primer y último MiB). Se comparten entre proyectos y se pueden
 borrar sin perder nada.
 
+**Procesar en su sitio.** Lo que la vista previa no puede imitar en tiempo real (invertir,
+reducir ruido) se procesa con FFmpeg en un archivo nuevo (`media/process.rs`): ProRes 422 +
+PCM si hay imagen, WAV si no, con 2 s de margen a cada lado del clip. Ese archivo se añade a
+la biblioteca y el clip lo usa (`TimelineOp::ReplaceSource`), todo en un solo paso de
+deshacer; así la vista previa y la exportación siguen leyendo exactamente lo mismo. Al
+invertir, la imagen se procesa por trozos (como mucho unos 400 MB de fotogramas en memoria)
+que se unen en orden inverso sin recodificar.
+
 **Deshacer por instantáneas.** Cada cambio guarda una copia del proyecto anterior
 (máx. 100 pasos), de modo que deshacer restaura exactamente el estado previo. Los
 cambios de una importación se agrupan en un solo paso. Cada edición de la línea de tiempo

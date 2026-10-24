@@ -3,6 +3,7 @@
 pub mod assets;
 pub mod fingerprint;
 pub mod probe;
+pub mod process;
 pub mod relink;
 pub mod scan;
 pub mod support;
