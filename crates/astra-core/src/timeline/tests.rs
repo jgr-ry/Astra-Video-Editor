@@ -567,3 +567,52 @@ fn replace_source_swaps_the_medium_without_moving_anything() {
     fx.ok(TimelineOp::UpdateTrack { track_id: v1, name: None, locked: Some(false), hidden: None, muted: None, height: None, volume: None, solo: None });
     fx.ok(swap(v, fx.video4, 0));
 }
+
+#[test]
+fn speed_curves_keep_the_content_in_place_when_editing() {
+    use super::speed::{SpeedCurve, SpeedPreset};
+    let mut fx = Fx::new();
+    let tb = TimeBase::new(FPS30);
+    // Margen para alargar con curva (lo mismo comprueba src/lib/speed.test.ts).
+    let id = fx.add_trimmed(fx.video10, 0, 90, 400_000);
+    let mut probe = fx.tl.find_clip(id).unwrap().1.clone();
+    fx.ok(TimelineOp::DeleteClips { clip_ids: vec![id], ripple: false });
+    probe.speed_curve = Some(SpeedCurve::new(SpeedPreset::SpeedUp));
+    assert_eq!((probe.room_before(tb), probe.room_after(tb, 5_000_000)), (36, 28));
+    // La inversa: en qué fotograma se ve cada punto del medio.
+    for local in [-10.0, 0.0, 17.25, 60.0, 95.0] {
+        let us = probe.source_at(tb, local) - probe.source_in_us as f64;
+        assert!((probe.local_at_source(tb, us) - local).abs() < 1e-6, "{local}");
+    }
+    let v = fx.add_trimmed(fx.video10, 0, 120, 1_000_000);
+    fx.ok(TimelineOp::SetSpeedCurve { clip_ids: vec![v], preset: Some(SpeedPreset::Hero) });
+    let whole = fx.tl.find_clip(v).unwrap().1.clone();
+    // El tramo de medio no cambia (la curva tiene media 1).
+    assert_eq!(whole.source_at(tb, 120.0).round() as i64, 1_000_000 + 4_000_000);
+    // Al dividir, cada parte sigue mostrando exactamente lo mismo en cada fotograma.
+    let right = fx.ok(TimelineOp::Split { frame: 50, clip_ids: Some(vec![v]) }).selection;
+    let r = fx.tl.find_clip(right[0]).unwrap().1.clone();
+    let l = fx.tl.find_clip(v).unwrap().1.clone();
+    for f in [0.0, 13.0, 49.0] {
+        assert!((l.source_at(tb, f) - whole.source_at(tb, f)).abs() < 2.0, "izquierda en {f}");
+    }
+    for f in [50.0, 77.0, 119.0] {
+        assert!((r.source_at(tb, f - 50.0) - whole.source_at(tb, f)).abs() < 2.0, "derecha en {f}");
+    }
+    // Recortar el final de la derecha y volver a alargarlo recupera la misma curva.
+    fx.ok(TimelineOp::TrimClip { clip_id: r.id, edge: Edge::End, frame: 100, ripple: false });
+    fx.ok(TimelineOp::TrimClip { clip_id: r.id, edge: Edge::End, frame: 120, ripple: false });
+    let r2 = fx.tl.find_clip(r.id).unwrap().1;
+    assert!((r2.source_at(tb, 69.0) - whole.source_at(tb, 119.0)).abs() < 2.0);
+    // Congelar toma el fotograma que se ve con la curva.
+    let still = fx.ok(TimelineOp::FreezeFrame { clip_id: l.id, frame: 30, duration: 15 }).selection[0];
+    let s = fx.tl.find_clip(still).unwrap().1;
+    assert!((s.source_in_us as f64 - whole.source_at(tb, 30.0)).abs() < 2.0 && s.speed_curve.is_none());
+    // Una curva que dejaría el clip demasiado rápido no se acepta.
+    let fast = fx.add(fx.audio20, 300, PlaceMode::Overwrite);
+    fx.ok(TimelineOp::SetSpeed { clip_ids: vec![fast], speed: 16.0 });
+    assert!(fx.run(TimelineOp::SetSpeedCurve { clip_ids: vec![fast], preset: Some(SpeedPreset::FlashIn) }).is_err());
+    // Quitar la curva deja la velocidad media.
+    fx.ok(TimelineOp::SetSpeedCurve { clip_ids: vec![v], preset: None });
+    assert!(fx.tl.find_clip(v).unwrap().1.speed_curve.is_none());
+}

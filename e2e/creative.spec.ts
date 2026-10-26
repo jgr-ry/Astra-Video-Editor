@@ -126,6 +126,31 @@ test("filtros, transformación en el monitor y velocidad", async ({ page }) => {
   await page.screenshot({ path: resolve(SHOTS, "creative-effects.png") });
 });
 
+test("curvas de velocidad: elegir una, verla y quitarla", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  const clip = page.locator(".row.video .clip").first();
+  await clip.click();
+  const inspector = page.locator(".inspector");
+  await inspector.getByRole("tab", { name: "Vídeo" }).click();
+  await expect(inspector.locator(".curves .curve")).toHaveCount(8);
+  await inspector.locator(".curves .curve", { hasText: "Bala" }).click();
+  await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.speedCurve?.preset).toBe("bullet");
+  // La duración no cambia (la media sigue siendo la misma) y el clip lleva su icono.
+  expect((await videoTracks())[0]!.clips[0]!.duration).toBe(120);
+  await expect(clip.locator('[aria-label="Curva de velocidad"]')).toBeVisible();
+  await expect(inspector.locator(".curve-now svg")).toBeVisible();
+  await expect(inspector.locator(".curve-now .hint")).toContainText("El tono sube y baja");
+  // En el centro va casi parado: el vídeo del programa se reproduce muy despacio.
+  await seekInto(page, clip);
+  const video = page.locator(".program video").first();
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.playbackRate)).toBeLessThan(0.5);
+  expect(await video.evaluate((v: HTMLVideoElement) => v.preservesPitch)).toBe(false);
+  await page.screenshot({ path: resolve(SHOTS, "speed-curve.png") });
+  await inspector.getByRole("button", { name: "Quitar" }).click();
+  await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.speedCurve ?? null).toBeNull();
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.playbackRate)).toBe(1);
+});
+
 test("transiciones con forma y desenfoque en el monitor", async ({ page }) => {
   await addWithPlus(page, "Plano VP9.webm");
   await addWithPlus(page, "Vertical VP9.webm");

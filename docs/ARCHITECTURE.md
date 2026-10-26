@@ -133,6 +133,19 @@ contenido respecto al inicio del clip (recortar por delante, rodar, dividir, vel
 cambio de frecuencia) desplazan o reescalan las claves. La exportación decodifica a la mayor
 escala animada (hasta 2,5×) para que un zoom no pierda nitidez.
 
+**Curvas de velocidad.** `timeline/speed.rs` (y `lib/speed.ts`, con valores de referencia
+compartidos) define cada curva como una velocidad relativa en tramos rectos con media 1.
+`Clip.speed_curve` guarda la curva y la ventana `[from, to]` que ocupa el clip; `speed` es la
+media, así que el tramo de medio sigue siendo `duración × speed`. `Clip::source_at` da el
+momento del medio en cada fotograma (con decimales) y `Clip::reshape` recorta un clip
+conservando el contenido: al dividir o recortar, cada parte se queda con su ventana y su
+nueva media. Al exportar, el vídeo se decodifica entero a la frecuencia del medio y se elige,
+fotograma a fotograma, el que se ve en el centro del fotograma de salida (lo mismo que hace el
+`<video>` de la vista previa); el sonido pasa por un cambio de velocidad variable con
+interpolación lineal (`Varispeed`), que cambia el tono igual que `preservesPitch = false`.
+La ecualización se aplica antes de cambiar la velocidad (en la vista previa, después), una
+diferencia pequeña que se acepta para no decodificar dos veces.
+
 **Fusión y croma.** Los modos de fusión siguen las fórmulas de Compositing and Blending (lo
 que hace `mix-blend-mode` en la vista previa). La clave de color es un «keyer» de diferencia
 de color: `score = w · rgb` (1 en el color clave, 0 en los grises), alfa por rampa y

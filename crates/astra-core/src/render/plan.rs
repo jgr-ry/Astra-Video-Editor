@@ -10,8 +10,9 @@
 
 use crate::media::{MediaItem, MediaKind};
 use crate::project::Project;
+use crate::timeline::speed::SpeedCurve;
 use crate::timeline::style::{Look, TextSpec, TransitionKind};
-use crate::timeline::{Frame, TimeBase, TrackKind};
+use crate::timeline::{Clip, Frame, TimeBase, TrackKind};
 use crate::{AstraError, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -59,6 +60,31 @@ impl TransitionWindow {
     }
 }
 
+/// Tiempos de un clip con curva de velocidad: qué momento del medio toca en cada
+/// fotograma (la misma fórmula que la línea de tiempo y la vista previa).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CurveTiming {
+    pub curve: SpeedCurve,
+    pub tb: TimeBase,
+    pub source_in_us: i64,
+    pub duration: Frame,
+    pub speed: f64,
+    /// Inicio del clip relativo al inicio del tramo (fotogramas; puede ser negativo).
+    pub clip_offset: Frame,
+}
+
+impl CurveTiming {
+    fn of(clip: &Clip, tb: TimeBase, clip_offset: Frame) -> Option<Self> {
+        let curve = clip.speed_curve?;
+        (!clip.freeze && clip.duration > 0).then_some(Self { curve, tb, source_in_us: clip.source_in_us, duration: clip.duration, speed: clip.speed, clip_offset })
+    }
+
+    /// Momento del medio (µs) en el fotograma `n` del tramo (con decimales).
+    pub fn source_us(&self, n: f64) -> f64 {
+        crate::timeline::speed::source_us(&self.curve, self.tb, self.source_in_us, self.duration, self.speed, n - self.clip_offset as f64)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct VideoSegment {
     pub clip_id: Uuid,
@@ -83,6 +109,10 @@ pub struct VideoSegment {
     pub tr_out: Option<TransitionWindow>,
     /// LUT 3D del clip (archivo e intensidad).
     pub lut: Option<(PathBuf, f64)>,
+    /// Curva de velocidad: los fotogramas se eligen uno a uno (sin `speed` fijo).
+    pub curve: Option<CurveTiming>,
+    /// Fotogramas por segundo del medio (para decodificarlo entero con curva).
+    pub source_fps: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -108,6 +138,8 @@ pub struct AudioSegment {
     pub track_gain: f64,
     /// Ecualización del clip.
     pub eq: crate::timeline::style::EqPreset,
+    /// Curva de velocidad: el sonido se acelera y frena con ella (cambia el tono).
+    pub curve: Option<CurveTiming>,
     /// Fundidos cruzados con el clip anterior y el siguiente (pistas de audio):
     /// `(inicio, duración)` en fotogramas desde el inicio del clip.
     pub xfade_in: Option<(f64, f64)>,
@@ -228,8 +260,16 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
                     };
                 let mut from = (clip.start - apre).max(range.start);
                 let to = (clip.end() + apost).min(range.end);
+                let curved = clip.speed_curve.is_some() && !clip.freeze;
+                let src_at = |f: Frame| {
+                    if curved {
+                        clip.source_at(tb, (f - clip.start) as f64).round() as i64
+                    } else {
+                        clip.source_in_us + tb.source_span_us(f - clip.start, clip.speed)
+                    }
+                };
                 // Antes del principio del medio no hay sonido que leer.
-                while from < clip.start && clip.source_in_us + tb.source_span_us(from - clip.start, clip.speed) < 0 {
+                while from < clip.start && src_at(from) < 0 {
                     from += 1;
                 }
                 let rel = |w: Option<TransitionWindow>| w.map(|w| ((w.start + range.start - clip.start) as f64, w.frames as f64));
@@ -242,7 +282,7 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
                         path: m.path.clone(),
                         out_start: from - range.start,
                         frames: to - from,
-                        source_start_us: clip.source_in_us + tb.source_span_us(from - clip.start, clip.speed),
+                        source_start_us: src_at(from),
                         speed: clip.speed,
                         gain: clip.volume,
                         source_channels: m.info.audio.as_ref().and_then(|a| a.channels),
@@ -253,6 +293,7 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
                         volume_keys: clip.look.keyframes.volume.clone(),
                         track_gain: track.volume,
                         eq: clip.eq,
+                        curve: CurveTiming::of(clip, tb, clip.start - from),
                         xfade_in: rel(ain),
                         xfade_out: rel(aout),
                     });
@@ -292,9 +333,13 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
                 }),
                 _ => None,
             };
+            let curve = CurveTiming::of(clip, tb, clip.start - from);
             let mut source_start_us = clip.source_in_us + clip.source_advance(tb, from - clip.start);
             let mut hold_head = 0;
-            if clip.freeze {
+            if curve.is_some() {
+                // Con curva se elige cada fotograma; antes del inicio del medio se repite el primero.
+                source_start_us = clip.source_at(tb, (from - clip.start) as f64).floor().max(0.0) as i64;
+            } else if clip.freeze {
                 // Se decodifica un único fotograma y se repite.
                 hold_head = (to - from - 1).max(0);
             } else if source_start_us < 0 {
@@ -316,6 +361,8 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
                 tr_in,
                 tr_out,
                 lut,
+                curve,
+                source_fps: media_item.and_then(|m| m.info.video.as_ref()).and_then(|v| v.frame_rate.or(v.nominal_frame_rate)).map(|r| r.as_f64()).filter(|r| r.is_finite() && *r > 0.0),
             });
         }
     }

@@ -3,7 +3,8 @@
 // que la valida y la convierte en un paso de deshacer.
 
 import { computed, reactive, type Ref } from "vue";
-import { clipEnd, findClip, linkedIds, snap, snapMove, snapPoints, trimBounds, usToFramesFloor, mediaDurationUs, mediaIdOf } from "@/lib/timeline";
+import { clipEnd, findClip, linkedIds, maxFrames, snap, snapMove, snapPoints, trimBounds, usToFramesFloor, mediaDurationUs, mediaIdOf } from "@/lib/timeline";
+import { curveRoomBefore, reshapeClip } from "@/lib/speed";
 import type { Clip, Fill, Frame, LookData, MediaItem, TextSpec, Track, TrackKind, TransitionKind, Uuid } from "@/lib/types";
 import type { DragPayload } from "@/components/library/useMediaDrag";
 import { useTimeline } from "@/stores/timeline";
@@ -125,6 +126,7 @@ export function useTimelineInteractions(opts: {
         const total = mediaDurationUs(opts.media.value.get(mediaIdOf(f.clip)));
         if (total == null) continue;
         min = Math.max(min, -f.clip.sourceInUs);
+        // (Con curva el tramo de medio es el mismo: la velocidad del clip es su media.)
         max = Math.min(max, total - f.clip.sourceInUs - Math.round((f.clip.duration / tl.fps) * 1e6 * f.clip.speed));
       }
       drag.s = { kind: "slip", clipId: clip.id, group, startX: e.clientX, deltaUs: 0, min, max };
@@ -257,8 +259,11 @@ export function useTimelineInteractions(opts: {
         let lo = left.start + 1;
         let hi = clipEnd(right) - 1;
         const lTotal = mediaDurationUs(lm);
-        if (lTotal != null) hi = Math.min(hi, left.start + usToFramesFloor(Math.floor((lTotal - left.sourceInUs) / left.speed), tl.rate));
-        if (mediaDurationUs(rm) != null) lo = Math.max(lo, s.origin - usToFramesFloor(Math.floor(right.sourceInUs / right.speed), tl.rate));
+        if (lTotal != null) hi = Math.min(hi, left.start + (maxFrames(left, lm, tl.rate) ?? Infinity));
+        if (mediaDurationUs(rm) != null) {
+          const room = right.speedCurve && !right.freeze ? curveRoomBefore(right, tl.rate) : usToFramesFloor(Math.floor(right.sourceInUs / right.speed), tl.rate);
+          lo = Math.max(lo, s.origin - room);
+        }
         if (useSnap) f = snap(f, snapPoints(t, tl.playhead, new Set([s.left, s.right])), threshold()).frame;
         s.frame = Math.min(hi, Math.max(lo, f));
         break;
@@ -329,19 +334,19 @@ export function useTimelineInteractions(opts: {
   // --- Vista durante el arrastre ---
 
   /** Posición mostrada de un clip mientras se recorta o se hace roll. */
-  function displayed(clip: Clip): { start: Frame; duration: Frame; sourceInUs: number } {
+  function displayed(clip: Clip): Pick<Clip, "start" | "duration" | "sourceInUs"> & Partial<Pick<Clip, "speed" | "speedCurve">> {
     const s = drag.s;
+    // (Con curva de velocidad, cada parte se queda con su trozo de curva, como en el núcleo.)
     if (s.kind === "trim" && s.group.includes(clip.id)) {
-      if (s.edge === "end") return { start: clip.start, duration: clip.duration + (s.frame - s.origin), sourceInUs: clip.sourceInUs };
+      if (s.edge === "end") return { start: clip.start, ...reshapeClip(clip, 0, clip.duration + (s.frame - s.origin), tl.rate) };
       const d = s.frame - s.origin;
-      const shift = Math.round((d / tl.fps) * 1e6 * clip.speed);
       // Con ripple el inicio del clip se queda en su sitio.
-      return { start: s.ripple ? clip.start : clip.start + d, duration: clip.duration - d, sourceInUs: clip.sourceInUs + shift };
+      return { start: s.ripple ? clip.start : clip.start + d, ...reshapeClip(clip, d, clip.duration, tl.rate) };
     }
     if (s.kind === "roll") {
       const d = s.frame - s.origin;
-      if (clip.id === s.left) return { start: clip.start, duration: clip.duration + d, sourceInUs: clip.sourceInUs };
-      if (clip.id === s.right) return { start: clip.start + d, duration: clip.duration - d, sourceInUs: clip.sourceInUs + Math.round((d / tl.fps) * 1e6 * clip.speed) };
+      if (clip.id === s.left) return { start: clip.start, ...reshapeClip(clip, 0, clip.duration + d, tl.rate) };
+      if (clip.id === s.right) return { start: clip.start + d, ...reshapeClip(clip, d, clip.duration, tl.rate) };
     }
     if (s.kind === "slip" && s.group.includes(clip.id)) return { start: clip.start, duration: clip.duration, sourceInUs: clip.sourceInUs + s.deltaUs };
     return { start: clip.start, duration: clip.duration, sourceInUs: clip.sourceInUs };

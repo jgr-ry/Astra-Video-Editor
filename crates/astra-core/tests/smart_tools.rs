@@ -441,3 +441,60 @@ fn reversing_only_the_sound_of_a_video_makes_a_sound_file() {
     assert!(rms_db(&m.path, 0.05, 0.9) > -12.0);
     assert!(rms_db(&m.path, 1.2, 2.9) < -50.0);
 }
+
+/// Muestras (mono, f32) del sonido de un archivo a 48 kHz.
+fn pcm(path: &std::path::Path) -> Vec<f32> {
+    let out = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(path).args(["-vn", "-ac", "1", "-ar", "48000", "-f", "f32le", "-"]).output().unwrap().stdout;
+    out.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+}
+
+/// Frecuencia (Hz) de un tono entre `from` y `to` segundos, contando pasos por cero.
+fn tone_hz(samples: &[f32], from: f64, to: f64) -> f64 {
+    let s = &samples[(from * 48000.0) as usize..(to * 48000.0) as usize];
+    let crossings = s.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count();
+    crossings as f64 / 2.0 / (to - from)
+}
+
+#[test]
+fn speed_curves_pick_the_right_frames_and_bend_the_sound() {
+    use astra_core::timeline::speed::SpeedPreset;
+    use astra_core::timeline::TimeBase;
+    let (env, ids) = setup(&["ramp_3s.mov"]);
+    let clip = add(&env, ids[0], 0);
+    env.editor.timeline_edit(TimelineOp::SetSpeedCurve { clip_ids: vec![clip], preset: Some(SpeedPreset::Bullet) }).unwrap();
+    let snap = env.editor.snapshot().unwrap();
+    let tb = TimeBase::new(snap.project.settings.frame_rate);
+    let c = snap.project.timeline.find_clip(clip).unwrap().1.clone();
+    assert_eq!(c.duration, 90, "la curva no cambia la duración");
+    let original = snap.project.media[0].path.clone();
+    let out = export_all(&env, "curva.mp4");
+
+    // Cada fotograma es el del medio que marca la curva en su centro, como en la vista
+    // previa (el brillo sube 2,5 por fotograma).
+    for n in [0usize, 12, 30, 45, 52, 60, 75, 89] {
+        let src = (c.source_at(tb, n as f64 + 0.5) / 1e6 * 30.0 + 1e-6).floor() as usize;
+        let (got, want) = (luma(&out, n), luma(&original, src.min(89)));
+        assert!((got - want).abs() < 3.5, "fotograma {n}: brillo {got}, el del medio {src} es {want}");
+    }
+    // En el centro va muy despacio: varios fotogramas seguidos casi iguales.
+    assert!((luma(&out, 44) - luma(&out, 46)).abs() < 3.0);
+    assert!(luma(&out, 80) - luma(&out, 76) > 8.0, "al final vuelve a correr");
+
+    // Dividido, la segunda parte (que empieza a mitad de un fotograma del medio) sigue igual.
+    env.editor.timeline_edit(TimelineOp::Split { frame: 50, clip_ids: None }).unwrap();
+    let split = export_all(&env, "curva-dividida.mp4");
+    for n in [50usize, 51, 60, 75, 89] {
+        assert!((luma(&split, n) - luma(&out, n)).abs() < 2.0, "fotograma {n} tras dividir");
+    }
+
+    // El tono del último segundo del medio empieza donde la curva llega a los 2 s…
+    let x = (0..900).map(|i| i as f64 / 10.0).find(|&l| c.source_at(tb, l) >= 2_000_000.0).unwrap() / 30.0;
+    assert!(rms_db(&out, 0.0, x - 0.1) < -50.0, "silencio antes de {x:.2} s");
+    assert!(rms_db(&out, x + 0.1, 2.95) > -15.0, "tono después de {x:.2} s");
+    // …y suena más agudo cuanto más rápido va (como un disco: cambia el tono).
+    let samples = pcm(&out);
+    let mid = (x + 2.95) / 2.0;
+    let hz = tone_hz(&samples, mid - 0.06, mid + 0.06);
+    let want = 440.0 * c.speed_at(mid * 30.0);
+    assert!((hz - want).abs() / want < 0.08, "{hz:.0} Hz frente a {want:.0} Hz");
+}

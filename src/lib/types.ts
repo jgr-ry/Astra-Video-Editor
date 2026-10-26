@@ -380,6 +380,16 @@ export interface TextPreview {
   units: RevealUnit[];
 }
 
+/** Curvas de velocidad predefinidas (timeline/speed.rs). */
+export type SpeedPreset = "montage" | "hero" | "bullet" | "jumpCut" | "flashIn" | "flashOut" | "slowDown" | "speedUp";
+
+/** Curva aplicada a un clip: cuál y qué trozo de ella usa. */
+export interface SpeedCurve {
+  preset: SpeedPreset;
+  from?: number;
+  to?: number;
+}
+
 export interface Clip {
   id: Uuid;
   source: ClipSource;
@@ -398,6 +408,8 @@ export interface Clip {
   freeze?: boolean;
   /** Ecualización del sonido (se omite si no hay). */
   eq?: EqPreset;
+  /** Curva de velocidad; `speed` es entonces la velocidad media. */
+  speedCurve?: SpeedCurve;
 }
 
 export interface Track {
@@ -468,6 +480,7 @@ export type TimelineOp =
     }
   | { op: "updateLook"; clipIds: Uuid[]; patch: unknown; label?: string }
   | { op: "setSpeed"; clipIds: Uuid[]; speed: number }
+  | { op: "setSpeedCurve"; clipIds: Uuid[]; preset: SpeedPreset | null }
   | { op: "addText"; text: TextSpec; trackId?: Uuid | null; start: Frame; duration?: Frame | null; look?: LookData | null }
   | { op: "updateText"; clipId: Uuid; patch: Partial<TextSpec> }
   | { op: "addTransition"; leftClipId: Uuid; rightClipId: Uuid; kind: TransitionKind; frames: Frame }

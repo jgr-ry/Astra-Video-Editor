@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { EyeOff, Gauge, Link2, PaintBucket, Snowflake, Sparkles, Type, Unlink, VolumeX } from "@lucide/vue";
+import { Activity, EyeOff, Gauge, Link2, PaintBucket, Snowflake, Sparkles, Type, Unlink, VolumeX } from "@lucide/vue";
 import type { Clip, MediaItem, MediaRuntime, Track } from "@/lib/types";
 import { fileUrl } from "@/lib/api";
 import { formatDuration } from "@/lib/timecode";
 import { displaySize } from "@/lib/format";
 import { fillCss } from "@/lib/look";
+import { sourceUsAt } from "@/lib/speed";
 import WaveformCanvas from "@/components/common/WaveformCanvas.vue";
 
 // Un clip en la línea de tiempo. Solo dibuja la parte visible (tira de
@@ -60,7 +61,11 @@ const visible = computed<[number, number]>(() => {
   return [Math.max(0, a), Math.max(a, b)];
 });
 
-const sourceAt = (rel: number) => props.clip.sourceInUs / 1e6 + (rel / props.fps) * props.clip.speed;
+/** Segundo del medio a `rel` fotogramas del inicio (con la curva de velocidad, si hay). */
+const sourceAt = (rel: number) =>
+  props.clip.speedCurve && !props.clip.freeze
+    ? sourceUsAt(props.clip, rel, { num: props.fps, den: 1 }) / 1e6
+    : props.clip.sourceInUs / 1e6 + (rel / props.fps) * props.clip.speed;
 
 // --- Tira de fotogramas ---
 const strip = computed(() => (props.runtime?.filmstrip ? fileUrl(props.runtime.filmstrip) : null));
@@ -115,9 +120,14 @@ const tileStyle = computed(() => ({
 const imageThumb = computed(() => (props.media?.kind === "image" && props.runtime?.thumbnail ? fileUrl(props.runtime.thumbnail) : null));
 
 // --- Forma de onda del tramo visible ---
+// Con curva de velocidad, en trozos: cada uno lineal, así la onda sigue la curva.
 const wave = computed(() => {
   const [a, b] = visible.value;
-  return { left: a * props.zoom, width: Math.max(1, (b - a) * props.zoom), start: sourceAt(a), end: sourceAt(b) };
+  const n = props.clip.speedCurve && !props.clip.freeze ? Math.max(1, Math.min(24, Math.ceil(((b - a) * props.zoom) / 40))) : 1;
+  return Array.from({ length: n }, (_, i) => {
+    const [x0, x1] = [a + ((b - a) * i) / n, a + ((b - a) * (i + 1)) / n];
+    return { left: x0 * props.zoom, width: Math.max(1, (x1 - x0) * props.zoom), start: sourceAt(x0), end: sourceAt(x1) };
+  });
 });
 </script>
 
@@ -136,13 +146,15 @@ const wave = computed(() => {
         <div v-for="t in tiles" :key="t.left" class="tile" :style="{ ...tileStyle, left: `${t.left}px`, backgroundPositionX: `${-t.index * filmHeight * aspect}px` }" />
         <div v-if="imageThumb" class="image-fill" :style="{ backgroundImage: `url('${imageThumb}')`, backgroundSize: `auto ${filmHeight}px` }" />
       </template>
-      <div v-else-if="media && width > 4" class="wave" :style="{ left: `${wave.left}px`, width: `${wave.width}px` }">
-        <WaveformCanvas :item="media" :ready="!!runtime?.waveform" :start="wave.start" :end="wave.end" color="rgba(255,255,255,0.78)" />
-      </div>
+      <template v-else-if="media && width > 4">
+        <div v-for="(w, i) in wave" :key="i" class="wave" :style="{ left: `${w.left}px`, width: `${w.width}px` }">
+          <WaveformCanvas :item="media" :ready="!!runtime?.waveform" :start="w.start" :end="w.end" color="rgba(255,255,255,0.78)" />
+        </div>
+      </template>
     </div>
     <div v-if="showEmbeddedWave && media" class="embedded">
-      <div class="wave" :style="{ left: `${wave.left}px`, width: `${wave.width}px` }">
-        <WaveformCanvas :item="media" :ready="!!runtime?.waveform" :start="wave.start" :end="wave.end" color="rgba(255,255,255,0.6)" />
+      <div v-for="(w, i) in wave" :key="i" class="wave" :style="{ left: `${w.left}px`, width: `${w.width}px` }">
+        <WaveformCanvas :item="media" :ready="!!runtime?.waveform" :start="w.start" :end="w.end" color="rgba(255,255,255,0.6)" />
       </div>
     </div>
 
@@ -155,7 +167,8 @@ const wave = computed(() => {
       <PaintBucket v-if="fill" :size="11" class="ic" />
       <span class="name">{{ label }}</span>
       <Snowflake v-if="clip.freeze" :size="11" class="ic" />
-      <Gauge v-if="clip.speed !== 1 && !clip.freeze" :size="11" class="ic" />
+      <Activity v-if="clip.speedCurve && !clip.freeze" :size="11" class="ic" aria-label="Curva de velocidad" />
+      <Gauge v-else-if="clip.speed !== 1 && !clip.freeze" :size="11" class="ic" />
       <span v-if="clip.speed !== 1 && !clip.freeze" class="badge-speed num">{{ String(Math.round(clip.speed * 100) / 100).replace('.', ',') }}×</span>
       <Sparkles v-if="styled" :size="11" class="ic" />
       <Link2 v-if="clip.linkId" :size="11" class="ic" />

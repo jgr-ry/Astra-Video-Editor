@@ -5,6 +5,7 @@ import { useTimeline } from "@/stores/timeline";
 import { useProject } from "@/stores/project";
 import { usePlayback } from "@/stores/playback";
 import { useJobs } from "@/stores/jobs";
+import { speedAt } from "@/lib/speed";
 import { audibleClipsAt, audioFadeGain, clipEnd, fillOf, mediaIdOf, sourceSecondsAt, textOf, visualItems, windowProgress, type VisualItem } from "@/lib/timeline";
 import { animate, BLEND_CSS, fillCss, glowCss, type Glow, revealProgress, revealRects, chromaParams, colorMatrix, evalKeys, fitSize, hasColor, lookOf, maskImage, matrixValues, mergeLook, opacityAt, polygonsPath, transformAt, transitionFrame } from "@/lib/look";
 import { displaySize } from "@/lib/format";
@@ -295,7 +296,11 @@ function sync(f: number, playing: boolean) {
     const el = elements.get(slot.clip.id);
     if (!el || !slot.src) continue;
     applyAudio(el, slot, f);
-    const rate = slot.clip.speed * tl.playRate;
+    // Con curva de velocidad, la del instante (el navegador admite de 1/16 a 16; fuera
+    // de eso se recoloca al desviarse) y el tono cambia con ella, como al exportar.
+    const curved = !!slot.clip.speedCurve && !slot.clip.freeze;
+    const rate = Math.min(16, Math.max(0.0625, (curved ? speedAt(slot.clip, f + 0.5 - slot.clip.start) : slot.clip.speed) * tl.playRate));
+    if (el.preservesPitch !== !curved) el.preservesPitch = !curved;
     if (Math.abs(el.playbackRate - rate) > 0.001) el.playbackRate = rate;
     const from = slot.visual?.from ?? slot.audio?.from ?? slot.clip.start;
     const to = slot.visual?.to ?? slot.audio?.to ?? clipEnd(slot.clip);

@@ -99,7 +99,11 @@ Selecciona un clip y usa las pestañas de la derecha:
 
 - **Vídeo**: posición, escala, rotación, volteo, opacidad, encuadre (ajustar, rellenar, estirar),
   recorte de los bordes, máscara rectangular o elíptica, velocidad (de 0,1× a 16×), fundidos y animaciones de entrada
-  y salida. También puedes mover, escalar y girar el clip arrastrando directamente en el monitor.
+  y salida. En **Velocidad › Curva** eliges una rampa (Montaje, Héroe, Bala, Salto, Entrada
+  rápida, Salida rápida, Frenar, Acelerar): el clip acelera y frena siguiendo el dibujo, dura
+  lo mismo y recorre el mismo tramo del medio (la velocidad elegida pasa a ser la media). El
+  sonido cambia de tono con la velocidad, como un disco. Puedes recortar, dividir o rodar el
+  clip y cada parte conserva su trozo de curva. *Quitar* vuelve a la velocidad constante. También puedes mover, escalar y girar el clip arrastrando directamente en el monitor.
 - **Color**: filtros, **LUT**, brillo, contraste, saturación, temperatura, matiz, tono, sepia,
   desenfoque y viñeta. En **LUT** elige *Importar archivo .cube…* para añadir una LUT 3D (las
   que dan un estilo de color de cine o convierten el perfil «log» de una cámara) y regula su

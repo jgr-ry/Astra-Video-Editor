@@ -78,7 +78,7 @@ function visibleClips(track: Track): Clip[] {
 function shown(clip: Clip): Clip {
   if (!dragging.value) return clip;
   const d = ix.displayed(clip);
-  return d.start === clip.start && d.duration === clip.duration && d.sourceInUs === clip.sourceInUs ? clip : { ...clip, ...d };
+  return d.start === clip.start && d.duration === clip.duration && d.sourceInUs === clip.sourceInUs && (d.speed ?? clip.speed) === clip.speed ? clip : { ...clip, ...d };
 }
 
 const movingIds = computed(() => (ix.drag.s.kind === "move" && ix.drag.s.started ? new Set(ix.drag.s.ids) : new Set<Uuid>()));

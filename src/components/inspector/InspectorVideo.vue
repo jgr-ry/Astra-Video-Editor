@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { ChevronLeft, ChevronRight, FlipHorizontal2, FlipVertical2, RotateCcw } from "@lucide/vue";
-import type { AnimKind, BlendMode, ChromaKey, Clip, Ease, KeyProp, LookData, MaskShape, Track } from "@/lib/types";
+import type { AnimKind, BlendMode, ChromaKey, Clip, Ease, KeyProp, LookData, MaskShape, SpeedPreset, Track } from "@/lib/types";
+import { curveRelativeSpeed, SPEED_PRESETS } from "@/lib/speed";
+import SpeedCurveGraph from "./SpeedCurveGraph.vue";
 import { ANIMATIONS, BLEND_MODES, chromaParams, DEFAULT_CHROMA, DEFAULT_MASK, keyAt, lookOf, NEUTRAL_TRANSFORM, opacityAt, transformAt, upsertKey } from "@/lib/look";
 import { mediaIdOf, textOf } from "@/lib/timeline";
 import { formatTimecode } from "@/lib/timecode";
@@ -74,6 +76,26 @@ async function setSpeed(v: number) {
 const speedDuration = computed(() => {
   const c = speedable.value[0]?.clip;
   return c ? formatTimecode(c.duration / tl.fps, tl.rate) : "";
+});
+/** Clips a los que se puede poner curva (los congelados no avanzan). */
+const curvable = computed(() => speedable.value.filter((x) => !x.clip.freeze));
+const curve = computed(() => curvable.value[0]?.clip.speedCurve ?? null);
+async function setCurve(preset: SpeedPreset | null) {
+  await tl.edit({ op: "setSpeedCurve", clipIds: curvable.value.map((x) => x.clip.id), preset }, { select: false });
+}
+/** Cabezal dentro del primer clip con curva (0–1), para marcarlo en el dibujo. */
+const curveAt = computed(() => {
+  const c = curvable.value[0]?.clip;
+  if (!c || !c.speedCurve || tl.playhead < c.start || tl.playhead >= c.start + c.duration) return null;
+  return (tl.playhead - c.start + 0.5) / c.duration;
+});
+/** Velocidades mínima y máxima del clip con su curva. */
+const curveRange = computed(() => {
+  const c = curvable.value[0]?.clip;
+  if (!c?.speedCurve) return "";
+  const vs = Array.from({ length: 65 }, (_, i) => curveRelativeSpeed(c.speedCurve!, i / 64) * c.speed);
+  const f = (v: number) => (v >= 10 ? v.toFixed(0) : v.toFixed(v >= 1 ? 1 : 2)).replace(".", ",");
+  return `${f(Math.min(...vs))}× – ${f(Math.max(...vs))}×`;
 });
 
 // --- Duraciones en segundos ↔ fotogramas ---
@@ -364,7 +386,32 @@ function resetComposition() {
         unit="×"
         @commit="(v) => setSpeed(Math.pow(2, v))"
       />
-      <p class="hint faint num">Duración resultante: {{ speedDuration }}. El sonido mantiene su tono.</p>
+      <template v-if="curvable.length">
+        <div class="g-head">
+          <span class="row-label">Curva</span>
+          <button v-if="curve" type="button" class="link" @click="setCurve(null)"><RotateCcw :size="11" /> Quitar</button>
+        </div>
+        <div class="curves" role="radiogroup" aria-label="Curva de velocidad">
+          <button
+            v-for="p in SPEED_PRESETS"
+            :key="p.kind"
+            type="button"
+            class="curve"
+            role="radio"
+            :aria-checked="curve?.preset === p.kind"
+            :title="p.hint"
+            @click="setCurve(p.kind)"
+          >
+            <SpeedCurveGraph :curve="{ preset: p.kind }" />
+            <span>{{ p.label }}</span>
+          </button>
+        </div>
+        <div v-if="curve" class="curve-now">
+          <SpeedCurveGraph :curve="curve" :at="curveAt" :width="252" :height="44" />
+          <p class="hint faint num">De {{ curveRange }} (media {{ String(speed).replace(".", ",") }}×). El tono sube y baja con la velocidad.</p>
+        </div>
+      </template>
+      <p class="hint faint num">Duración resultante: {{ speedDuration }}.{{ curve ? "" : " El sonido mantiene su tono." }}</p>
     </section>
 
     <section class="group">
@@ -494,6 +541,53 @@ h3 {
 .flips {
   display: flex;
   gap: 6px;
+}
+
+.curves {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.curve {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  align-items: center;
+  justify-items: center;
+  gap: 3px;
+  padding: 5px 2px 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: var(--fs-11);
+  cursor: pointer;
+}
+
+.curve span {
+  max-width: 100%;
+  line-height: 1.15;
+  text-align: center;
+}
+
+.curve:hover {
+  color: var(--text);
+  border-color: var(--text-3);
+}
+
+.curve[aria-checked="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.curve-now {
+  display: grid;
+  gap: 4px;
+}
+
+.curve-now :deep(svg) {
+  width: 100%;
+  height: auto;
 }
 
 .flips .btn {

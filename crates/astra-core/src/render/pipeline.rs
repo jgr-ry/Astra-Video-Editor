@@ -169,6 +169,56 @@ fn atempo_chain(speed: f64) -> Option<String> {
     Some(parts.join(","))
 }
 
+/// Cambio de velocidad variable del sonido (como un disco que se acelera y frena:
+/// cambia el tono, igual que la vista previa con `preservesPitch = false`). Recibe el
+/// medio a trozos y entrega las muestras de salida que ya se pueden calcular.
+struct Varispeed {
+    timing: super::plan::CurveTiming,
+    start_us: i64,
+    channels: usize,
+    sample_rate: f64,
+    frames_per_sample: f64,
+    /// Muestras del medio guardadas (intercaladas) y el índice de la primera.
+    src: Vec<f32>,
+    base: usize,
+    /// Muestras de salida ya entregadas.
+    done: u64,
+}
+
+impl Varispeed {
+    /// Posición (en muestras del medio decodificado, con decimales) de la muestra de salida `j`.
+    fn source_pos(&self, j: u64) -> f64 {
+        let us = self.timing.source_us(j as f64 * self.frames_per_sample);
+        (us - self.start_us as f64) / 1e6 * self.sample_rate
+    }
+
+    /// Añade muestras del medio y deja en `out` las de salida que ya se pueden calcular.
+    fn push(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        let ch = self.channels;
+        self.src.extend_from_slice(input);
+        let have = self.base + self.src.len() / ch;
+        out.clear();
+        loop {
+            let pos = self.source_pos(self.done).max(0.0);
+            let i = pos.floor() as usize;
+            if i + 1 >= have {
+                break;
+            }
+            let t = (pos - i as f64) as f32;
+            let (a, b) = ((i.max(self.base) - self.base) * ch, (i + 1 - self.base) * ch);
+            for c in 0..ch {
+                out.push(self.src[a + c] * (1.0 - t) + self.src[b + c] * t);
+            }
+            self.done += 1;
+        }
+        // Lo que ya no se va a usar se descarta.
+        let keep_from = (self.source_pos(self.done).max(0.0).floor() as usize).max(self.base);
+        let drop = (keep_from - self.base).min(self.src.len() / ch);
+        self.src.drain(..drop * ch);
+        self.base += drop;
+    }
+}
+
 /// Mezcla en un archivo de muestras f32 intercaladas, sumando clip a clip.
 struct MixFile {
     file: File,
@@ -229,8 +279,10 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
         if seg.source_channels == Some(1) && ch == 2 {
             filters.push("pan=stereo|c0=c0|c1=c0".into());
         }
-        if let Some(chain) = atempo_chain(seg.speed) {
-            filters.push(chain);
+        if seg.curve.is_none() {
+            if let Some(chain) = atempo_chain(seg.speed) {
+                filters.push(chain);
+            }
         }
         // Ecualización: los mismos biquads que usa la vista previa con Web Audio.
         if let Some(chain) = seg.eq.ffmpeg_chain() {
@@ -240,8 +292,24 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
             cmd.args(["-af", &filters.join(",")]);
         }
         cmd.args(["-ar", &spec.sample_rate.to_string(), "-ac", &ch.to_string()]);
-        cmd.args(["-t", &format!("{:.6}", wanted as f64 / spec.sample_rate as f64)]);
+        // Con curva se lee todo el medio que recorre el tramo, y la velocidad la pone `Varispeed`.
+        let read_secs = match seg.curve {
+            Some(t) => (t.source_us(seg.frames as f64) - seg.source_start_us as f64) / 1e6 + 0.05,
+            None => wanted as f64 / spec.sample_rate as f64,
+        };
+        cmd.args(["-t", &format!("{:.6}", read_secs.max(0.001))]);
         cmd.args(["-f", "f32le", "pipe:1"]);
+        let mut vari = seg.curve.map(|timing| Varispeed {
+            timing,
+            start_us: seg.source_start_us,
+            channels: ch,
+            sample_rate: spec.sample_rate as f64,
+            frames_per_sample: spec.rate.as_f64() / spec.sample_rate as f64,
+            src: Vec::new(),
+            base: 0,
+            done: 0,
+        });
+        let mut decoded: Vec<f32> = Vec::new();
 
         let mut pending: Vec<u8> = Vec::new();
         let mut written: u64 = 0;
@@ -250,7 +318,7 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
         let varying = seg.fade_in > 0 || seg.fade_out > 0 || !seg.volume_keys.is_empty() || seg.xfade_in.is_some() || seg.xfade_out.is_some();
         let frames_per_sample = spec.rate.as_f64() / spec.sample_rate as f64;
         let frame_bytes = ch * 4;
-        let secs = wanted as f64 / spec.sample_rate as f64;
+        let secs = read_secs.max(wanted as f64 / spec.sample_rate as f64);
         run_streaming(&mut cmd, cancel, Duration::from_secs_f64(secs * 4.0 + 120.0), |bytes| {
             pending.extend_from_slice(bytes);
             let whole = pending.len() / frame_bytes * frame_bytes;
@@ -258,8 +326,19 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
                 pending.drain(..whole);
                 return Ok(());
             }
-            floats.clear();
-            floats.extend(pending[..whole].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+            if let Some(v) = vari.as_mut() {
+                decoded.clear();
+                decoded.extend(pending[..whole].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+                v.push(&decoded, &mut floats);
+                pending.drain(..whole);
+                if floats.is_empty() {
+                    return Ok(());
+                }
+            } else {
+                floats.clear();
+                floats.extend(pending[..whole].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+                pending.drain(..whole);
+            }
             let samples = (floats.len() / ch) as u64;
             let take = samples.min(wanted - written) as usize * ch;
             if varying {
@@ -274,7 +353,6 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
             }
             mix.add(at + written, &floats[..take], if varying { 1.0 } else { gain * seg.track_gain as f32 })?;
             written += samples.min(wanted - written);
-            pending.drain(..whole);
             Ok(())
         })
         .map_err(|e| match e {
@@ -302,6 +380,28 @@ struct FrameStream {
     /// Veces que aún hay que repetir el primer fotograma.
     hold: i64,
     name: String,
+    /// Con curva de velocidad: el medio llega entero (a `rate` fotogramas por segundo
+    /// del medio desde `start_us`) y se elige el que toca en cada fotograma de salida.
+    select: Option<Selector>,
+}
+
+struct Selector {
+    timing: super::plan::CurveTiming,
+    /// Fotogramas por segundo de lo decodificado y número (en el medio) del primero.
+    rate: f64,
+    first: i64,
+    /// Fotogramas del medio recibidos y fotogramas de salida entregados.
+    received: i64,
+    emitted: i64,
+}
+
+impl Selector {
+    /// Índice (en lo decodificado) del fotograma del medio que toca ahora: el que se
+    /// ve en el centro del fotograma de salida, como el `<video>` de la vista previa.
+    fn wanted(&self) -> i64 {
+        let us = self.timing.source_us(self.emitted as f64 + 0.5);
+        ((us / 1e6 * self.rate + 1e-6).floor() as i64 - self.first).max(0)
+    }
 }
 
 /// Filtros comunes tras escalar: volteos y desenfoque.
@@ -322,20 +422,30 @@ fn finishing_filters(look: &Look, blur_sigma: f64) -> String {
 impl FrameStream {
     fn spawn(tools: &FfmpegTools, path: &Path, seg: &VideoSegment, size: (u32, u32), rate: Rational, blur_sigma: f64) -> Result<Self> {
         let (w, h) = size;
+        let speed = if seg.speed > 0.0 { seg.speed } else { 1.0 };
+        let mut seek_us = seg.source_start_us as f64;
+        let (timing_vf, frames, select) = match seg.curve {
+            Some(timing) => {
+                // Todo el medio que recorre el tramo, a su frecuencia (o a la que haga
+                // falta en el tramo más rápido si no se conoce). Se empieza un poco antes
+                // del primer fotograma para que el corte no se lo salte.
+                let src_rate = seg.source_fps.unwrap_or(rate.as_f64() * speed * 4.0).clamp(1.0, 240.0);
+                let first = (seg.source_start_us as f64 / 1e6 * src_rate + 1e-6).floor() as i64;
+                seek_us = ((first as f64 - 0.25) / src_rate * 1e6).max(0.0);
+                let end_us = timing.source_us(seg.frames as f64);
+                let frames = ((end_us / 1e6 * src_rate).ceil() as i64 - first + 2).max(1);
+                let sel = Selector { timing, rate: src_rate, first, received: 0, emitted: 0 };
+                (format!("setpts=PTS-STARTPTS,fps={src_rate:.6}"), frames, Some(sel))
+            }
+            None => (format!("setpts=(PTS-STARTPTS)/{speed:.6},fps={}/{}", rate.num, rate.den), (seg.frames - seg.hold_head).max(1), None),
+        };
         let mut cmd = tools.ffmpeg_cmd();
         cmd.args(["-v", "error", "-nostdin"]);
-        cmd.args(["-ss", &format!("{:.6}", seg.source_start_us as f64 / 1e6)]);
+        cmd.args(["-ss", &format!("{:.6}", seek_us / 1e6)]);
         cmd.arg("-i").arg(path);
         cmd.args(["-an", "-sn", "-dn"]);
-        let speed = if seg.speed > 0.0 { seg.speed } else { 1.0 };
-        let vf = format!(
-            "setpts=(PTS-STARTPTS)/{speed:.6},fps={}/{},scale={w}:{h}:flags=bicubic,setsar=1,format=rgba{}",
-            rate.num,
-            rate.den,
-            finishing_filters(&seg.look, blur_sigma)
-        );
+        let vf = format!("{timing_vf},scale={w}:{h}:flags=bicubic,setsar=1,format=rgba{}", finishing_filters(&seg.look, blur_sigma));
         cmd.args(["-vf", &vf]);
-        let frames = (seg.frames - seg.hold_head).max(1);
         cmd.args(["-frames:v", &frames.to_string(), "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| {
@@ -362,21 +472,41 @@ impl FrameStream {
                 break;
             }
         });
-        Ok(Self { rx, child: Arc::new(Mutex::new(Some(child))), stderr, last: None, hold: seg.hold_head, name: file_name(path) })
+        Ok(Self { rx, child: Arc::new(Mutex::new(Some(child))), stderr, last: None, hold: seg.hold_head, name: file_name(path), select })
     }
 
     /// Siguiente fotograma; si el medio se acaba antes, repite el último.
     fn next(&mut self, cancel: &CancelToken) -> Result<&[u8]> {
+        if let Some(mut sel) = self.select.take() {
+            // Se descartan los fotogramas del medio que la curva se salta.
+            let want = sel.wanted();
+            let mut ended = false;
+            while (sel.received <= want || self.last.is_none()) && !ended {
+                ended = !self.receive(cancel)?;
+                if !ended {
+                    sel.received += 1;
+                }
+            }
+            sel.emitted += 1;
+            self.select = Some(sel);
+            return Ok(self.last.as_deref().expect("fotograma"));
+        }
         if self.last.is_some() && self.hold > 0 {
             self.hold -= 1;
             return Ok(self.last.as_deref().expect("fotograma"));
         }
+        self.receive(cancel)?;
+        Ok(self.last.as_deref().expect("fotograma"))
+    }
+
+    /// Espera el siguiente fotograma del proceso; `false` si ya no hay más (y había alguno).
+    fn receive(&mut self, cancel: &CancelToken) -> Result<bool> {
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
             match self.rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(buf) => {
                     self.last = Some(buf);
-                    break;
+                    return Ok(true);
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     if self.last.is_none() {
@@ -385,7 +515,7 @@ impl FrameStream {
                         let msg = stderr_tail(&self.stderr.lock());
                         return Err(AstraError::Ffmpeg(format!("no se pudo decodificar {}: {msg}", self.name)));
                     }
-                    break;
+                    return Ok(false);
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     cancel.check()?;
@@ -395,7 +525,6 @@ impl FrameStream {
                 }
             }
         }
-        Ok(self.last.as_deref().expect("fotograma"))
     }
 }
 
