@@ -16,14 +16,14 @@ pub const FORMAT_ID: &str = "astra-project";
 pub const PROJECT_EXTENSION: &str = "astra";
 /// Versión actual del formato. Increméntala al cambiar la estructura de forma
 /// incompatible y añade la migración correspondiente en [`MIGRATIONS`].
-pub const CURRENT_FORMAT_VERSION: u32 = 3;
+pub const CURRENT_FORMAT_VERSION: u32 = 4;
 
 /// Migración de la versión N a la N+1, operando sobre el JSON sin tipar para
 /// poder leer estructuras que ya no existen en el modelo actual.
 type Migration = fn(Value) -> Result<Value>;
 
 /// `MIGRATIONS[i]` convierte la versión `i + 1` en la `i + 2`.
-const MIGRATIONS: &[Migration] = &[v1_to_v2, v2_to_v3];
+const MIGRATIONS: &[Migration] = &[v1_to_v2, v2_to_v3, v3_to_v4];
 
 /// Versión 2: añade la línea de tiempo. Un proyecto de la versión 1 no tenía
 /// clips, así que recibe la secuencia inicial (una pista de vídeo y una de audio).
@@ -41,6 +41,12 @@ fn v1_to_v2(mut v: Value) -> Result<Value> {
 /// tienen valores neutros por defecto, así que no hay nada que convertir; subir
 /// la versión protege a los proyectos de abrirse en una Astra que los ignoraría.
 fn v2_to_v3(v: Value) -> Result<Value> {
+    Ok(v)
+}
+
+/// Versión 4: fotogramas clave, modos de fusión y clave de color en el aspecto de
+/// los clips. Campos opcionales con valores neutros: no hay nada que convertir.
+fn v3_to_v4(v: Value) -> Result<Value> {
     Ok(v)
 }
 
@@ -68,6 +74,8 @@ pub fn from_bytes(bytes: &[u8]) -> Result<Project> {
     let migrated = migrate(value, version)?;
     let mut project: Project = serde_json::from_value(migrated)
         .map_err(|e| AstraError::InvalidProject(format!("estructura inesperada ({e})")))?;
+    // Unos ajustes imposibles (p. ej. 0 fps) romperían más tarde cualquier cálculo de tiempos.
+    project.settings.validate().map_err(|e| AstraError::InvalidProject(format!("ajustes de la secuencia no válidos: {e}")))?;
     for note in project.repair() {
         log::warn!("Proyecto reparado al abrir: {note}");
     }
@@ -208,6 +216,14 @@ mod tests {
         let loaded = from_bytes(&to_bytes(&p).unwrap()).unwrap();
         assert!(loaded.bins.iter().any(|b| b.parent_id.is_none()));
         assert!(loaded.collections[0].media_ids.is_empty());
+    }
+
+    #[test]
+    fn rejects_impossible_sequence_settings() {
+        let mut p = Project::new("x", ProjectSettings::default());
+        p.settings.frame_rate.num = 0;
+        let bytes = serde_json::to_vec(&p).unwrap();
+        assert!(matches!(from_bytes(&bytes), Err(AstraError::InvalidProject(_))));
     }
 
     #[test]

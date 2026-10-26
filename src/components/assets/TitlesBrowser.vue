@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Plus } from "@lucide/vue";
-import { DEFAULT_TEXT, TITLE_PRESETS } from "@/lib/look";
+import { DEFAULT_TEXT, FILL_PRESETS, fillCss, TITLE_PRESETS } from "@/lib/look";
 import { textPreview } from "@/lib/textPreviews";
 import type { TextSpec } from "@/lib/types";
 import { useTimeline } from "@/stores/timeline";
@@ -22,6 +22,19 @@ async function add(p: (typeof TITLE_PRESETS)[number]) {
 function drag(e: PointerEvent, p: (typeof TITLE_PRESETS)[number]) {
   if ((e.target as HTMLElement).closest("button.add")) return;
   startDrag(e, { type: "title", text: specOf(p), look: p.look }, p.label);
+}
+
+type FillPreset = (typeof FILL_PRESETS)[number];
+
+async function addFill(p: FillPreset) {
+  if (!project.isOpen) return;
+  tl.monitor = "program";
+  await tl.edit({ op: "addFill", fill: { ...p.fill }, start: tl.playhead });
+}
+
+function dragFill(e: PointerEvent, p: FillPreset) {
+  if ((e.target as HTMLElement).closest("button.add")) return;
+  startDrag(e, { type: "fill", fill: { ...p.fill }, label: p.label }, p.label);
 }
 
 /** Posición aproximada del texto en la miniatura según su desplazamiento. */
@@ -63,6 +76,27 @@ const pos = (p: (typeof TITLE_PRESETS)[number]) => ({
         <span class="name">{{ p.label }}</span>
       </div>
     </div>
+
+    <h3 class="section">Fondos</h3>
+    <p class="intro faint">Un color o un degradado que ocupa todo el cuadro. Se coloca en la pista de vídeo de abajo, detrás de todo; cambia sus colores en el inspector.</p>
+    <div class="grid">
+      <div
+        v-for="p in FILL_PRESETS"
+        :key="p.id"
+        class="card"
+        role="button"
+        tabindex="0"
+        :aria-label="`Fondo: ${p.label}`"
+        @pointerdown="dragFill($event, p)"
+        @dblclick="addFill(p)"
+        @keydown.enter="addFill(p)"
+      >
+        <span class="stage" :style="{ background: fillCss(p.fill) }">
+          <button type="button" class="add" title="Añadir en el cabezal" aria-label="Añadir en el cabezal" @click.stop="addFill(p)"><Plus :size="14" :stroke-width="2.5" /></button>
+        </span>
+        <span class="name">{{ p.label }}</span>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -70,6 +104,12 @@ const pos = (p: (typeof TITLE_PRESETS)[number]) => ({
 .titles {
   overflow-y: auto;
   padding: 12px;
+}
+
+.section {
+  margin: 20px 0 6px;
+  font-size: var(--fs-12);
+  font-weight: var(--fw-semibold);
 }
 
 .intro {

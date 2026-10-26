@@ -1,15 +1,16 @@
 import { reactive } from "vue";
-import type { LookData, TextSpec, TransitionKind, Uuid } from "@/lib/types";
+import type { Fill, LookData, TextSpec, TransitionKind, Uuid } from "@/lib/types";
 import { useProject } from "@/stores/project";
 
 // Arrastre interno con eventos de puntero: medios hacia carpetas y colecciones
 // del árbol (`data-drop-bin` / `data-drop-collection`) o hacia la línea de
-// tiempo, y también títulos, transiciones y efectos desde sus paneles.
+// tiempo, y también títulos, fondos, transiciones y efectos desde sus paneles.
 
 /** Lo que se arrastra. */
 export type DragPayload =
   | { type: "media"; ids: Uuid[] }
   | { type: "title"; text: TextSpec; look: LookData }
+  | { type: "fill"; fill: Fill; label: string }
   | { type: "transition"; kind: TransitionKind }
   | { type: "effect"; label: string; patch: LookData };
 
@@ -84,7 +85,7 @@ export function startDrag(e: PointerEvent, payload: DragPayload, label: string) 
   const up = (ev: PointerEvent) => {
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
-    window.removeEventListener("keydown", esc);
+    window.removeEventListener("keydown", esc, true);
     document.body.style.cursor = "";
     if (started) {
       // Evita que el clic final seleccione otra cosa.
@@ -109,9 +110,11 @@ export function startDrag(e: PointerEvent, payload: DragPayload, label: string) 
 
   const esc = (ev: KeyboardEvent) => {
     if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
-      window.removeEventListener("keydown", esc);
+      window.removeEventListener("keydown", esc, true);
       document.body.style.cursor = "";
       zones.forEach((z) => z.leave());
       reset();
@@ -120,7 +123,8 @@ export function startDrag(e: PointerEvent, payload: DragPayload, label: string) 
 
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
-  window.addEventListener("keydown", esc);
+  // En captura, para que Escape cancele el arrastre aunque el panel con el foco lo use.
+  window.addEventListener("keydown", esc, true);
 }
 
 function swallow(e: Event) {

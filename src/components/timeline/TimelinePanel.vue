@@ -179,7 +179,7 @@ async function removeTrack(track: Track) {
   void tl.edit({ op: "removeTrack", trackId: track.id }, { select: false });
 }
 
-function updateTrack(track: Track, patch: { name?: string; locked?: boolean; hidden?: boolean; muted?: boolean }) {
+function updateTrack(track: Track, patch: { name?: string; locked?: boolean; hidden?: boolean; muted?: boolean; solo?: boolean }) {
   void tl.edit({ op: "updateTrack", trackId: track.id, ...patch }, { select: false });
 }
 
@@ -212,6 +212,21 @@ function trackMenu(e: MouseEvent, track: Track) {
       disabled: track.kind === "video" ? index === 0 : index === sameKind.length - 1,
       run: () => void tl.edit({ op: "moveTrack", trackId: track.id, index: track.kind === "video" ? index - 1 : index + 1 }, { select: false }),
     },
+    {
+      id: "volume",
+      label: "Volumen de la pista",
+      separatorBefore: true,
+      children: [6, 3, 0, -3, -6, -12, -20].map((db) => {
+        const gain = Math.pow(10, db / 20);
+        return {
+          id: `db${db}`,
+          label: db === 0 ? "0 dB (original)" : `${db > 0 ? "+" : "−"}${Math.abs(db)} dB`,
+          checked: Math.abs((track.volume ?? 1) - gain) < 0.01,
+          run: () => void tl.edit({ op: "updateTrack", trackId: track.id, volume: db === 0 ? 1 : gain }, { select: false }),
+        };
+      }),
+    },
+    { id: "solo", label: track.solo ? "Quitar el solo" : "Solo (escuchar solo esta pista)", checked: !!track.solo, run: () => void tl.edit({ op: "updateTrack", trackId: track.id, solo: !track.solo }, { select: false }) },
     { id: "remove", label: "Eliminar pista", danger: true, separatorBefore: true, disabled: track.locked, run: () => void removeTrack(track) },
   ]);
 }
@@ -225,12 +240,17 @@ function clipMenu(e: MouseEvent, clip: Clip) {
   const allEnabled = sel.every((x) => x.clip.enabled);
   const allMuted = sel.every((x) => x.clip.muted);
   const linked = sel.some((x) => x.clip.linkId);
+  // Fundido cruzado con el clip que va justo detrás (pistas de audio).
+  const track = tl.timeline.tracks.find((t) => t.clips.some((c) => c.id === clip.id));
+  const next = track?.kind === "audio" ? track.clips.find((c) => c.start === clipEnd(clip)) : undefined;
   const items: MenuItem[] = [
     { id: "split", label: "Dividir en el cabezal", shortcut: "Ctrl+B", disabled: !sel.some((x) => tl.playhead > x.clip.start && tl.playhead < clipEnd(x.clip)), run: () => void tl.split() },
     { id: "cut", label: "Cortar", shortcut: "Ctrl+X", separatorBefore: true, run: () => tl.copy(true) },
     { id: "copy", label: "Copiar", shortcut: "Ctrl+C", run: () => tl.copy() },
     { id: "paste", label: "Pegar en el cabezal", shortcut: "Ctrl+V", disabled: !tl.clipboard.length, run: () => void tl.paste() },
     { id: "dup", label: "Duplicar", shortcut: "Ctrl+D", run: () => void tl.duplicate() },
+    { id: "copy-fx", label: "Copiar efectos", shortcut: "Ctrl+Alt+C", separatorBefore: true, run: () => tl.copyEffects(clip.id) },
+    { id: "paste-fx", label: "Pegar efectos", shortcut: "Ctrl+Alt+V", disabled: !tl.copiedEffects, run: () => void tl.pasteEffects() },
     { id: "sep", label: "Separar audio", separatorBefore: true, disabled: !canSeparate.value, run: () => void tl.edit({ op: "separateAudio", clipIds: ids }) },
     linked
       ? { id: "unlink", label: "Desvincular audio y vídeo", run: () => void tl.edit({ op: "unlink", clipIds: ids }, { select: false }) }
@@ -240,6 +260,16 @@ function clipMenu(e: MouseEvent, clip: Clip) {
       label: "Recuperar el audio original",
       disabled: !(single && clip.audioDetached && !clip.linkId),
       run: () => void tl.edit({ op: "setClipProps", clipIds: [clip.id], audioDetached: false }),
+    },
+    {
+      id: "xfade",
+      label: "Fundido cruzado con el siguiente",
+      disabled: !next || !!track?.locked,
+      run: () => {
+        if (!next) return;
+        const frames = Math.max(2, Math.min(Math.round(tl.fps), 2 * Math.min(clip.duration, next.duration)));
+        void tl.edit({ op: "addTransition", leftClipId: clip.id, rightClipId: next.id, kind: "dissolve", frames }, { select: false });
+      },
     },
     { id: "mute", label: allMuted ? "Activar sonido" : "Silenciar", run: () => void tl.edit({ op: "setClipProps", clipIds: ids, muted: !allMuted }) },
     {
@@ -252,6 +282,17 @@ function clipMenu(e: MouseEvent, clip: Clip) {
     { id: "scenes", label: "Dividir por cambios de plano", disabled: m?.kind !== "video" || !!clip.freeze, run: () => void flows.splitScenes(clip.id) },
     { id: "silence", label: "Quitar silencios", disabled: !m?.info.audio || !!clip.freeze, run: () => void flows.removeSilences(clip.id) },
     { id: "normalize", label: "Normalizar volumen", disabled: !m?.info.audio, run: () => void flows.normalizeAudio(ids, -16) },
+    {
+      id: "denoise",
+      label: "Reducir ruido",
+      disabled: !single || !m?.info.audio || !!clip.freeze,
+      children: [
+        { id: "light", label: "Suave", run: () => void flows.denoiseClip(clip.id, "light") },
+        { id: "medium", label: "Media", run: () => void flows.denoiseClip(clip.id, "medium") },
+        { id: "strong", label: "Fuerte", run: () => void flows.denoiseClip(clip.id, "strong") },
+      ],
+    },
+    { id: "reverse", label: "Invertir clip", disabled: !single || !m || m.kind === "image" || !!clip.freeze, run: () => void flows.reverseClip(clip.id) },
     { id: "enable", label: allEnabled ? "Desactivar clip" : "Activar clip", run: () => void tl.edit({ op: "setClipProps", clipIds: ids, enabled: !allEnabled }) },
     { id: "reveal", label: "Mostrar en la biblioteca", separatorBefore: true, disabled: !m, run: () => m && revealInLibrary(m.id) },
     { id: "del", label: "Eliminar", shortcut: "Supr", danger: true, separatorBefore: true, run: () => void tl.remove(false) },
@@ -349,6 +390,8 @@ function onKey(e: KeyboardEvent) {
     "Ctrl+C": () => tl.copy(),
     "Ctrl+X": () => tl.copy(true),
     "Ctrl+V": () => void tl.paste(),
+    "Ctrl+Alt+C": () => tl.copyEffects(),
+    "Ctrl+Alt+V": () => void tl.pasteEffects(),
     "Ctrl+D": () => void tl.duplicate(),
     "Ctrl+A": () => tl.selectAll(),
     Escape: () => {
@@ -557,8 +600,8 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => t.clips.length ==
               class="transition"
               :class="{ selected: tl.selectedTransition === tr.id }"
               :style="transitionStyle(row.track, tr)"
-              :title="`${transitionLabel(tr.kind)} · ${(tr.frames / tl.fps).toFixed(1).replace('.', ',')} s`"
-              :aria-label="`Transición: ${transitionLabel(tr.kind)}`"
+              :title="`${row.track.kind === 'audio' ? 'Fundido cruzado' : transitionLabel(tr.kind)} · ${(tr.frames / tl.fps).toFixed(1).replace('.', ',')} s`"
+              :aria-label="`Transición: ${row.track.kind === 'audio' ? 'Fundido cruzado' : transitionLabel(tr.kind)}`"
               @pointerdown.stop
               @click.stop="selectTransition(tr.id)"
               @contextmenu.stop.prevent="transitionMenu($event, tr.id)"

@@ -69,6 +69,8 @@ fn font_data(spec: &TextSpec) -> &'static [u8] {
 /// Imagen RGBA (sin premultiplicar) del texto, recortada a su caja.
 #[derive(Debug, Clone)]
 pub struct RenderedText {
+    /// Zona de cada carácter (para que el texto aparezca letra a letra).
+    pub units: Vec<crate::timeline::style::RevealUnit>,
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
@@ -182,7 +184,8 @@ fn rounded_rect_coverage(x: f32, y: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: 
 }
 
 /// Glifos de una línea (identificador, x, y) y su anchura.
-type ShapedLine = (Vec<(GlyphId, f32, f32)>, f32);
+/// Glifos de una línea (glifo, x, y, posición del lápiz, ¿es un espacio?) y su ancho.
+type ShapedLine = (Vec<(GlyphId, f32, f32, f32, bool)>, f32);
 
 /// Dibuja el texto para un cuadro de `frame_height` píxeles de alto.
 pub fn render_text(spec: &TextSpec, frame_height: u32) -> RenderedText {
@@ -201,14 +204,16 @@ pub fn render_text(spec: &TextSpec, frame_height: u32) -> RenderedText {
     let content = if spec.content.trim().is_empty() { " " } else { spec.content.as_str() };
     let mut lines: Vec<ShapedLine> = Vec::new();
     for line in content.split('\n') {
+        let line = line.trim_end_matches('\r');
         let mut buf = rustybuzz::UnicodeBuffer::new();
-        buf.push_str(line.trim_end_matches('\r'));
+        buf.push_str(line);
         let shaped = rustybuzz::shape(&face, &[], buf);
         let mut x = 0.0f32;
         let mut glyphs = Vec::new();
         let n = shaped.len();
         for (i, (info, pos)) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()).enumerate() {
-            glyphs.push((GlyphId(info.glyph_id as u16), x + pos.x_offset as f32 * k, -(pos.y_offset as f32) * k));
+            let space = line.get(info.cluster as usize..).and_then(|t| t.chars().next()).is_some_and(char::is_whitespace);
+            glyphs.push((GlyphId(info.glyph_id as u16), x + pos.x_offset as f32 * k, -(pos.y_offset as f32) * k, x, space));
             x += pos.x_advance as f32 * k;
             if i + 1 < n {
                 x += spacing;
@@ -239,7 +244,7 @@ pub fn render_text(spec: &TextSpec, frame_height: u32) -> RenderedText {
             TextAlign::Right => block_w - line_w,
         };
         let baseline = oy + ascent + li as f32 * line_adv;
-        for &(gid, gx, gy) in glyphs {
+        for &(gid, gx, gy, _, _) in glyphs {
             let g = gid.with_scale_and_position(px_scale, point(ox + shift + gx, baseline + gy));
             if let Some(o) = font.outline_glyph(g) {
                 let b = o.px_bounds();
@@ -301,7 +306,40 @@ pub fn render_text(spec: &TextSpec, frame_height: u32) -> RenderedText {
             }
         }
     }
-    RenderedText { width: w as u32, height: h as u32, rgba }
+    // Zonas de cada carácter: bandas por línea, divididas por la posición del lápiz.
+    let mut units: Vec<crate::timeline::style::RevealUnit> = Vec::new();
+    let (fw, fh) = (w as f64, h as f64);
+    let nlines = lines.len();
+    // Una palabra empieza en cada letra que sigue a un espacio o a un salto de línea.
+    let mut word: i64 = -1;
+    for (li, (glyphs, line_w)) in lines.iter().enumerate() {
+        let shift = match spec.align {
+            TextAlign::Left => 0.0,
+            TextAlign::Center => (block_w - line_w) / 2.0,
+            TextAlign::Right => block_w - line_w,
+        };
+        let baseline = |i: usize| oy + ascent + i as f32 * line_adv;
+        let top = if li == 0 { 0.0 } else { ((baseline(li - 1) - descent) + (baseline(li) - ascent)) / 2.0 };
+        let bottom = if li + 1 == nlines { h as f32 } else { ((baseline(li) - descent) + (baseline(li + 1) - ascent)) / 2.0 };
+        let mut prev_space = true;
+        for (i, &(_, _, _, pen, space)) in glyphs.iter().enumerate() {
+            if !space && prev_space {
+                word += 1;
+            }
+            prev_space = space;
+            let x0 = if i == 0 { 0.0 } else { ox + shift + pen };
+            let x1 = glyphs.get(i + 1).map_or(w as f32, |g| ox + shift + g.3);
+            units.push(crate::timeline::style::RevealUnit {
+                x0: x0 as f64 / fw,
+                y0: top as f64 / fh,
+                x1: x1 as f64 / fw,
+                y1: bottom as f64 / fh,
+                word: word.max(0) as u32,
+                line: li as u32,
+            });
+        }
+    }
+    RenderedText { units, width: w as u32, height: h as u32, rgba }
 }
 
 /// Codifica RGBA como PNG (para la vista previa).
@@ -353,6 +391,26 @@ mod tests {
             let img = render_text(&TextSpec { font: f.into(), bold: true, italic: true, ..base.clone() }, 360);
             assert!(coverage(&img) > 50, "{f}");
         }
+    }
+
+    #[test]
+    fn reveal_units_cover_the_image_by_letters_words_and_lines() {
+        use crate::timeline::style::{reveal_rects, RevealKind};
+        let img = render_text(&TextSpec { content: "Hola mundo\nadiós".into(), shadow: false, ..Default::default() }, 720);
+        assert_eq!(img.units.len(), "Hola mundo".len() + "adiós".chars().count());
+        // Palabras: «Hola» (con su espacio), «mundo», «adiós»; líneas: 2.
+        assert_eq!(img.units.iter().map(|u| u.word).max(), Some(2));
+        assert_eq!(img.units[4].word, 0, "el espacio va con la palabra anterior");
+        assert_eq!(img.units[5].word, 1);
+        assert_eq!(img.units.iter().map(|u| u.line).max(), Some(1));
+        // Las zonas cubren la imagen entera: área total = 1.
+        let area: f64 = img.units.iter().map(|u| (u.x1 - u.x0) * (u.y1 - u.y0)).sum();
+        assert!((area - 1.0).abs() < 1e-6, "{area}");
+        // Mitad de las palabras: se ven las dos primeras (⌈0,5 × 3⌉ = 2), solo en la primera línea.
+        let r = reveal_rects(&img.units, RevealKind::Words, 0.5);
+        assert_eq!(r.len(), "Hola mundo".len());
+        assert_eq!(reveal_rects(&img.units, RevealKind::Lines, 0.4).len(), "Hola mundo".len());
+        assert_eq!(reveal_rects(&img.units, RevealKind::Typewriter, 0.0).len(), 0);
     }
 
     #[test]

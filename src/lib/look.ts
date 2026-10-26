@@ -2,7 +2,7 @@
 // la exportación (crates/astra-core/src/timeline/style.rs y render/layer.rs);
 // las pruebas de ambos lados comparten valores de referencia.
 
-import type { Animation, AnimKind, ColorAdjust, Fit, Look, LookData, Mask, TextSpec, Transform, TransitionKind } from "./types";
+import type { Animation, AnimKind, BlendMode, Fill, Reveal, RevealKind, RevealUnit, ChromaKey, ColorAdjust, Ease, Fit, Key, KeyProp, Keyframes, Look, LookData, Mask, TextSpec, Transform, TransitionKind } from "./types";
 
 export const NEUTRAL_TRANSFORM: Transform = { x: 0, y: 0, scale: 1, rotation: 0, flipH: false, flipV: false };
 export const NEUTRAL_COLOR: ColorAdjust = { brightness: 1, contrast: 1, saturation: 1, temperature: 0, tint: 0, hue: 0, sepia: 0, blur: 0, vignette: 0 };
@@ -19,9 +19,219 @@ export function mergeLook(base: LookData | undefined, patch: LookData): LookData
   return out;
 }
 
+export const DEFAULT_CHROMA: ChromaKey = { color: "#00ff00", similarity: 0.4, softness: 0.1, spill: 0.5 };
+
+// --- Modos de fusión y clave de color (iguales que en timeline/style.rs) ----------
+
+/** Valor de `mix-blend-mode` de CSS para cada modo. */
+export const BLEND_CSS: Record<BlendMode, string> = {
+  normal: "normal",
+  multiply: "multiply",
+  screen: "screen",
+  overlay: "overlay",
+  darken: "darken",
+  lighten: "lighten",
+  add: "plus-lighter",
+  difference: "difference",
+  softLight: "soft-light",
+};
+
+export const BLEND_MODES: Array<{ mode: BlendMode; label: string }> = [
+  { mode: "normal", label: "Normal" },
+  { mode: "multiply", label: "Multiplicar" },
+  { mode: "screen", label: "Trama" },
+  { mode: "overlay", label: "Superponer" },
+  { mode: "softLight", label: "Luz suave" },
+  { mode: "darken", label: "Oscurecer" },
+  { mode: "lighten", label: "Aclarar" },
+  { mode: "add", label: "Sumar (luces)" },
+  { mode: "difference", label: "Diferencia" },
+];
+
+/** Mezcla de un canal (0–1) de fondo `b` y capa `s` (`BlendMode::blend`). */
+export function blendChannel(mode: BlendMode, b: number, s: number): number {
+  switch (mode) {
+    case "normal":
+      return s;
+    case "multiply":
+      return b * s;
+    case "screen":
+      return b + s - b * s;
+    case "overlay":
+      return b <= 0.5 ? 2 * b * s : 2 * b - 1 + s - (2 * b - 1) * s;
+    case "darken":
+      return Math.min(b, s);
+    case "lighten":
+      return Math.max(b, s);
+    case "add":
+      return Math.min(1, b + s);
+    case "difference":
+      return Math.abs(b - s);
+    case "softLight": {
+      if (s <= 0.5) return b - (1 - 2 * s) * b * (1 - b);
+      const d = b <= 0.25 ? ((16 * b - 12) * b + 4) * b : Math.sqrt(b);
+      return b + (2 * s - 1) * (d - b);
+    }
+  }
+}
+
+export function parseHex(c: string): [number, number, number] | null {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(c);
+  return m ? [parseInt(m[1]!, 16) / 255, parseInt(m[2]!, 16) / 255, parseInt(m[3]!, 16) / 255] : null;
+}
+
+/** Parámetros de la clave (`ChromaKey::params`), o `null` si el color es gris. */
+export interface ChromaParams {
+  w: [number, number, number];
+  u: [number, number, number];
+  lo: number;
+  soft: number;
+  spill: number;
+}
+
+export function chromaParams(k: ChromaKey): ChromaParams | null {
+  const c = parseHex(k.color);
+  if (!c) return null;
+  const mean = (c[0] + c[1] + c[2]) / 3;
+  const d: [number, number, number] = [c[0] - mean, c[1] - mean, c[2] - mean];
+  const norm = d[0] * c[0] + d[1] * c[1] + d[2] * c[2];
+  if (norm < 0.01) return null;
+  return {
+    w: [d[0] / norm, d[1] / norm, d[2] / norm],
+    u: d,
+    lo: 1 - clamp(k.similarity, 0, 1),
+    soft: clamp(k.softness, 0.005, 1),
+    spill: clamp(k.spill, 0, 1),
+  };
+}
+
+/** Aplica la clave a un color (0–1): devuelve el color sin reflejo y la opacidad que deja. */
+export function applyChroma(p: ChromaParams, rgb: [number, number, number]): [[number, number, number], number] {
+  const score = p.w[0] * rgb[0] + p.w[1] * rgb[1] + p.w[2] * rgb[2];
+  const alpha = clamp((p.lo - score) / p.soft, 0, 1);
+  const k = p.spill * Math.max(0, score);
+  return [[clamp(rgb[0] - k * p.u[0], 0, 1), clamp(rgb[1] - k * p.u[1], 0, 1), clamp(rgb[2] - k * p.u[2], 0, 1)], alpha];
+}
+
+// --- Aparición de textos (igual que `reveal_rects` en timeline/style.rs) ---------
+
+/** Progreso (0–1) de la aparición en el fotograma `local`, o `null` si ya se ve entero. */
+export function revealProgress(r: Reveal | undefined, local: number): number | null {
+  if (!r || r.kind === "none" || r.frames <= 0) return null;
+  const p = clamp((local + 0.5) / r.frames, 0, 1);
+  return p < 1 ? p : null;
+}
+
+/** Rectángulos [x0, y0, x1, y1] visibles: las primeras ⌈p·n⌉ letras, palabras o líneas. */
+export function revealRects(units: RevealUnit[], kind: RevealKind, p: number): Array<[number, number, number, number]> {
+  const key = (u: RevealUnit, i: number) => (kind === "words" ? u.word : kind === "lines" ? u.line : i);
+  const groups = units.reduce((m, u, i) => Math.max(m, key(u, i) + 1), 0);
+  const shown = Math.ceil(clamp(p, 0, 1) * groups);
+  return units.filter((u, i) => key(u, i) < shown).map((u) => [u.x0, u.y0, u.x1, u.y1]);
+}
+
+export const REVEALS: Array<{ kind: RevealKind; label: string }> = [
+  { kind: "none", label: "De golpe" },
+  { kind: "typewriter", label: "Máquina de escribir" },
+  { kind: "words", label: "Palabra a palabra" },
+  { kind: "lines", label: "Línea a línea" },
+];
+
+// --- Composición: imagen en imagen y pantalla dividida ---------------------------
+
+export interface LayoutPreset {
+  id: string;
+  label: string;
+  patch: LookData;
+  /** Zona que ocupa el clip en el cuadro, en fracciones (para la miniatura). */
+  box: { left: number; top: number; width: number; height: number };
+}
+
+/** Composiciones de un clip que llena el cuadro: en una esquina (imagen en
+ *  imagen, con un margen igual en horizontal y en vertical), en una mitad
+ *  (pantalla dividida, recortando los lados) o a pantalla completa. */
+export function layoutPresets(aspect: number): LayoutPreset[] {
+  const s = 0.35;
+  const margin = 0.04; // del ancho
+  const mx = 0.5 - s / 2 - margin;
+  const my = 0.5 - s / 2 - margin * aspect;
+  // Las posiciones animadas se quitan: si no, mandarían sobre la nueva.
+  const still = { keyframes: { x: [], y: [], scale: [] } };
+  const corner = (id: string, label: string, sx: number, sy: number): LayoutPreset => ({
+    id,
+    label,
+    patch: { ...still, transform: { x: sx * mx, y: sy * my, scale: s }, crop: { left: 0, top: 0, right: 0, bottom: 0 } },
+    box: { left: 0.5 + sx * mx - s / 2, top: 0.5 + sy * my - s / 2, width: s, height: s },
+  });
+  const half = (id: string, label: string, side: number): LayoutPreset => ({
+    id,
+    label,
+    patch: { ...still, transform: { x: side * 0.25, y: 0, scale: 1 }, crop: { left: 0.25, top: 0, right: 0.25, bottom: 0 } },
+    box: { left: side < 0 ? 0 : 0.5, top: 0, width: 0.5, height: 1 },
+  });
+  return [
+    corner("pip-tr", "Esquina superior derecha", 1, -1),
+    corner("pip-tl", "Esquina superior izquierda", -1, -1),
+    corner("pip-br", "Esquina inferior derecha", 1, 1),
+    corner("pip-bl", "Esquina inferior izquierda", -1, 1),
+    half("split-l", "Mitad izquierda", -1),
+    half("split-r", "Mitad derecha", 1),
+    {
+      id: "full",
+      label: "Pantalla completa",
+      patch: { ...still, transform: { x: 0, y: 0, scale: 1 }, crop: { left: 0, top: 0, right: 0, bottom: 0 } },
+      box: { left: 0, top: 0, width: 1, height: 1 },
+    },
+  ];
+}
+
+// --- Fondos (iguales que `Fill::t_at` y `render_fill` en el núcleo) -------------
+
+/** Fondo como `background` de CSS (el navegador usa las mismas fórmulas que el núcleo). */
+export function fillCss(f: Fill): string {
+  if (f.kind === "linear") return `linear-gradient(${f.angle}deg, ${f.color}, ${f.color2})`;
+  if (f.kind === "radial") return `radial-gradient(circle farthest-corner at center, ${f.color}, ${f.color2})`;
+  return f.color;
+}
+
+/** Posición (0–1) en el degradado del punto (x, y) de un cuadro de w×h. */
+export function fillT(f: Fill, x: number, y: number, w: number, h: number): number {
+  const cx = x - w / 2;
+  const cy = y - h / 2;
+  if (f.kind === "linear") {
+    const a = (f.angle * Math.PI) / 180;
+    const len = Math.abs(w * Math.sin(a)) + Math.abs(h * Math.cos(a));
+    return clamp((cx * Math.sin(a) - cy * Math.cos(a)) / Math.max(1e-9, len) + 0.5, 0, 1);
+  }
+  if (f.kind === "radial") return clamp(Math.hypot(cx, cy) / Math.max(1e-9, Math.hypot(w, h) / 2), 0, 1);
+  return 0;
+}
+
+export const DEFAULT_FILL: Fill = { kind: "solid", color: "#1e2a44", color2: "#0b0d12", angle: 180 };
+
+export const FILL_PRESETS: Array<{ id: string; label: string; fill: Fill }> = [
+  { id: "black", label: "Negro", fill: { ...DEFAULT_FILL, color: "#000000" } },
+  { id: "white", label: "Blanco", fill: { ...DEFAULT_FILL, color: "#ffffff" } },
+  { id: "night", label: "Azul noche", fill: { ...DEFAULT_FILL, color: "#1e2a44" } },
+  { id: "sunset", label: "Atardecer", fill: { kind: "linear", color: "#ff7a59", color2: "#8b3fb8", angle: 160 } },
+  { id: "ocean", label: "Océano", fill: { kind: "linear", color: "#2fb6c7", color2: "#1d3a8a", angle: 180 } },
+  { id: "mint", label: "Menta", fill: { kind: "linear", color: "#b8f2c9", color2: "#3fbf8f", angle: 135 } },
+  { id: "spot", label: "Foco", fill: { kind: "radial", color: "#4a5578", color2: "#0b0d12", angle: 180 } },
+  { id: "gold", label: "Dorado", fill: { kind: "radial", color: "#ffe08a", color2: "#b8741a", angle: 180 } },
+];
+
+export const KEY_PROPS: KeyProp[] = ["x", "y", "scale", "rotation", "opacity", "volume"];
+
+const noKeys = (): Keyframes => ({ x: [], y: [], scale: [], rotation: [], opacity: [], volume: [] });
+
 /** Aspecto completo a partir de lo que guarda el proyecto (que omite lo neutro). */
 export function lookOf(d: LookData | undefined): Look {
   return {
+    lut: d?.lut ?? null,
+    crop: { left: 0, top: 0, right: 0, bottom: 0, ...d?.crop },
+    blend: d?.blend ?? "normal",
+    chroma: d?.chroma ? { ...DEFAULT_CHROMA, ...d.chroma } : null,
+    keyframes: { ...noKeys(), ...d?.keyframes },
     fit: d?.fit ?? "contain",
     transform: { ...NEUTRAL_TRANSFORM, ...d?.transform },
     opacity: d?.opacity ?? 1,
@@ -169,6 +379,70 @@ export function fitSize(src: [number, number], canvas: [number, number], fit: Fi
 
 const easeOut = (t: number) => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
 
+// --- Fotogramas clave (iguales que `eval_keys` en timeline/style.rs) -------------
+
+const easeInOutKey = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+
+/** Valor de una lista ordenada de fotogramas clave en el fotograma `f` (o `null` si no hay). */
+export function evalKeys(keys: Key[] | undefined, f: number): number | null {
+  if (!keys?.length) return null;
+  const first = keys[0]!;
+  const last = keys[keys.length - 1]!;
+  if (f <= first.frame) return first.value;
+  if (f >= last.frame) return last.value;
+  let i = 0;
+  while (i + 1 < keys.length && keys[i + 1]!.frame <= f) i++;
+  const a = keys[i]!;
+  const b = keys[Math.min(i + 1, keys.length - 1)]!;
+  const span = b.frame - a.frame;
+  if (span <= 0) return b.value;
+  const t0 = (f - a.frame) / span;
+  const ease: Ease = a.ease ?? "smooth";
+  const t = ease === "linear" ? t0 : ease === "hold" ? 0 : easeInOutKey(t0);
+  return a.value + (b.value - a.value) * t;
+}
+
+/** Transformación en el fotograma `local` del clip, con sus fotogramas clave. */
+export function transformAt(look: Look, local: number): Transform {
+  const k = look.keyframes;
+  const t = look.transform;
+  return {
+    ...t,
+    x: evalKeys(k.x, local) ?? t.x,
+    y: evalKeys(k.y, local) ?? t.y,
+    scale: evalKeys(k.scale, local) ?? t.scale,
+    rotation: evalKeys(k.rotation, local) ?? t.rotation,
+  };
+}
+
+/** Opacidad en el fotograma `local` (sin fundidos ni animaciones). */
+export const opacityAt = (look: Look, local: number) => evalKeys(look.keyframes.opacity, local) ?? look.opacity;
+
+/** Inserta o sustituye el fotograma clave de `frame` (conserva su suavizado si ya existía). */
+export function upsertKey(keys: Key[], frame: number, value: number, ease?: Ease): Key[] {
+  const out = keys.filter((k) => k.frame !== frame);
+  const prev = keys.find((k) => k.frame === frame);
+  const e = ease ?? prev?.ease;
+  out.push(e && e !== "smooth" ? { frame, value, ease: e } : { frame, value });
+  return out.sort((a, b) => a.frame - b.frame);
+}
+
+export const keyAt = (keys: Key[], frame: number) => keys.find((k) => k.frame === frame) ?? null;
+
+/** Valor fijo (sin animar) de una propiedad. */
+export function staticValue(look: Look, prop: KeyProp, volume = 1): number {
+  if (prop === "opacity") return look.opacity;
+  if (prop === "volume") return volume;
+  return look.transform[prop];
+}
+
+/** Parche que fija el valor estático de una propiedad (no vale para el volumen). */
+export function staticPatch(prop: Exclude<KeyProp, "volume">, value: number): LookData {
+  return prop === "opacity" ? { opacity: value } : { transform: { [prop]: value } };
+}
+
+
+
 export interface AnimatedState {
   opacity: number;
   dx: number;
@@ -215,21 +489,67 @@ export function animate(local: number, duration: number, look: Look): AnimatedSt
   return st;
 }
 
+/** Polígono en fracciones del cuadro. */
+export type Polygon = Array<[number, number]>;
+
 export interface TransitionFrame {
   outOpacity: number;
   inOpacity: number;
   outOffset: [number, number];
   inOffset: [number, number];
+  outScale: number;
   inScale: number;
+  /** Giro añadido, en grados. */
+  outRotation: number;
+  inRotation: number;
+  /** Desenfoque añadido, en fracción de la altura del cuadro. */
+  outBlur: number;
+  inBlur: number;
   inRect: [number, number, number, number];
   inIris: number | null;
+  /** Unión de polígonos visibles del entrante (`[]` = nada). */
+  inPolys: Polygon[] | null;
+  /** Fundido sobre el saliente: [color 0–1, opacidad]. */
   dip: [number, number] | null;
+  /** Destello sobre el entrante: [color 0–1, opacidad]. */
+  flash: [number, number] | null;
 }
 
-export function transitionFrame(kind: TransitionKind, progress: number): TransitionFrame {
+const easeInOut = (t: number) => {
+  const x = clamp(t, 0, 1);
+  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+};
+
+const smoothstep = (a: number, b: number, x: number) => {
+  const t = clamp((x - a) / (b - a), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+/** Número de bandas de las persianas (igual que `BLINDS` en Rust). */
+export const BLINDS = 8;
+
+/** Fotograma de una transición (`render/style.rs::transition_frame`). `aspect` = ancho / alto. */
+export function transitionFrame(kind: TransitionKind, progress: number, aspect = 16 / 9): TransitionFrame {
   const p = clamp(progress, 0, 1);
-  const f: TransitionFrame = { outOpacity: 1, inOpacity: 1, outOffset: [0, 0], inOffset: [0, 0], inScale: 1, inRect: [0, 0, 1, 1], inIris: null, dip: null };
+  const f: TransitionFrame = {
+    outOpacity: 1,
+    inOpacity: 1,
+    outOffset: [0, 0],
+    inOffset: [0, 0],
+    outScale: 1,
+    inScale: 1,
+    outRotation: 0,
+    inRotation: 0,
+    outBlur: 0,
+    inBlur: 0,
+    inRect: [0, 0, 1, 1],
+    inIris: null,
+    inPolys: null,
+    dip: null,
+    flash: null,
+  };
   const e = easeOut(p);
+  const io = easeInOut(p);
   switch (kind) {
     case "dissolve":
       f.inOpacity = p;
@@ -267,21 +587,130 @@ export function transitionFrame(kind: TransitionKind, progress: number): Transit
       f.outOffset = [e, 0];
       f.inOffset = [e - 1, 0];
       break;
+    case "pushUp":
+      f.outOffset = [0, -e];
+      f.inOffset = [0, 1 - e];
+      break;
+    case "pushDown":
+      f.outOffset = [0, e];
+      f.inOffset = [0, e - 1];
+      break;
     case "slideLeft":
       f.inOffset = [1 - e, 0];
       break;
     case "slideRight":
       f.inOffset = [e - 1, 0];
       break;
+    case "slideUp":
+      f.inOffset = [0, 1 - e];
+      break;
+    case "slideDown":
+      f.inOffset = [0, e - 1];
+      break;
     case "zoomIn":
       f.inScale = 0.3 + 0.7 * e;
+      f.inOpacity = e;
+      break;
+    case "zoomOut":
+      f.inScale = 1.6 - 0.6 * e;
       f.inOpacity = e;
       break;
     case "iris":
       f.inIris = p;
       break;
+    case "blurDissolve":
+      f.inOpacity = p;
+      f.outBlur = 0.025 * p;
+      f.inBlur = 0.025 * (1 - p);
+      break;
+    case "crossZoom":
+      f.outScale = 1 + io;
+      f.outBlur = 0.03 * io;
+      f.inScale = 2 - io;
+      f.inBlur = 0.03 * (1 - io);
+      f.inOpacity = smoothstep(0.35, 0.65, p);
+      break;
+    case "spin":
+      f.inScale = 0.05 + 0.95 * e;
+      f.inRotation = -270 * (1 - e);
+      f.inOpacity = Math.min(1, p * 3);
+      break;
+    case "whipLeft":
+    case "whipRight": {
+      const d = kind === "whipLeft" ? 1 : -1;
+      const blur = 0.16 * p * (1 - p);
+      f.outOffset = [-d * io, 0];
+      f.inOffset = [d * (1 - io), 0];
+      f.outBlur = blur;
+      f.inBlur = blur;
+      break;
+    }
+    case "blindsH":
+    case "blindsV": {
+      f.inPolys = Array.from({ length: BLINDS }, (_, i) => {
+        const a = i / BLINDS;
+        const b = a + p / BLINDS;
+        return kind === "blindsH"
+          ? ([[0, a], [1, a], [1, b], [0, b]] as Polygon)
+          : ([[a, 0], [b, 0], [b, 1], [a, 1]] as Polygon);
+      });
+      break;
+    }
+    case "clockWipe": {
+      if (p < 1) {
+        const asp = Math.max(0.01, aspect);
+        const r = Math.sqrt(asp * asp + 1);
+        const sweep = 2 * Math.PI * p;
+        const steps = Math.max(1, Math.ceil(sweep / (Math.PI / 30)));
+        const poly: Polygon = [[0.5, 0.5]];
+        for (let i = 0; i <= steps; i++) {
+          const a = -Math.PI / 2 + (sweep * i) / steps;
+          poly.push([0.5 + (Math.cos(a) * r) / asp, 0.5 + Math.sin(a) * r]);
+        }
+        f.inPolys = p > 0 ? [poly] : [];
+      }
+      break;
+    }
+    case "diamond":
+      f.inPolys = [[[0.5, 0.5 - p], [0.5 + p, 0.5], [0.5, 0.5 + p], [0.5 - p, 0.5]]];
+      break;
+    case "doorsOpenH":
+      f.inRect = [0.5 - p / 2, 0, 0.5 + p / 2, 1];
+      break;
+    case "doorsOpenV":
+      f.inRect = [0, 0.5 - p / 2, 1, 0.5 + p / 2];
+      break;
+    case "boxIn":
+      f.inRect = [0.5 - p / 2, 0.5 - p / 2, 0.5 + p / 2, 0.5 + p / 2];
+      break;
+    case "wipeDiagonal":
+      f.inPolys = [[[0, 0], [2 * p, 0], [0, 2 * p]]];
+      break;
+    case "flash":
+      f.inOpacity = smoothstep(0.45, 0.55, p);
+      f.flash = [1, Math.max(0, 1 - Math.abs(2 * p - 1))];
+      break;
   }
   return f;
+}
+
+/** Trazado SVG (`d`) de una unión de polígonos en fracciones (para `clipPathUnits="objectBoundingBox"`). */
+export function polygonsPath(polys: Polygon[]): string {
+  if (!polys.length) return "M0 0Z";
+  return polys.map((poly) => `M${poly.map(([x, y]) => `${+x.toFixed(5)} ${+y.toFixed(5)}`).join("L")}Z`).join("");
+}
+
+/** `true` si el punto está dentro de alguno de los polígonos (regla par-impar). */
+export function insidePolygons(polys: Polygon[], x: number, y: number): boolean {
+  return polys.some((poly) => {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, yi] = poly[i]!;
+      const [xj, yj] = poly[j]!;
+      if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return poly.length >= 3 && inside;
+  });
 }
 
 // --- Catálogos para la interfaz ---------------------------------------------------
@@ -290,16 +719,35 @@ export const TRANSITIONS: Array<{ kind: TransitionKind; label: string; group: st
   { kind: "dissolve", label: "Fundido encadenado", group: "Fundidos" },
   { kind: "dipToBlack", label: "Fundido a negro", group: "Fundidos" },
   { kind: "dipToWhite", label: "Fundido a blanco", group: "Fundidos" },
+  { kind: "blurDissolve", label: "Fundido desenfocado", group: "Fundidos" },
+  { kind: "flash", label: "Destello", group: "Fundidos" },
   { kind: "wipeRight", label: "Cortinilla a la derecha", group: "Cortinillas" },
   { kind: "wipeLeft", label: "Cortinilla a la izquierda", group: "Cortinillas" },
   { kind: "wipeDown", label: "Cortinilla hacia abajo", group: "Cortinillas" },
   { kind: "wipeUp", label: "Cortinilla hacia arriba", group: "Cortinillas" },
-  { kind: "iris", label: "Iris", group: "Cortinillas" },
+  { kind: "wipeDiagonal", label: "Cortinilla diagonal", group: "Cortinillas" },
+  { kind: "clockWipe", label: "Reloj", group: "Cortinillas" },
+  { kind: "blindsH", label: "Persianas horizontales", group: "Cortinillas" },
+  { kind: "blindsV", label: "Persianas verticales", group: "Cortinillas" },
+  { kind: "iris", label: "Iris", group: "Formas" },
+  { kind: "diamond", label: "Rombo", group: "Formas" },
+  { kind: "boxIn", label: "Caja", group: "Formas" },
+  { kind: "doorsOpenH", label: "Abrir en horizontal", group: "Formas" },
+  { kind: "doorsOpenV", label: "Abrir en vertical", group: "Formas" },
   { kind: "pushLeft", label: "Empujar a la izquierda", group: "Movimiento" },
   { kind: "pushRight", label: "Empujar a la derecha", group: "Movimiento" },
+  { kind: "pushUp", label: "Empujar hacia arriba", group: "Movimiento" },
+  { kind: "pushDown", label: "Empujar hacia abajo", group: "Movimiento" },
   { kind: "slideLeft", label: "Deslizar desde la derecha", group: "Movimiento" },
   { kind: "slideRight", label: "Deslizar desde la izquierda", group: "Movimiento" },
-  { kind: "zoomIn", label: "Zoom", group: "Movimiento" },
+  { kind: "slideUp", label: "Deslizar desde abajo", group: "Movimiento" },
+  { kind: "slideDown", label: "Deslizar desde arriba", group: "Movimiento" },
+  { kind: "whipLeft", label: "Barrido rápido a la izquierda", group: "Movimiento" },
+  { kind: "whipRight", label: "Barrido rápido a la derecha", group: "Movimiento" },
+  { kind: "zoomIn", label: "Zoom", group: "Zoom y giro" },
+  { kind: "zoomOut", label: "Alejar", group: "Zoom y giro" },
+  { kind: "crossZoom", label: "Zoom cruzado", group: "Zoom y giro" },
+  { kind: "spin", label: "Giro", group: "Zoom y giro" },
 ];
 
 export const transitionLabel = (k: TransitionKind) => TRANSITIONS.find((t) => t.kind === k)?.label ?? k;
@@ -392,6 +840,18 @@ export const TITLE_PRESETS: Array<{ id: string; label: string; text: Partial<Tex
     label: "Manuscrito",
     text: { content: "Recuerdos", font: "Caveat", size: 0.13, color: "#ffe9b0" },
     look: { animIn: { kind: "slideUp", frames: 18 }, animOut: { kind: "fade", frames: 15 } },
+  },
+  {
+    id: "typewriter",
+    label: "Máquina de escribir",
+    text: { content: "Érase una vez…", font: "Inter", bold: false, size: 0.075, reveal: { kind: "typewriter", frames: 45 } },
+    look: { animOut: { kind: "fade", frames: 12 } },
+  },
+  {
+    id: "words",
+    label: "Palabra a palabra",
+    text: { content: "Cada palabra cuenta", font: "Montserrat", size: 0.085, reveal: { kind: "words", frames: 36 } },
+    look: { animOut: { kind: "fade", frames: 12 } },
   },
   {
     id: "chapter",

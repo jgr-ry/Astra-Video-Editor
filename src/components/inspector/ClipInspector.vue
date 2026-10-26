@@ -1,17 +1,22 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { AudioLines, AudioWaveform, Film, Image as ImageIcon, Scissors, ScissorsLineDashed, Snowflake, SquareSplitVertical, Trash2, Type, Volume2, VolumeX, Wand2 } from "@lucide/vue";
+import { AudioLines, PaintBucket, Rewind, AudioWaveform, Film, Image as ImageIcon, Scissors, ScissorsLineDashed, Snowflake, SquareSplitVertical, Trash2, Type, Volume2, VolumeX, Wand2 } from "@lucide/vue";
 import * as flows from "@/lib/workflows";
 import type { Clip, MediaItem, Track } from "@/lib/types";
-import { clipEnd, framesToUs, mediaIdOf, textOf } from "@/lib/timeline";
+import { clipEnd, fillOf, framesToUs, mediaIdOf, textOf } from "@/lib/timeline";
 import InspectorVideo from "./InspectorVideo.vue";
 import InspectorColor from "./InspectorColor.vue";
 import InspectorText from "./InspectorText.vue";
+import InspectorFill from "./InspectorFill.vue";
 import SliderField from "./SliderField.vue";
 import { formatTimecode } from "@/lib/timecode";
 import { useTimeline } from "@/stores/timeline";
 import { useProject } from "@/stores/project";
 import PropList from "./PropList.vue";
+import KeyButton from "./KeyButton.vue";
+import { EQ_PRESETS } from "@/lib/audioFx";
+import type { DenoiseStrength, EqPreset } from "@/lib/types";
+import { lookOf } from "@/lib/look";
 
 const props = defineProps<{ items: Array<{ track: Track; clip: Clip }> }>();
 const tl = useTimeline();
@@ -30,13 +35,15 @@ const audioItems = computed(() =>
   }),
 );
 
-type Tab = "text" | "video" | "color" | "audio";
+type Tab = "text" | "fill" | "video" | "color" | "audio";
 const tab = ref<Tab>("video");
 const hasVideo = computed(() => props.items.some(({ track }) => track.kind === "video"));
 const textClip = computed(() => (single.value && textOf(single.value.clip) ? single.value.clip : null));
+const fillClip = computed(() => (single.value && fillOf(single.value.clip) ? single.value.clip : null));
 const tabs = computed(() => {
   const t: Array<{ id: Tab; label: string }> = [];
   if (textClip.value) t.push({ id: "text", label: "Texto" });
+  if (fillClip.value) t.push({ id: "fill", label: "Fondo" });
   if (hasVideo.value) t.push({ id: "video", label: "Vídeo" }, { id: "color", label: "Color" });
   if (audioItems.value.length) t.push({ id: "audio", label: "Audio" });
   return t;
@@ -46,6 +53,7 @@ watch(
   () => {
     if (!tabs.value.some((t) => t.id === tab.value)) tab.value = tabs.value[0]?.id ?? "video";
     if (textClip.value) tab.value = "text";
+    if (fillClip.value) tab.value = "fill";
   },
   { immediate: true },
 );
@@ -62,6 +70,7 @@ const kindIcon = computed(() => {
   if (!s) return Film;
   if (s.track.kind === "audio") return AudioLines;
   if (textOf(s.clip)) return Type;
+  if (fillOf(s.clip)) return PaintBucket;
   return mediaOf(s.clip)?.kind === "image" ? ImageIcon : Film;
 });
 
@@ -70,6 +79,7 @@ const title = computed(() => {
   if (s) {
     const t = textOf(s.clip);
     if (t) return t.content.split("\n")[0]?.trim() || "Texto";
+    if (fillOf(s.clip)) return "Fondo";
     return mediaOf(s.clip)?.name ?? "Clip";
   }
   return `${props.items.length} clips`;
@@ -106,6 +116,14 @@ const allEnabled = computed(() => props.items.every((x) => x.clip.enabled));
 const ids = computed(() => props.items.map((x) => x.clip.id));
 const audioIds = computed(() => audioItems.value.map((x) => x.clip.id));
 const allMuted = computed(() => audioItems.value.length > 0 && audioItems.value.every((x) => x.clip.muted));
+const eq = computed<EqPreset | null>(() => {
+  const vals = new Set(audioItems.value.map((x) => x.clip.eq ?? "none"));
+  return vals.size === 1 ? [...vals][0]! : null;
+});
+function setEq(id: EqPreset) {
+  void tl.edit({ op: "setClipProps", clipIds: audioIds.value, eq: id }, { select: false });
+}
+const singleAudio = computed(() => (audioItems.value.length === 1 ? audioItems.value[0]!.clip.id : null));
 
 // --- Volumen en decibelios (como en el mezclador) ---
 const MIN_DB = -60;
@@ -114,7 +132,8 @@ const toDb = (v: number) => (v <= 0 ? -Infinity : 20 * Math.log10(v));
 const fromDb = (db: number) => (db <= MIN_DB ? 0 : Math.pow(10, db / 20));
 
 const volume = computed(() => {
-  const vals = audioItems.value.map((x) => x.clip.volume);
+  // En el cabezal (si el volumen está animado, el de sus fotogramas clave).
+  const vals = audioItems.value.map((x) => tl.volumeAt(x.clip.id, tl.playhead));
   if (!vals.length) return null;
   const first = vals[0]!;
   return vals.every((v) => Math.abs(v - first) < 1e-6) ? first : null;
@@ -136,7 +155,12 @@ function onVolumeInput(e: Event) {
 async function commitVolume(db: number) {
   // Un pequeño imán en 0 dB para volver fácilmente al volumen original.
   const snapped = Math.abs(db) < 0.6 ? 0 : db;
-  await tl.edit({ op: "setClipProps", clipIds: audioIds.value, volume: fromDb(snapped) }, { select: false });
+  const v = fromDb(snapped);
+  // Con el volumen animado, el cambio va al fotograma clave del cabezal.
+  const keyed = audioItems.value.filter((x) => lookOf(x.clip.look).keyframes.volume.length).map((x) => x.clip.id);
+  const fixed = audioIds.value.filter((id) => !keyed.includes(id));
+  if (fixed.length) await tl.edit({ op: "setClipProps", clipIds: fixed, volume: v }, { select: false });
+  if (keyed.length) await tl.setProps(keyed, { volume: v }, "Volumen");
   draftDb.value = null;
 }
 
@@ -175,6 +199,17 @@ const loudness = ref(-16);
 const normalize = () => tool(() => flows.normalizeAudio(audioIds.value, loudness.value));
 const removeSilences = () => single.value && tool(() => flows.removeSilences(single.value!.clip.id));
 const splitScenes = () => videoClip.value && tool(() => flows.splitScenes(videoClip.value!.id));
+const duckDb = ref(-12);
+const duck = () => single.value && tool(() => flows.duckUnderVoice(single.value!.clip.id, duckDb.value));
+const denoiseStrength = ref<DenoiseStrength>("medium");
+const denoise = () => single.value && tool(() => flows.denoiseClip(single.value!.clip.id, denoiseStrength.value));
+/** Clip de un medio de vídeo o de sonido que se puede invertir. */
+const reversible = computed(() => {
+  const s = single.value;
+  const m = s && mediaOf(s.clip);
+  return !!s && !!m && m.kind !== "image" && !s.clip.freeze;
+});
+const reverse = () => single.value && tool(() => flows.reverseClip(single.value!.clip.id));
 
 const canSplit = computed(() => props.items.some((x) => tl.playhead > x.clip.start && tl.playhead < clipEnd(x.clip)));
 const canSeparate = computed(() =>
@@ -197,7 +232,7 @@ function showInLibrary() {
       <component :is="kindIcon" :size="16" class="kind" />
       <div class="names">
         <h2 class="truncate" :title="title">{{ title }}</h2>
-        <button v-if="single && !textClip" type="button" class="link faint" @click="showInLibrary">Ver el medio original</button>
+        <button v-if="single && !textClip && !fillClip" type="button" class="link faint" @click="showInLibrary">Ver el medio original</button>
       </div>
     </header>
 
@@ -206,12 +241,13 @@ function showInLibrary() {
     </div>
 
     <InspectorText v-if="tab === 'text' && textClip" :clip="textClip" />
+    <InspectorFill v-if="tab === 'fill' && fillClip" :clip="fillClip" />
     <InspectorColor v-if="tab === 'color'" :items="items" />
     <template v-if="tab === 'video'">
       <InspectorVideo :items="items" />
     </template>
 
-    <template v-if="tab === 'video' || tab === 'text' || !tabs.length">
+    <template v-if="tab === 'video' || tab === 'text' || tab === 'fill' || !tabs.length">
       <PropList title="Tiempo" :rows="timing" />
       <section class="group">
         <label class="row-switch">
@@ -265,6 +301,7 @@ function showInLibrary() {
             @keydown="onDbKey"
             @focus="($event.target as HTMLInputElement).select()"
           />
+          <KeyButton :clip-id="singleAudio" prop="volume" :value="volume ?? 1" label="Volumen" />
         </div>
         <div class="presets">
           <button type="button" class="btn small" :disabled="allMuted" @click="commitVolume(-6)">−6 dB</button>
@@ -272,6 +309,23 @@ function showInLibrary() {
           <button type="button" class="btn small" :disabled="allMuted" @click="commitVolume(6)">+6 dB</button>
         </div>
         <p class="hint faint">Puedes subirlo hasta +12 dB por encima del original.</p>
+      </section>
+      <section class="group">
+        <h3>Ecualizador</h3>
+        <div class="eq-presets" role="radiogroup" aria-label="Ecualización">
+          <button
+            v-for="p in EQ_PRESETS"
+            :key="p.id"
+            type="button"
+            class="btn small"
+            role="radio"
+            :aria-checked="eq === p.id"
+            :title="p.hint"
+            @click="setEq(p.id)"
+          >
+            {{ p.label }}
+          </button>
+        </div>
       </section>
       <section class="group tools-audio">
         <h3>Herramientas automáticas</h3>
@@ -284,6 +338,32 @@ function showInLibrary() {
         <button v-if="single" type="button" class="btn small" :disabled="busyTool" @click="removeSilences">
           <ScissorsLineDashed :size="14" />Quitar silencios
         </button>
+        <div v-if="single" class="row-tool">
+          <select v-model.number="duckDb" class="select" aria-label="Cuánto bajar con la voz">
+            <option :value="-6">Bajar −6 dB</option>
+            <option :value="-12">Bajar −12 dB</option>
+            <option :value="-18">Bajar −18 dB</option>
+          </select>
+          <button type="button" class="btn small" :disabled="busyTool" title="Para la música: baja su volumen mientras hablan en otras pistas" @click="duck">
+            <AudioLines :size="14" />Bajar con la voz
+          </button>
+        </div>
+        <div v-if="single && !single.clip.freeze" class="row-tool">
+          <select v-model="denoiseStrength" class="select" aria-label="Intensidad de la reducción de ruido">
+            <option value="light">Ruido suave</option>
+            <option value="medium">Ruido medio</option>
+            <option value="strong">Ruido fuerte</option>
+          </select>
+          <button
+            type="button"
+            class="btn small"
+            :disabled="busyTool"
+            title="Quita el ruido de fondo constante (zumbido, siseo, ventilador). Crea una copia limpia del sonido; el original no cambia"
+            @click="denoise"
+          >
+            <AudioWaveform :size="14" />Reducir ruido
+          </button>
+        </div>
         <p class="hint faint">Se analiza el sonido en tu equipo. Puedes deshacer el resultado con Ctrl+Z.</p>
       </section>
       <section class="group fades">
@@ -328,6 +408,16 @@ function showInLibrary() {
       </button>
       <button v-if="videoClip" type="button" class="btn small" :disabled="busyTool" title="Divide el clip en cada cambio de plano" @click="splitScenes">
         <Wand2 :size="14" />Dividir por planos
+      </button>
+      <button
+        v-if="reversible"
+        type="button"
+        class="btn small"
+        :disabled="busyTool"
+        title="Reproduce el clip al revés (imagen y sonido). Crea una copia invertida; el original no cambia"
+        @click="reverse"
+      >
+        <Rewind :size="14" />Invertir
       </button>
       <button type="button" class="btn small del" @click="tl.remove(false)"><Trash2 :size="14" />Eliminar</button>
     </section>
@@ -483,5 +573,16 @@ h3 {
 
 .btn.del:hover {
   color: var(--danger);
+}
+
+.eq-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.eq-presets .btn[aria-checked="true"] {
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 </style>

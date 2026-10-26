@@ -62,13 +62,29 @@ const RECIPES: &[(&str, &[&str])] = &[
         "-f", "lavfi", "-i", "testsrc=s=320x180:r=30:d=1",
         "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast",
     ]),
+    // Tono grave de 60 Hz y amplitud 0,5 (ecualización).
+    ("low_60hz.wav", &["-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*60*t):s=48000:d=2", "-c:a", "pcm_s16le"]),
+    // Pantalla verde con un recuadro blanco en el centro (clave de color).
+    ("greenscreen_2s.mp4", &[
+        "-f", "lavfi", "-i", "color=c=0x00ff00:s=320x180:r=30:d=2",
+        "-vf", "drawbox=x=120:y=60:w=80:h=60:color=white:t=fill", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast",
+    ]),
+    // Brillo que sube fotograma a fotograma y un tono solo en el último segundo (invertir).
+    ("ramp_3s.mov", &[
+        "-f", "lavfi", "-i", "color=c=black:s=320x180:r=30:d=3",
+        "-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*440*t)*gt(t\\,2):s=48000:d=3",
+        "-vf", "geq=lum='N*2.5':cb=128:cr=128", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast",
+        "-c:a", "pcm_s16le", "-shortest",
+    ]),
+    // Tono durante 1 s sobre un siseo constante de unos −35 dBFS (reducir ruido).
+    ("noisy_tone.wav", &["-f", "lavfi", "-i", "aevalsrc=0.3*sin(2*PI*440*t)*lt(t\\,1)+0.03*(random(0)*2-1):s=48000:d=3", "-c:a", "pcm_s16le"]),
 ];
 
 static FIXTURES: OnceLock<Fixtures> = OnceLock::new();
 
 pub fn fixtures() -> &'static Fixtures {
     FIXTURES.get_or_init(|| {
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("astra-fixtures-v2");
+        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("astra-fixtures-v3");
         std::fs::create_dir_all(&dir).unwrap();
         for (name, args) in RECIPES {
             let out = dir.join(name);

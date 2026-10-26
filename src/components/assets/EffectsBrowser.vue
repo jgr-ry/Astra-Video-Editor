@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { colorMatrix, EFFECTS, FILTERS, matrixValues, NEUTRAL_COLOR } from "@/lib/look";
+import { colorMatrix, EFFECTS, FILTERS, layoutPresets, matrixValues, NEUTRAL_COLOR } from "@/lib/look";
 import type { LookData } from "@/lib/types";
 import { useTimeline } from "@/stores/timeline";
 import { useNotices } from "@/stores/notices";
+import { useProject } from "@/stores/project";
 import { startDrag } from "@/components/library/useMediaDrag";
 
 // Filtros, efectos y animaciones: un clic los aplica a los clips de vídeo
@@ -16,7 +17,7 @@ interface Item {
   id: string;
   label: string;
   patch: LookData;
-  swatch: { filter?: string; vignette?: number; blur?: number; anim?: string };
+  swatch: { filter?: string; vignette?: number; blur?: number; anim?: string; box?: { left: number; top: number; width: number; height: number } };
 }
 
 const filters = computed<Item[]>(() =>
@@ -32,6 +33,12 @@ const filters = computed<Item[]>(() =>
 const effects = computed<Item[]>(() =>
   EFFECTS.map((e) => ({ id: e.id, label: e.label, patch: { color: e.color }, swatch: { filter: e.color.hue ? `hue-rotate(${e.color.hue}deg)` : undefined, vignette: e.color.vignette, blur: e.color.blur } })),
 );
+
+const project = useProject();
+const layouts = computed<Item[]>(() => {
+  const st = project.project?.settings;
+  return layoutPresets(st ? st.width / st.height : 16 / 9).map((p) => ({ id: p.id, label: p.label, patch: p.patch, swatch: { box: p.box } }));
+});
 
 const sec = (s: number) => Math.round(s * tl.fps);
 const animations = computed<Item[]>(() => [
@@ -60,6 +67,7 @@ const sections = computed(() => [
   { title: "Filtros", items: filters.value },
   { title: "Efectos", items: effects.value },
   { title: "Animaciones", items: animations.value },
+  { title: "Composición", items: layouts.value },
 ]);
 </script>
 
@@ -85,7 +93,16 @@ const sections = computed(() => [
           @pointerdown="drag($event, it)"
           @click="apply(it)"
         >
-          <span class="swatch" :class="it.swatch.anim ? `anim-${it.swatch.anim}` : ''">
+          <span v-if="it.swatch.box" class="swatch layout">
+            <span
+              class="scene"
+              :style="{ left: `${it.swatch.box.left * 100}%`, top: `${it.swatch.box.top * 100}%`, width: `${it.swatch.box.width * 100}%`, height: `${it.swatch.box.height * 100}%` }"
+            >
+              <span class="sun" />
+              <span class="hill" />
+            </span>
+          </span>
+          <span v-else class="swatch" :class="it.swatch.anim ? `anim-${it.swatch.anim}` : ''">
             <span class="scene" :style="{ filter: [it.swatch.filter, it.swatch.blur ? `blur(${it.swatch.blur * 400}px)` : ''].filter(Boolean).join(' ') || undefined }">
               <span class="sun" />
               <span class="hill" />
@@ -164,7 +181,18 @@ h3 {
 }
 
 .scene {
+  overflow: hidden;
   background: linear-gradient(180deg, #6fb7ef 0%, #f3c78a 70%);
+}
+
+/* Composición: el clip (la escena) sobre el resto del cuadro, más oscuro. */
+.swatch.layout {
+  background: #252b38;
+}
+
+.swatch.layout .scene {
+  inset: auto;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.5);
 }
 
 .sun {

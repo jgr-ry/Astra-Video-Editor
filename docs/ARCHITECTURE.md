@@ -52,6 +52,20 @@ recursos derivados en la caché, nombrados por la huella del archivo
 (XXH3-128 del tamaño + primer y último MiB). Se comparten entre proyectos y se pueden
 borrar sin perder nada.
 
+**LUT 3D.** El núcleo lee el `.cube` (`render/lut.rs`) y lo cuantiza a 8 bits; la
+vista previa recibe esa misma tabla y la sube como textura (las rebanadas de azul en una
+cuadrícula), y el sombreador interpola rojo y verde con el filtro lineal de la textura y el
+azul entre rebanadas: la misma interpolación trilineal, con los centros de celda en el
+mismo sitio, que `Lut3d::sample`. El orden es el de la exportación: clave → LUT → color.
+
+**Procesar en su sitio.** Lo que la vista previa no puede imitar en tiempo real (invertir,
+reducir ruido) se procesa con FFmpeg en un archivo nuevo (`media/process.rs`): ProRes 422 +
+PCM si hay imagen, WAV si no, con 2 s de margen a cada lado del clip. Ese archivo se añade a
+la biblioteca y el clip lo usa (`TimelineOp::ReplaceSource`), todo en un solo paso de
+deshacer; así la vista previa y la exportación siguen leyendo exactamente lo mismo. Al
+invertir, la imagen se procesa por trozos (como mucho unos 400 MB de fotogramas en memoria)
+que se unen en orden inverso sin recodificar.
+
 **Deshacer por instantáneas.** Cada cambio guarda una copia del proyecto anterior
 (máx. 100 pasos), de modo que deshacer restaura exactamente el estado previo. Los
 cambios de una importación se agrupan en un solo paso. Cada edición de la línea de tiempo
@@ -103,12 +117,31 @@ exportador con tablas por canal; viñeta, máscaras y transiciones usan la misma
 ambos lados. Las pruebas de Rust y de Vitest comparten valores de referencia, de modo que
 un cambio en un lado sin el otro rompe las pruebas.
 
+**Fotogramas clave.** `Look.keyframes` guarda, por propiedad (x, y, escala, giro, opacidad,
+volumen), claves en fotogramas relativos al clip con su curva (`smooth`, `linear`, `hold`).
+`eval_keys` (Rust) y `evalKeys` (TS) son la misma función. Las operaciones que mueven el
+contenido respecto al inicio del clip (recortar por delante, rodar, dividir, velocidad,
+cambio de frecuencia) desplazan o reescalan las claves. La exportación decodifica a la mayor
+escala animada (hasta 2,5×) para que un zoom no pierda nitidez.
+
+**Fusión y croma.** Los modos de fusión siguen las fórmulas de Compositing and Blending (lo
+que hace `mix-blend-mode` en la vista previa). La clave de color es un «keyer» de diferencia
+de color: `score = w · rgb` (1 en el color clave, 0 en los grises), alfa por rampa y
+supresión del reflejo a lo largo del croma del color clave. Como necesita un `max`, la vista
+previa la hace con un sombreador WebGL (`lib/chromaGl.ts`) en lugar de filtros SVG.
+
+**Elementos multimedia reutilizables.** Un elemento conectado a Web Audio con
+`createMediaElementSource` no se puede liberar; el monitor de programa los toma de un grupo
+(`acquireElement`/`releaseElement`) y los devuelve parados y sin archivo.
+
 **Textos.** Se rasterizan en el núcleo (rustybuzz para la composición tipográfica y
 ab_glyph para el dibujo) con seis familias OFL incluidas. La vista previa muestra el PNG
 del mismo rasterizador (`text_preview`, en caché), así que el título se ve igual en el
 monitor y en el archivo exportado.
 
-**Transiciones** centradas en el corte: el clip saliente se prolonga la mitad de la
+**Transiciones** (32) centradas en el corte. Cada lado puede desplazarse, escalarse, girar,
+desenfocarse o recortarse por un rectángulo, un círculo o polígonos (persianas, reloj,
+rombo, diagonal); la vista previa usa `clip-path` y `<clipPath>` SVG con los mismos polígonos. el clip saliente se prolonga la mitad de la
 duración y el entrante empieza antes; si no hay material de sobra se congela el primer o
 último fotograma.
 

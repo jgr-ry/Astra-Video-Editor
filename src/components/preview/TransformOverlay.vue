@@ -23,11 +23,11 @@ const selected = computed(() => {
 const box = computed(() => {
   const l = selected.value;
   if (!l) return null;
-  return { cx: l.center[0], cy: l.center[1], w: l.box.width * l.scale, h: l.box.height * l.scale, rot: l.look.transform.rotation };
+  return { cx: l.center[0], cy: l.center[1], w: l.box.width * l.scale, h: l.box.height * l.scale, rot: l.tf.rotation };
 });
 
 type Mode = "move" | "scale" | "rotate";
-const drag = ref<{ mode: Mode; x0: number; y0: number; start: Transform; cx: number; cy: number; id: string } | null>(null);
+const drag = ref<{ mode: Mode; x0: number; y0: number; start: Transform; cx: number; cy: number; id: string; values: Partial<Record<"x" | "y" | "scale" | "rotation", number>> } | null>(null);
 const guides = ref<{ v: boolean; h: boolean }>({ v: false, h: false });
 const root = ref<HTMLElement | null>(null);
 
@@ -41,7 +41,7 @@ function hit(x: number, y: number): LayerView | null {
   const sorted = [...props.layers].sort((a, b) => b.z - a.z);
   for (const l of sorted) {
     if (l.opacity <= 0.02) continue;
-    const rad = (-l.look.transform.rotation * Math.PI) / 180;
+    const rad = (-l.tf.rotation * Math.PI) / 180;
     const dx = x - l.center[0];
     const dy = y - l.center[1];
     const lx = dx * Math.cos(rad) - dy * Math.sin(rad);
@@ -55,7 +55,7 @@ function begin(e: PointerEvent, mode: Mode, layer: LayerView) {
   e.preventDefault();
   e.stopPropagation();
   const [x, y] = local(e);
-  drag.value = { mode, x0: x, y0: y, start: { ...layer.look.transform }, cx: layer.center[0], cy: layer.center[1], id: layer.slot.clip.id };
+  drag.value = { mode, x0: x, y0: y, start: { ...layer.tf }, cx: layer.center[0], cy: layer.center[1], id: layer.slot.clip.id, values: {} };
   (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 }
 
@@ -103,20 +103,21 @@ function onMove(e: PointerEvent) {
     else for (const snap of [-180, -90, 0, 90, 180]) if (Math.abs(r - snap) < 3) r = snap;
     t.rotation = Math.round(r * 10) / 10;
   }
-  tl.previewLook([d.id], { transform: { ...d.start, ...t } });
+  // Con fotogramas clave, el cambio va al del cabezal (se crea si no existe).
+  d.values = t;
+  tl.previewProps([d.id], t);
 }
 
 async function onUp() {
   const d = drag.value;
   drag.value = null;
   guides.value = { v: false, h: false };
-  const p = tl.lookPreview;
-  if (!d || !p || !p.clipIds.includes(d.id)) {
+  if (!d || !Object.keys(d.values).length) {
     tl.lookPreview = null;
     return;
   }
   const label = d.mode === "move" ? "Mover en el cuadro" : d.mode === "scale" ? "Escalar" : "Girar";
-  await tl.updateLook([d.id], p.patch, label);
+  await tl.setProps([d.id], d.values, label);
 }
 
 const corners = [

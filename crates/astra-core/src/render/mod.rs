@@ -7,6 +7,7 @@
 
 pub mod compose;
 pub mod layer;
+pub mod lut;
 pub mod pipeline;
 pub mod plan;
 pub mod presets;

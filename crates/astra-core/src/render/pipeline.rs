@@ -10,9 +10,10 @@
 
 use super::compose::Canvas;
 use super::layer::{self, Placement};
+use super::lut::Lut3d;
 use super::plan::{RenderPlan, VideoSegment, VisualSource};
 use super::text;
-use crate::timeline::style::{animate, transition_frame, ColorMatrix, Look};
+use crate::timeline::style::{animate, transition_frame, ChromaParams, ColorMatrix, Crop, Look};
 use crate::timeline::Frame;
 use super::presets::{audio_args, container_args, video_args, ExportFormat, Quality};
 use crate::cancel::CancelToken;
@@ -231,6 +232,10 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
         if let Some(chain) = atempo_chain(seg.speed) {
             filters.push(chain);
         }
+        // Ecualización: los mismos biquads que usa la vista previa con Web Audio.
+        if let Some(chain) = seg.eq.ffmpeg_chain() {
+            filters.push(chain);
+        }
         if !filters.is_empty() {
             cmd.args(["-af", &filters.join(",")]);
         }
@@ -242,7 +247,7 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
         let mut written: u64 = 0;
         let mut floats: Vec<f32> = Vec::new();
         let gain = seg.gain as f32;
-        let has_fades = seg.fade_in > 0 || seg.fade_out > 0;
+        let varying = seg.fade_in > 0 || seg.fade_out > 0 || !seg.volume_keys.is_empty() || seg.xfade_in.is_some() || seg.xfade_out.is_some();
         let frames_per_sample = spec.rate.as_f64() / spec.sample_rate as f64;
         let frame_bytes = ch * 4;
         let secs = wanted as f64 / spec.sample_rate as f64;
@@ -257,17 +262,17 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
             floats.extend(pending[..whole].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
             let samples = (floats.len() / ch) as u64;
             let take = samples.min(wanted - written) as usize * ch;
-            if has_fades {
-                // Envolvente de los fundidos, muestra a muestra.
+            if varying {
+                // Envolvente (volumen animado y fundidos), muestra a muestra.
                 for (j, frame) in floats[..take].chunks_exact_mut(ch).enumerate() {
                     let pos = seg.clip_offset as f64 + (written + j as u64) as f64 * frames_per_sample;
-                    let g = seg.fade_gain(pos) as f32;
+                    let g = seg.gain_at(pos) as f32;
                     for v in frame {
                         *v *= g;
                     }
                 }
             }
-            mix.add(at + written, &floats[..take], gain)?;
+            mix.add(at + written, &floats[..take], if varying { 1.0 } else { gain * seg.track_gain as f32 })?;
             written += samples.min(wanted - written);
             pending.drain(..whole);
             Ok(())
@@ -405,8 +410,10 @@ impl Drop for FrameStream {
 
 enum LayerSource {
     Stream(FrameStream),
-    /// Imagen fija o texto, ya con color, viñeta y volteo aplicados.
-    Still(Vec<u8>),
+    /// Imagen fija o texto, ya con color, viñeta, máscara y recorte aplicados. Si una
+    /// transición la desenfoca, `pre` guarda la imagen antes de viñeta, máscara y
+    /// recorte, que se aplican después del desenfoque (como en la vista previa).
+    Still { px: Vec<u8>, pre: Option<Vec<u8>> },
 }
 
 struct ActiveLayer {
@@ -417,11 +424,22 @@ struct ActiveLayer {
     h: u32,
     /// Encuadre (antes de la escala del usuario), en píxeles del lienzo.
     base: (f64, f64),
-    /// Procesado por fotograma (vídeos): matriz de color, viñeta y máscara.
+    /// Escala a la que se decodificó (la mayor que alcanza el clip, para que se vea nítido).
+    dscale: f64,
+    /// Procesado por fotograma (vídeos): clave de color, matriz de color, viñeta y máscara.
+    chroma: Option<ChromaParams>,
+    /// LUT 3D e intensidad (tras la clave y antes del color).
+    lut: Option<(Lut3d, f64)>,
+    /// Desenfoque estático tras la clave y la LUT (con ellas no se aplica al decodificar).
+    post_blur: f64,
     matrix: Option<ColorMatrix>,
     vignette: f64,
     mask: crate::timeline::style::Mask,
+    crop: Crop,
+    /// Aparición progresiva de un texto: cómo y las zonas de sus caracteres.
+    reveal: Option<(crate::timeline::style::Reveal, Vec<crate::timeline::style::RevealUnit>)>,
     scratch: Vec<u8>,
+    reveal_buf: Vec<u8>,
 }
 
 fn decode_still(tools: &FfmpegTools, path: &Path, w: u32, h: u32, look: &Look, blur_sigma: f64, cancel: &CancelToken) -> Result<Vec<u8>> {
@@ -442,36 +460,82 @@ fn decode_still(tools: &FfmpegTools, path: &Path, w: u32, h: u32, look: &Look, b
 /// Prepara una capa: decodificador (vídeo) o imagen ya procesada (foto, texto).
 fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: Rational, cancel: &CancelToken) -> Result<ActiveLayer> {
     let look = seg.look.clone();
-    let scale = look.transform.scale.max(0.01);
+    // Con fotogramas clave de escala se decodifica al tamaño mayor que alcanza
+    // (hasta 2,5×: más allá no hay más detalle que ganar y la memoria se dispara).
+    let scale = look.transform.scale.max(look.max_scale().min(2.5)).max(0.01);
     let matrix = look.color.has_color().then(|| look.color.matrix());
     let vignette = look.color.vignette;
     let decoded = |base: (f64, f64)| -> (u32, u32) {
         (((base.0 * scale).round() as u32).clamp(1, 8192), ((base.1 * scale).round() as u32).clamp(1, 8192))
     };
     let blur_sigma = look.color.blur * canvas.1 as f64 * scale;
-    let mask = look.mask;
-    let finish_still = |mut px: Vec<u8>, w: u32, h: u32| -> Vec<u8> {
-        if let Some(m) = &matrix {
-            layer::apply_color(&mut px, w, m);
+    // La imagen ya llega volteada: la máscara y el recorte se definen sobre el clip
+    // sin voltear (como en la vista previa, donde se voltean con él).
+    let (fh, fv) = (look.transform.flip_h, look.transform.flip_v);
+    let mask = look.mask.flipped(fh, fv);
+    let crop = look.crop.flipped(fh, fv);
+    // La clave de color va antes que todo lo demás (sobre los colores originales);
+    // por eso, con croma, el desenfoque se aplica después de la clave y no al decodificar.
+    let is_file = matches!(seg.source, VisualSource::File { .. });
+    let chroma = if is_file { look.chroma.as_ref().and_then(|k| k.params()) } else { None };
+    // La LUT, solo en los clips de un medio (como en la vista previa).
+    let lut = match (&seg.lut, is_file) {
+        (Some((path, k)), true) if *k > 0.0 => Some((Lut3d::load(path)?, *k)),
+        _ => None,
+    };
+    let (decode_blur, post_blur) = if chroma.is_some() || lut.is_some() { (0.0, blur_sigma) } else { (blur_sigma, 0.0) };
+    // ¿Alguna de sus transiciones la desenfoca? Entonces hay que guardar la imagen sin acabar.
+    let blurs = |w: Option<crate::render::plan::TransitionWindow>| {
+        w.is_some_and(|w| {
+            let t = transition_frame(w.kind, 0.5, 1.0);
+            t.out_blur > 0.0 || t.in_blur > 0.0
+        })
+    };
+    let keep_pre = blurs(seg.tr_in) || blurs(seg.tr_out);
+    // Clave, desenfoque tras la clave y color.
+    let prepare_still = |px: &mut Vec<u8>, w: u32, h: u32| {
+        if let Some(k) = &chroma {
+            layer::apply_chroma(px, w, k);
         }
+        if let Some((l, k)) = &lut {
+            l.apply_rgba(px, *k);
+        }
+        if chroma.is_some() || lut.is_some() {
+            layer::blur_rgba(px, w, h, post_blur);
+        }
+        if let Some(m) = &matrix {
+            layer::apply_color(px, w, m);
+        }
+    };
+    let still = |seg: VideoSegment, mut px: Vec<u8>, w: u32, h: u32, base: (f64, f64)| {
+        prepare_still(&mut px, w, h);
+        let pre = keep_pre.then(|| px.clone());
         layer::apply_vignette(&mut px, w, h, vignette);
         layer::apply_mask(&mut px, w, h, &mask);
-        px
+        layer::apply_crop(&mut px, w, h, &crop);
+        ActiveLayer { seg, source: LayerSource::Still { px, pre }, w, h, base, dscale: scale, chroma: None, lut: None, post_blur: 0.0, matrix: None, vignette, mask, crop, reveal: None, scratch: Vec::new(), reveal_buf: Vec::new() }
     };
-    let none = crate::timeline::style::Mask::default();
     match &seg.source {
         VisualSource::File { path, is_image, display } => {
             let base = layer::fit_size(*display, canvas, look.fit);
             let (w, h) = decoded(base);
             if *is_image {
-                let px = decode_still(tools, path, w, h, &look, blur_sigma, cancel)?;
-                let px = finish_still(px, w, h);
-                Ok(ActiveLayer { seg, source: LayerSource::Still(px), w, h, base, matrix: None, vignette: 0.0, mask: none, scratch: Vec::new() })
+                let px = decode_still(tools, path, w, h, &look, decode_blur, cancel)?;
+                Ok(still(seg, px, w, h, base))
             } else {
                 let path = path.clone();
-                let stream = FrameStream::spawn(tools, &path, &seg, (w, h), rate, blur_sigma)?;
-                Ok(ActiveLayer { seg, source: LayerSource::Stream(stream), w, h, base, matrix, vignette, mask, scratch: Vec::new() })
+                let stream = FrameStream::spawn(tools, &path, &seg, (w, h), rate, decode_blur)?;
+                Ok(ActiveLayer { seg, source: LayerSource::Stream(stream), w, h, base, dscale: scale, chroma, lut, post_blur, matrix, vignette, mask, crop, reveal: None, scratch: Vec::new(), reveal_buf: Vec::new() })
             }
+        }
+        VisualSource::Fill(fill) => {
+            // Del tamaño del cuadro (a la escala a la que se va a dibujar).
+            let base = (canvas.0 as f64, canvas.1 as f64);
+            let (w, h) = decoded(base);
+            let mut px = render_fill(fill, w, h);
+            layer::flip(&mut px, w, h, look.transform.flip_h, look.transform.flip_v);
+            layer::blur_rgba(&mut px, w, h, blur_sigma);
+            Ok(still(seg, px, w, h, base))
         }
         VisualSource::Text(spec) => {
             // Se rasteriza ya a la escala final para que el texto quede nítido.
@@ -480,37 +544,84 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
             let mut px = img.rgba;
             layer::flip(&mut px, w, h, look.transform.flip_h, look.transform.flip_v);
             layer::blur_rgba(&mut px, w, h, blur_sigma);
-            let px = finish_still(px, w, h);
             let base = (w as f64 / scale, h as f64 / scale);
-            Ok(ActiveLayer { seg, source: LayerSource::Still(px), w, h, base, matrix: None, vignette: 0.0, mask: none, scratch: Vec::new() })
+            let reveal = spec.reveal;
+            // Las zonas se calculan sin voltear: si el texto se voltea, ellas también.
+            let units: Vec<_> = img
+                .units
+                .iter()
+                .map(|u| {
+                    let mut u = *u;
+                    if look.transform.flip_h {
+                        (u.x0, u.x1) = (1.0 - u.x1, 1.0 - u.x0);
+                    }
+                    if look.transform.flip_v {
+                        (u.y0, u.y1) = (1.0 - u.y1, 1.0 - u.y0);
+                    }
+                    u
+                })
+                .collect();
+            let mut layer = still(seg, px, w, h, base);
+            if !reveal.is_none() {
+                layer.reveal = Some((reveal, units));
+            }
+            Ok(layer)
         }
     }
+}
+
+/// Imagen RGBA de un fondo de color o degradado (interpolación en sRGB, como CSS).
+fn render_fill(fill: &crate::timeline::style::Fill, w: u32, h: u32) -> Vec<u8> {
+    use crate::timeline::style::{parse_hex, FillKind};
+    let a = parse_hex(&fill.color).unwrap_or([0.0; 3]);
+    let b = parse_hex(&fill.color2).unwrap_or(a);
+    let mut px = vec![255u8; w as usize * h as usize * 4];
+    let (fw, fh) = (w as f64, h as f64);
+    for (i, p) in px.chunks_exact_mut(4).enumerate() {
+        let (x, y) = ((i % w as usize) as f64 + 0.5, (i / w as usize) as f64 + 0.5);
+        let t = if fill.kind == FillKind::Solid { 0.0 } else { fill.t_at(x, y, fw, fh) };
+        for c in 0..3 {
+            p[c] = ((a[c] + (b[c] - a[c]) * t) * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    px
 }
 
 /// Dibuja una capa en el fotograma `f` (relativo al rango).
 fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &CancelToken) -> Result<()> {
     let (cw, ch) = (canvas.width as f64, canvas.height as f64);
+    let aspect = cw / ch;
     let s = &layer.seg;
     let look = &s.look;
-    let st = animate((f - s.clip_start) as f64, s.clip_duration as f64, look.fade_in, look.fade_out, look.anim_in, look.anim_out);
-    let mut opacity = look.opacity * st.opacity;
+    let local = (f - s.clip_start) as f64;
+    let st = animate(local, s.clip_duration as f64, look.fade_in, look.fade_out, look.anim_in, look.anim_out);
+    let tf = look.transform_at(local);
+    let mut opacity = look.opacity_at(local) * st.opacity;
     let (mut dx, mut dy, mut k) = (st.dx, st.dy, st.scale);
+    let mut rot = 0.0;
+    let (mut blur_out, mut blur_in) = (0.0, 0.0);
     let mut clip = None;
     let mut circle = None;
+    let mut polys = None;
     let mut dip = None;
     if let Some(p) = s.tr_out.and_then(|w| w.progress(f).map(|p| (w.kind, p))) {
-        let t = transition_frame(p.0, p.1);
+        let t = transition_frame(p.0, p.1, aspect);
         opacity *= t.out_opacity;
         dx += t.out_offset.0;
         dy += t.out_offset.1;
+        k *= t.out_scale;
+        rot += t.out_rotation;
+        blur_out = t.out_blur;
         dip = t.dip;
     }
     if let Some(p) = s.tr_in.and_then(|w| w.progress(f).map(|p| (w.kind, p))) {
-        let t = transition_frame(p.0, p.1);
+        let t = transition_frame(p.0, p.1, aspect);
         opacity *= t.in_opacity;
         dx += t.in_offset.0;
         dy += t.in_offset.1;
         k *= t.in_scale;
+        rot += t.in_rotation;
+        blur_in = t.in_blur;
         let (x0, y0, x1, y1) = t.in_rect;
         if (x0, y0, x1, y1) != (0.0, 0.0, 1.0, 1.0) {
             clip = Some((x0 * cw, y0 * ch, x1 * cw, y1 * ch));
@@ -518,39 +629,84 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
         if let Some(r) = t.in_iris {
             circle = Some((cw / 2.0, ch / 2.0, r * (cw * cw + ch * ch).sqrt() / 2.0));
         }
+        polys = t.in_polys.map(|ps| ps.into_iter().map(|poly| poly.into_iter().map(|(x, y)| (x * cw, y * ch)).collect()).collect());
+        if t.flash.is_some() {
+            dip = t.flash;
+        }
     }
-    let scale = look.transform.scale * k;
+    let scale = tf.scale * k;
     let placement = Placement {
-        cx: cw / 2.0 + (look.transform.x + dx) * cw,
-        cy: ch / 2.0 + (look.transform.y + dy) * ch,
+        cx: cw / 2.0 + (tf.x + dx) * cw,
+        cy: ch / 2.0 + (tf.y + dy) * ch,
         w: layer.base.0 * scale,
         h: layer.base.1 * scale,
-        rotation: look.transform.rotation,
+        rotation: tf.rotation + rot,
         opacity,
         clip,
         circle,
+        polys,
+        blend: look.blend,
     };
+    // Desenfoque de la transición, en píxeles de la capa decodificada (como el estático).
+    let tr_blur = (blur_out * blur_out + blur_in * blur_in).sqrt();
+    let sigma = tr_blur * ch * layer.dscale;
     let (w, h) = (layer.w, layer.h);
+    let local_frame = (f - layer.seg.clip_start) as f64;
+    let ActiveLayer { source, chroma, lut, post_blur, matrix, vignette, mask, crop, reveal, scratch, reveal_buf, .. } = layer;
+    // Aparición progresiva del texto: solo las zonas de los caracteres que ya se ven.
+    let rects = reveal.as_ref().and_then(|(r, units)| r.progress(local_frame).map(|p| crate::timeline::style::reveal_rects(units, r.kind, p)));
+    // Orden de acabado (igual que la vista previa): clave → LUT → color → desenfoque de la
+    // transición → viñeta → máscara → recorte.
+    let finish = |buf: &mut Vec<u8>| {
+        layer::blur_rgba(buf, w, h, sigma);
+        layer::apply_vignette(buf, w, h, *vignette);
+        layer::apply_mask(buf, w, h, mask);
+        layer::apply_crop(buf, w, h, crop);
+    };
     if opacity > 0.0 {
-        match &mut layer.source {
-            LayerSource::Still(px) => layer::draw(canvas, px, w, h, &placement),
+        match source {
+            LayerSource::Still { px, pre } => {
+                let src: &[u8] = match pre {
+                    Some(pre) if sigma >= 0.3 => {
+                        scratch.clear();
+                        scratch.extend_from_slice(pre);
+                        finish(scratch);
+                        scratch
+                    }
+                    _ => px,
+                };
+                if let Some(rects) = &rects {
+                    layer::keep_rects(reveal_buf, src, w, h, rects);
+                    layer::draw(canvas, reveal_buf, w, h, &placement);
+                } else {
+                    layer::draw(canvas, src, w, h, &placement);
+                }
+            }
             LayerSource::Stream(stream) => {
                 let px = stream.next(cancel)?;
-                if layer.matrix.is_some() || layer.vignette > 0.0 || !layer.mask.is_none() {
-                    layer.scratch.clear();
-                    layer.scratch.extend_from_slice(px);
-                    if let Some(m) = &layer.matrix {
-                        layer::apply_color(&mut layer.scratch, w, m);
+                if chroma.is_some() || lut.is_some() || matrix.is_some() || *vignette > 0.0 || !mask.is_none() || !crop.is_none() || sigma >= 0.3 {
+                    scratch.clear();
+                    scratch.extend_from_slice(px);
+                    if let Some(k) = chroma {
+                        layer::apply_chroma(scratch, w, k);
                     }
-                    layer::apply_vignette(&mut layer.scratch, w, h, layer.vignette);
-                    layer::apply_mask(&mut layer.scratch, w, h, &layer.mask);
-                    layer::draw(canvas, &layer.scratch, w, h, &placement);
+                    if let Some((l, k)) = lut {
+                        l.apply_rgba(scratch, *k);
+                    }
+                    if chroma.is_some() || lut.is_some() {
+                        layer::blur_rgba(scratch, w, h, *post_blur);
+                    }
+                    if let Some(m) = matrix {
+                        layer::apply_color(scratch, w, m);
+                    }
+                    finish(scratch);
+                    layer::draw(canvas, scratch, w, h, &placement);
                 } else {
                     layer::draw(canvas, px, w, h, &placement);
                 }
             }
         }
-    } else if let LayerSource::Stream(stream) = &mut layer.source {
+    } else if let LayerSource::Stream(stream) = source {
         // Invisible en este fotograma, pero el decodificador debe seguir al ritmo.
         stream.next(cancel)?;
     }

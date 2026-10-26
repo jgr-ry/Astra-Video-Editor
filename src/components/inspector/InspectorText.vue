@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { AlignCenter, AlignLeft, AlignRight, Bold, Italic } from "@lucide/vue";
-import type { Clip, TextSpec } from "@/lib/types";
-import { FONTS } from "@/lib/look";
+import type { Clip, RevealKind, TextSpec } from "@/lib/types";
+import { FONTS, REVEALS } from "@/lib/look";
 import { textOf } from "@/lib/timeline";
 import { useTimeline } from "@/stores/timeline";
 import SliderField from "./SliderField.vue";
@@ -42,6 +42,14 @@ function flush() {
   if (draft.value !== spec.value.content) void update({ content: draft.value });
 }
 onBeforeUnmount(flush);
+
+// --- Aparición ---
+const reveal = computed(() => spec.value.reveal ?? { kind: "none" as RevealKind, frames: 0 });
+function setReveal(kind: RevealKind) {
+  const frames = kind === "none" ? 0 : reveal.value.frames || Math.round(tl.fps * 1.5);
+  void update({ reveal: { kind, frames } });
+}
+const maxReveal = computed(() => Math.max(0.2, props.clip.duration / tl.fps));
 </script>
 
 <template>
@@ -102,6 +110,27 @@ onBeforeUnmount(flush);
         :from-display="(v) => v / 100"
         unit=" %"
         @commit="(v) => update({ letterSpacing: v })"
+      />
+    </section>
+
+    <section class="group">
+      <h3>Aparición</h3>
+      <div class="row">
+        <span class="row-label">Cómo</span>
+        <select class="select" aria-label="Aparición del texto" :value="reveal.kind" @change="setReveal(($event.target as HTMLSelectElement).value as RevealKind)">
+          <option v-for="r in REVEALS" :key="r.kind" :value="r.kind">{{ r.label }}</option>
+        </select>
+      </div>
+      <SliderField
+        v-if="reveal.kind !== 'none'"
+        label="Duración"
+        :model-value="reveal.frames / tl.fps"
+        :min="0.1"
+        :max="maxReveal"
+        :step="0.05"
+        :decimals="1"
+        unit=" s"
+        @commit="(v) => update({ reveal: { kind: reveal.kind, frames: Math.max(1, Math.round(v * tl.fps)) } })"
       />
     </section>
 

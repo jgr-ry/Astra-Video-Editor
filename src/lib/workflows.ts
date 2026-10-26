@@ -6,7 +6,7 @@ import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, AstraError } from "./api";
 import { formatRelative } from "./format";
 import { AUDIO_EXTENSIONS, IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "./extensions";
-import type { ProjectSettings, RecoveryInfo, Uuid } from "./types";
+import type { DenoiseStrength, ProjectSettings, RecoveryInfo, Uuid } from "./types";
 import { useApp } from "@/stores/app";
 import { useDialogs } from "@/stores/dialogs";
 import { useJobs } from "@/stores/jobs";
@@ -14,6 +14,7 @@ import { useNotices } from "@/stores/notices";
 import { useProject } from "@/stores/project";
 import { useUi } from "@/stores/ui";
 import { useTimeline } from "@/stores/timeline";
+import { forgetLut } from "./lutCache";
 
 const PROJECT_FILTER = [{ name: "Proyecto de Astra", extensions: ["astra"] }];
 
@@ -411,4 +412,44 @@ async function runTool(start: () => Promise<Uuid>, title: string): Promise<void>
 
 export const normalizeAudio = (clipIds: Uuid[], targetLufs: number) => runTool(() => api.normalizeAudio(clipIds, targetLufs), "No se pudo normalizar el volumen");
 export const removeSilences = (clipId: Uuid, thresholdDb = -38, minSilence = 0.6) => runTool(() => api.removeSilences(clipId, thresholdDb, minSilence), "No se pudieron quitar los silencios");
+export const duckUnderVoice = (clipId: Uuid, duckDb = -12) => runTool(() => api.duckUnderVoice(clipId, duckDb), "No se pudo bajar el volumen con la voz");
+/** Pide un archivo `.cube` y lo añade a las LUT del proyecto. Devuelve su id. */
+export async function importLut(): Promise<Uuid | null> {
+  const path = await openDialog({ title: "Importar LUT", multiple: false, directory: false, filters: [{ name: "LUT 3D (.cube)", extensions: ["cube"] }] });
+  if (typeof path !== "string") return null;
+  try {
+    const r = await api.importLut(path);
+    useProject().apply(r.snapshot);
+    return r.id;
+  } catch (e) {
+    useNotices().error(e, "No se pudo importar la LUT");
+    return null;
+  }
+}
+
+/** Pide el nuevo archivo de una LUT que se ha movido o perdido. */
+export async function relinkLut(id: Uuid): Promise<void> {
+  const path = await openDialog({ title: "Localizar LUT", multiple: false, directory: false, filters: [{ name: "LUT 3D (.cube)", extensions: ["cube"] }] });
+  if (typeof path !== "string") return;
+  try {
+    useProject().apply(await api.relinkLut(id, path));
+    forgetLut(id);
+  } catch (e) {
+    useNotices().error(e, "No se pudo usar ese archivo");
+  }
+}
+
+/** Quita una LUT del proyecto (y de los clips que la usan). */
+export async function removeLut(id: Uuid): Promise<void> {
+  try {
+    useProject().apply(await api.removeLut(id));
+    forgetLut(id);
+  } catch (e) {
+    useNotices().error(e, "No se pudo quitar la LUT");
+  }
+}
+
+export const reverseClip = (clipId: Uuid) => runTool(() => api.processClip(clipId, { kind: "reverse" }), "No se pudo invertir el clip");
+export const denoiseClip = (clipId: Uuid, strength: DenoiseStrength = "medium") =>
+  runTool(() => api.processClip(clipId, { kind: "denoise", strength }), "No se pudo reducir el ruido");
 export const splitScenes = (clipId: Uuid, threshold = 0.3) => runTool(() => api.splitScenes(clipId, threshold), "No se pudieron detectar los planos");

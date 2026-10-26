@@ -248,6 +248,49 @@ impl Mask {
     }
 }
 
+/// Recorte de los bordes del clip (fracciones de su ancho y alto). Lo recortado
+/// se vuelve transparente; el clip conserva su tamaño y su posición.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Crop {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+impl Crop {
+    pub fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// El mismo recorte visto en la imagen ya volteada.
+    pub fn flipped(self, h: bool, v: bool) -> Self {
+        let mut c = self;
+        if h {
+            std::mem::swap(&mut c.left, &mut c.right);
+        }
+        if v {
+            std::mem::swap(&mut c.top, &mut c.bottom);
+        }
+        c
+    }
+}
+
+impl Mask {
+    /// La misma máscara vista en la imagen ya volteada.
+    pub fn flipped(self, h: bool, v: bool) -> Self {
+        let mut m = self;
+        if h {
+            m.cx = 1.0 - m.cx;
+        }
+        if v {
+            m.cy = 1.0 - m.cy;
+        }
+        m
+    }
+}
+
 /// Animación de entrada o salida de un clip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -354,6 +397,77 @@ pub enum TransitionKind {
     ZoomIn,
     /// Círculo que se abre desde el centro.
     Iris,
+    /// Fundido con desenfoque: el saliente se desenfoca y el entrante se enfoca.
+    BlurDissolve,
+    /// El saliente se acerca y el entrante llega desde muy cerca, con desenfoque.
+    CrossZoom,
+    /// El entrante gira y crece desde el centro.
+    Spin,
+    /// Barrido rápido con desenfoque de movimiento.
+    WhipLeft,
+    WhipRight,
+    /// Empujar en vertical.
+    PushUp,
+    PushDown,
+    /// El entrante llega desde abajo o desde arriba.
+    SlideUp,
+    SlideDown,
+    /// El entrante llega desde grande hasta su tamaño.
+    ZoomOut,
+    /// Persianas horizontales (bandas que se abren de arriba abajo) y verticales.
+    BlindsH,
+    BlindsV,
+    /// Barrido como la aguja de un reloj.
+    ClockWipe,
+    /// Rombo que se abre desde el centro.
+    Diamond,
+    /// Se abre desde el centro hacia los lados (horizontal) o hacia arriba y abajo.
+    DoorsOpenH,
+    DoorsOpenV,
+    /// Rectángulo que crece desde el centro.
+    BoxIn,
+    /// Cortinilla en diagonal desde la esquina superior izquierda.
+    WipeDiagonal,
+    /// Destello blanco en el corte.
+    Flash,
+}
+
+impl TransitionKind {
+    /// Todas las transiciones (para pruebas y catálogos).
+    pub const ALL: [TransitionKind; 32] = [
+        Self::Dissolve,
+        Self::DipToBlack,
+        Self::DipToWhite,
+        Self::WipeRight,
+        Self::WipeLeft,
+        Self::WipeUp,
+        Self::WipeDown,
+        Self::PushLeft,
+        Self::PushRight,
+        Self::SlideLeft,
+        Self::SlideRight,
+        Self::ZoomIn,
+        Self::Iris,
+        Self::BlurDissolve,
+        Self::CrossZoom,
+        Self::Spin,
+        Self::WhipLeft,
+        Self::WhipRight,
+        Self::PushUp,
+        Self::PushDown,
+        Self::SlideUp,
+        Self::SlideDown,
+        Self::ZoomOut,
+        Self::BlindsH,
+        Self::BlindsV,
+        Self::ClockWipe,
+        Self::Diamond,
+        Self::DoorsOpenH,
+        Self::DoorsOpenV,
+        Self::BoxIn,
+        Self::WipeDiagonal,
+        Self::Flash,
+    ];
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -376,8 +490,11 @@ impl Transition {
     }
 }
 
+/// Polígono en fracciones del cuadro (x, y).
+pub type Polygon = Vec<(f64, f64)>;
+
 /// Cómo se dibuja cada lado de una transición en un instante `p` (0–1).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TransitionFrame {
     /// Opacidad del clip saliente y del entrante.
     pub out_opacity: f64,
@@ -385,29 +502,70 @@ pub struct TransitionFrame {
     /// Desplazamiento en fracciones del cuadro (x, y) de cada clip.
     pub out_offset: (f64, f64),
     pub in_offset: (f64, f64),
-    /// Escala del clip entrante.
+    /// Escala de cada clip (se multiplica por la suya).
+    pub out_scale: f64,
     pub in_scale: f64,
+    /// Giro añadido de cada clip, en grados (sentido horario).
+    pub out_rotation: f64,
+    pub in_rotation: f64,
+    /// Desenfoque añadido de cada clip, en fracción de la altura del cuadro.
+    pub out_blur: f64,
+    pub in_blur: f64,
     /// Parte visible del clip entrante: rectángulo (x0, y0, x1, y1) en fracciones del cuadro.
     pub in_rect: (f64, f64, f64, f64),
     /// Radio de la máscara circular del clip entrante (fracción de la semidiagonal), si la hay.
     pub in_iris: Option<f64>,
-    /// Color de fondo intermedio (fundidos a negro o blanco): (color 0–1, opacidad).
+    /// Parte visible del clip entrante como unión de polígonos (`Some(vec![])` = nada).
+    pub in_polys: Option<Vec<Polygon>>,
+    /// Color de fondo intermedio sobre el saliente (fundidos a negro o blanco): (color 0–1, opacidad).
     pub dip: Option<(f64, f64)>,
+    /// Destello sobre el entrante: (color 0–1, opacidad).
+    pub flash: Option<(f64, f64)>,
 }
 
-pub fn transition_frame(kind: TransitionKind, p: f64) -> TransitionFrame {
+/// Curva suave de entrada y salida (cúbica).
+fn ease_in_out(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+    }
+}
+
+/// Transición suave de 0 a 1 entre `a` y `b`.
+fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Número de bandas de las persianas.
+pub const BLINDS: usize = 8;
+
+/// Fotograma de una transición. `aspect` es ancho / alto del cuadro (algunas
+/// formas, como el reloj, giran en píxeles y no en fracciones).
+pub fn transition_frame(kind: TransitionKind, p: f64, aspect: f64) -> TransitionFrame {
+    use std::f64::consts::PI;
     let p = p.clamp(0.0, 1.0);
     let mut f = TransitionFrame {
         out_opacity: 1.0,
         in_opacity: 1.0,
         out_offset: (0.0, 0.0),
         in_offset: (0.0, 0.0),
+        out_scale: 1.0,
         in_scale: 1.0,
+        out_rotation: 0.0,
+        in_rotation: 0.0,
+        out_blur: 0.0,
+        in_blur: 0.0,
         in_rect: (0.0, 0.0, 1.0, 1.0),
         in_iris: None,
+        in_polys: None,
         dip: None,
+        flash: None,
     };
     let e = ease_out(p);
+    let io = ease_in_out(p);
     match kind {
         TransitionKind::Dissolve => f.in_opacity = p,
         TransitionKind::DipToBlack | TransitionKind::DipToWhite => {
@@ -433,15 +591,531 @@ pub fn transition_frame(kind: TransitionKind, p: f64) -> TransitionFrame {
             f.out_offset = (e, 0.0);
             f.in_offset = (e - 1.0, 0.0);
         }
+        TransitionKind::PushUp => {
+            f.out_offset = (0.0, -e);
+            f.in_offset = (0.0, 1.0 - e);
+        }
+        TransitionKind::PushDown => {
+            f.out_offset = (0.0, e);
+            f.in_offset = (0.0, e - 1.0);
+        }
         TransitionKind::SlideLeft => f.in_offset = (1.0 - e, 0.0),
         TransitionKind::SlideRight => f.in_offset = (e - 1.0, 0.0),
+        TransitionKind::SlideUp => f.in_offset = (0.0, 1.0 - e),
+        TransitionKind::SlideDown => f.in_offset = (0.0, e - 1.0),
         TransitionKind::ZoomIn => {
             f.in_scale = 0.3 + 0.7 * e;
             f.in_opacity = e;
         }
+        TransitionKind::ZoomOut => {
+            f.in_scale = 1.6 - 0.6 * e;
+            f.in_opacity = e;
+        }
         TransitionKind::Iris => f.in_iris = Some(p),
+        TransitionKind::BlurDissolve => {
+            f.in_opacity = p;
+            f.out_blur = 0.025 * p;
+            f.in_blur = 0.025 * (1.0 - p);
+        }
+        TransitionKind::CrossZoom => {
+            f.out_scale = 1.0 + io;
+            f.out_blur = 0.03 * io;
+            f.in_scale = 2.0 - io;
+            f.in_blur = 0.03 * (1.0 - io);
+            f.in_opacity = smoothstep(0.35, 0.65, p);
+        }
+        TransitionKind::Spin => {
+            f.in_scale = 0.05 + 0.95 * e;
+            f.in_rotation = -270.0 * (1.0 - e);
+            f.in_opacity = (p * 3.0).min(1.0);
+        }
+        TransitionKind::WhipLeft | TransitionKind::WhipRight => {
+            let d = if kind == TransitionKind::WhipLeft { 1.0 } else { -1.0 };
+            // Máximo a mitad de camino y exactamente cero en los extremos.
+            let blur = 0.16 * p * (1.0 - p);
+            f.out_offset = (-d * io, 0.0);
+            f.in_offset = (d * (1.0 - io), 0.0);
+            f.out_blur = blur;
+            f.in_blur = blur;
+        }
+        TransitionKind::BlindsH | TransitionKind::BlindsV => {
+            let n = BLINDS as f64;
+            f.in_polys = Some(
+                (0..BLINDS)
+                    .map(|i| {
+                        let a = i as f64 / n;
+                        let b = a + p / n;
+                        if kind == TransitionKind::BlindsH {
+                            vec![(0.0, a), (1.0, a), (1.0, b), (0.0, b)]
+                        } else {
+                            vec![(a, 0.0), (b, 0.0), (b, 1.0), (a, 1.0)]
+                        }
+                    })
+                    .collect(),
+            );
+        }
+        TransitionKind::ClockWipe => {
+            if p < 1.0 {
+                let aspect = aspect.max(0.01);
+                // Radio en unidades de altura que cubre todo el cuadro.
+                let r = (aspect * aspect + 1.0).sqrt();
+                let sweep = 2.0 * PI * p;
+                let steps = ((sweep / (PI / 30.0)).ceil() as usize).max(1);
+                let mut poly = vec![(0.5, 0.5)];
+                for i in 0..=steps {
+                    let a = -PI / 2.0 + sweep * i as f64 / steps as f64;
+                    poly.push((0.5 + a.cos() * r / aspect, 0.5 + a.sin() * r));
+                }
+                f.in_polys = Some(if p > 0.0 { vec![poly] } else { vec![] });
+            }
+        }
+        TransitionKind::Diamond => {
+            f.in_polys = Some(vec![vec![(0.5, 0.5 - p), (0.5 + p, 0.5), (0.5, 0.5 + p), (0.5 - p, 0.5)]]);
+        }
+        TransitionKind::DoorsOpenH => f.in_rect = (0.5 - p / 2.0, 0.0, 0.5 + p / 2.0, 1.0),
+        TransitionKind::DoorsOpenV => f.in_rect = (0.0, 0.5 - p / 2.0, 1.0, 0.5 + p / 2.0),
+        TransitionKind::BoxIn => f.in_rect = (0.5 - p / 2.0, 0.5 - p / 2.0, 0.5 + p / 2.0, 0.5 + p / 2.0),
+        TransitionKind::WipeDiagonal => {
+            f.in_polys = Some(vec![vec![(0.0, 0.0), (2.0 * p, 0.0), (0.0, 2.0 * p)]]);
+        }
+        TransitionKind::Flash => {
+            f.in_opacity = smoothstep(0.45, 0.55, p);
+            f.flash = Some((1.0, (1.0 - (2.0 * p - 1.0).abs()).max(0.0)));
+        }
     }
     f
+}
+
+/// `true` si el punto (x, y) está dentro de alguno de los polígonos (regla par-impar en cada uno).
+pub fn inside_polygons(polys: &[Polygon], x: f64, y: f64) -> bool {
+    polys.iter().any(|poly| {
+        let mut inside = false;
+        let n = poly.len();
+        if n < 3 {
+            return false;
+        }
+        let mut j = n - 1;
+        for i in 0..n {
+            let (xi, yi) = poly[i];
+            let (xj, yj) = poly[j];
+            if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+                inside = !inside;
+            }
+            j = i;
+        }
+        inside
+    })
+}
+
+/// Cómo se mezcla un clip con lo que tiene debajo (como `mix-blend-mode` de CSS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum BlendMode {
+    #[default]
+    Normal,
+    Multiply,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    /// Suma (`plus-lighter`): ideal para destellos y luces sobre fondo negro.
+    Add,
+    Difference,
+    SoftLight,
+}
+
+impl BlendMode {
+    /// Resultado de la mezcla de un canal (0–1) de fondo `b` y de la capa `s`
+    /// (fórmulas de la especificación Compositing and Blending de W3C).
+    pub fn blend(self, b: f32, s: f32) -> f32 {
+        match self {
+            BlendMode::Normal => s,
+            BlendMode::Multiply => b * s,
+            BlendMode::Screen => b + s - b * s,
+            BlendMode::Overlay => {
+                if b <= 0.5 {
+                    2.0 * b * s
+                } else {
+                    let t = 2.0 * b - 1.0;
+                    t + s - t * s
+                }
+            }
+            BlendMode::Darken => b.min(s),
+            BlendMode::Lighten => b.max(s),
+            BlendMode::Add => (b + s).min(1.0),
+            BlendMode::Difference => (b - s).abs(),
+            BlendMode::SoftLight => {
+                if s <= 0.5 {
+                    b - (1.0 - 2.0 * s) * b * (1.0 - b)
+                } else {
+                    let d = if b <= 0.25 { ((16.0 * b - 12.0) * b + 4.0) * b } else { b.sqrt() };
+                    b + (2.0 * s - 1.0) * (d - b)
+                }
+            }
+        }
+    }
+}
+
+/// Clave de color (croma): hace transparente un color de fondo (verde, azul…).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChromaKey {
+    /// Color que se quita, `#rrggbb`.
+    pub color: String,
+    /// Cuánto se parece un píxel al color para quitarlo del todo (0–1).
+    pub similarity: f64,
+    /// Ancho del borde suave (0–1).
+    pub softness: f64,
+    /// Cuánto se quita del reflejo del color en el sujeto (0–1).
+    pub spill: f64,
+}
+
+impl Default for ChromaKey {
+    fn default() -> Self {
+        Self { color: "#00ff00".into(), similarity: 0.4, softness: 0.1, spill: 0.5 }
+    }
+}
+
+/// Valores precalculados de una clave de color (los mismos que usa el sombreador de la vista previa).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChromaParams {
+    /// `score = w · rgb` vale 1 en el color clave y 0 en los grises.
+    pub w: [f32; 3],
+    /// Dirección en la que se quita el reflejo.
+    pub u: [f32; 3],
+    /// Por encima de `lo` el píxel es transparente; el borde mide `soft`.
+    pub lo: f32,
+    pub soft: f32,
+    pub spill: f32,
+}
+
+/// `#rrggbb` → (r, g, b) en 0–1.
+pub fn parse_hex(c: &str) -> Option<[f64; 3]> {
+    let h = c.strip_prefix('#')?;
+    if h.len() != 6 || !h.is_ascii() {
+        return None;
+    }
+    let v = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok().map(|x| x as f64 / 255.0);
+    Some([v(0)?, v(2)?, v(4)?])
+}
+
+impl ChromaKey {
+    /// Parámetros de la clave, o `None` si el color no sirve (un gris no tiene croma que quitar).
+    pub fn params(&self) -> Option<ChromaParams> {
+        let k = parse_hex(&self.color)?;
+        let mean = (k[0] + k[1] + k[2]) / 3.0;
+        let d = [k[0] - mean, k[1] - mean, k[2] - mean];
+        let norm = d[0] * k[0] + d[1] * k[1] + d[2] * k[2];
+        if norm < 0.01 {
+            return None;
+        }
+        Some(ChromaParams {
+            w: [(d[0] / norm) as f32, (d[1] / norm) as f32, (d[2] / norm) as f32],
+            u: [d[0] as f32, d[1] as f32, d[2] as f32],
+            lo: (1.0 - self.similarity.clamp(0.0, 1.0)) as f32,
+            soft: self.softness.clamp(0.005, 1.0) as f32,
+            spill: self.spill.clamp(0.0, 1.0) as f32,
+        })
+    }
+}
+
+impl ChromaParams {
+    /// Aplica la clave a un píxel (0–1, sin premultiplicar): devuelve el color sin
+    /// reflejo y la opacidad que deja la clave (a multiplicar por la del píxel).
+    pub fn apply(&self, rgb: [f32; 3]) -> ([f32; 3], f32) {
+        let score = self.w[0] * rgb[0] + self.w[1] * rgb[1] + self.w[2] * rgb[2];
+        let alpha = ((self.lo - score) / self.soft).clamp(0.0, 1.0);
+        let k = self.spill * score.max(0.0);
+        let out = [(rgb[0] - k * self.u[0]).clamp(0.0, 1.0), (rgb[1] - k * self.u[1]).clamp(0.0, 1.0), (rgb[2] - k * self.u[2]).clamp(0.0, 1.0)];
+        (out, alpha)
+    }
+}
+
+/// Tipo de relleno de un clip de fondo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum FillKind {
+    /// Un solo color.
+    #[default]
+    Solid,
+    /// Degradado lineal de `color` a `color2` en la dirección `angle`.
+    Linear,
+    /// Degradado circular desde el centro (`color`) hasta las esquinas (`color2`).
+    Radial,
+}
+
+/// Fondo de color o degradado (se comporta como una imagen del tamaño del cuadro).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Fill {
+    pub kind: FillKind,
+    pub color: String,
+    pub color2: String,
+    /// Ángulo del degradado lineal en grados, como en CSS: 0 = hacia arriba, 90 = hacia la derecha.
+    pub angle: f64,
+}
+
+impl Default for Fill {
+    fn default() -> Self {
+        Self { kind: FillKind::Solid, color: "#1e2a44".into(), color2: "#0b0d12".into(), angle: 180.0 }
+    }
+}
+
+impl Fill {
+    pub fn validate(&self) -> std::result::Result<(), String> {
+        if parse_hex(&self.color).is_none() || parse_hex(&self.color2).is_none() || !self.angle.is_finite() {
+            return Err("El color del fondo no es válido.".into());
+        }
+        Ok(())
+    }
+
+    /// Posición (0–1) en el degradado del punto (x, y) de un cuadro de `w`×`h`
+    /// (las fórmulas de `linear-gradient` y `radial-gradient(circle farthest-corner)` de CSS).
+    pub fn t_at(&self, x: f64, y: f64, w: f64, h: f64) -> f64 {
+        let (cx, cy) = (x - w / 2.0, y - h / 2.0);
+        match self.kind {
+            FillKind::Solid => 0.0,
+            FillKind::Linear => {
+                let (s, c) = self.angle.to_radians().sin_cos();
+                // Longitud de la línea del degradado: llega justo a las esquinas.
+                let len = (w * s).abs() + (h * c).abs();
+                ((cx * s - cy * c) / len.max(1e-9) + 0.5).clamp(0.0, 1.0)
+            }
+            FillKind::Radial => {
+                let r = (w * w + h * h).sqrt() / 2.0;
+                ((cx * cx + cy * cy).sqrt() / r.max(1e-9)).clamp(0.0, 1.0)
+            }
+        }
+    }
+}
+
+/// Ecualización predefinida del sonido de un clip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum EqPreset {
+    #[default]
+    None,
+    /// Voz más clara: quita retumbe y graves sobrantes y realza la presencia.
+    Voice,
+    /// Más graves.
+    BassBoost,
+    /// Quita graves (viento, golpes, zumbidos).
+    BassCut,
+    /// Más agudos (más brillo).
+    Treble,
+    /// Efecto radio o teléfono.
+    Radio,
+}
+
+/// Tipo de filtro biquad («Audio EQ Cookbook»), el mismo en Web Audio y en FFmpeg.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BiquadKind {
+    Highpass,
+    Lowpass,
+    Peaking,
+    Lowshelf,
+    Highshelf,
+}
+
+/// Un filtro de la ecualización: frecuencia (Hz), Q y ganancia (dB, en picos y estantes).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Biquad {
+    pub kind: BiquadKind,
+    pub freq: f64,
+    pub q: f64,
+    pub gain: f64,
+}
+
+const fn bq(kind: BiquadKind, freq: f64, q: f64, gain: f64) -> Biquad {
+    Biquad { kind, freq, q, gain }
+}
+
+impl EqPreset {
+    /// Filtros del preajuste, en orden (los mismos que `EQ_PRESETS` en src/lib/audioFx.ts).
+    pub fn filters(self) -> &'static [Biquad] {
+        use BiquadKind::*;
+        const Q: f64 = std::f64::consts::FRAC_1_SQRT_2;
+        const VOICE: [Biquad; 3] = [bq(Highpass, 90.0, Q, 0.0), bq(Peaking, 250.0, 1.0, -2.0), bq(Peaking, 3000.0, 1.0, 4.0)];
+        const BASS_BOOST: [Biquad; 1] = [bq(Lowshelf, 120.0, Q, 6.0)];
+        const BASS_CUT: [Biquad; 1] = [bq(Highpass, 120.0, Q, 0.0)];
+        const TREBLE: [Biquad; 1] = [bq(Highshelf, 6000.0, Q, 5.0)];
+        const RADIO: [Biquad; 3] = [bq(Highpass, 400.0, Q, 0.0), bq(Lowpass, 3000.0, Q, 0.0), bq(Peaking, 1500.0, 1.0, 4.0)];
+        match self {
+            EqPreset::None => &[],
+            EqPreset::Voice => &VOICE,
+            EqPreset::BassBoost => &BASS_BOOST,
+            EqPreset::BassCut => &BASS_CUT,
+            EqPreset::Treble => &TREBLE,
+            EqPreset::Radio => &RADIO,
+        }
+    }
+
+    /// Cadena de filtros de FFmpeg equivalente (o `None` sin ecualización).
+    pub fn ffmpeg_chain(self) -> Option<String> {
+        let parts: Vec<String> = self
+            .filters()
+            .iter()
+            .map(|f| match f.kind {
+                BiquadKind::Highpass => format!("highpass=f={}:poles=2:width_type=q:width={:.6}", f.freq, f.q),
+                BiquadKind::Lowpass => format!("lowpass=f={}:poles=2:width_type=q:width={:.6}", f.freq, f.q),
+                BiquadKind::Peaking => format!("equalizer=f={}:width_type=q:width={:.6}:gain={}", f.freq, f.q, f.gain),
+                // Los estantes de Web Audio tienen pendiente S = 1.
+                BiquadKind::Lowshelf => format!("lowshelf=f={}:width_type=s:width=1:gain={}", f.freq, f.gain),
+                BiquadKind::Highshelf => format!("highshelf=f={}:width_type=s:width=1:gain={}", f.freq, f.gain),
+            })
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(","))
+    }
+}
+
+/// Cómo se llega desde un fotograma clave al siguiente.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum Ease {
+    /// Velocidad constante.
+    Linear,
+    /// Arranca y frena suavemente.
+    #[default]
+    Smooth,
+    /// Mantiene el valor hasta el siguiente fotograma clave (salto).
+    Hold,
+}
+
+/// Valor de una propiedad en un fotograma del clip (relativo a su inicio).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Key {
+    pub frame: i64,
+    pub value: f64,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub ease: Ease,
+}
+
+/// Valor de una lista de fotogramas clave (ordenada) en el fotograma `f`.
+/// Antes del primero vale lo que el primero; después del último, lo que el último.
+pub fn eval_keys(keys: &[Key], f: f64) -> Option<f64> {
+    let first = keys.first()?;
+    let last = keys.last()?;
+    if f <= first.frame as f64 {
+        return Some(first.value);
+    }
+    if f >= last.frame as f64 {
+        return Some(last.value);
+    }
+    let i = keys.partition_point(|k| (k.frame as f64) <= f).saturating_sub(1);
+    let (a, b) = (keys[i], keys[(i + 1).min(keys.len() - 1)]);
+    let span = (b.frame - a.frame) as f64;
+    if span <= 0.0 {
+        return Some(b.value);
+    }
+    let t = (f - a.frame as f64) / span;
+    let t = match a.ease {
+        Ease::Linear => t,
+        Ease::Smooth => ease_in_out(t),
+        Ease::Hold => 0.0,
+    };
+    Some(a.value + (b.value - a.value) * t)
+}
+
+/// Propiedades animables con fotogramas clave.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Keyframes {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub x: Vec<Key>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub y: Vec<Key>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scale: Vec<Key>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rotation: Vec<Key>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub opacity: Vec<Key>,
+    /// Ganancia lineal del sonido (como `Clip::volume`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub volume: Vec<Key>,
+}
+
+/// Máximo de fotogramas clave por propiedad.
+pub const MAX_KEYS: usize = 500;
+
+impl Keyframes {
+    pub fn is_empty(&self) -> bool {
+        self.lists().iter().all(|l| l.is_empty())
+    }
+
+    fn lists(&self) -> [&Vec<Key>; 6] {
+        [&self.x, &self.y, &self.scale, &self.rotation, &self.opacity, &self.volume]
+    }
+
+    fn lists_mut(&mut self) -> [&mut Vec<Key>; 6] {
+        [&mut self.x, &mut self.y, &mut self.scale, &mut self.rotation, &mut self.opacity, &mut self.volume]
+    }
+
+    /// Desplaza todos los fotogramas clave (cuando cambia el inicio del clip pero
+    /// el contenido se queda donde estaba, p. ej. al recortar por delante).
+    pub fn shift(&mut self, delta: i64) {
+        if delta == 0 {
+            return;
+        }
+        for l in self.lists_mut() {
+            for k in l.iter_mut() {
+                k.frame += delta;
+            }
+        }
+    }
+
+    /// Escala la posición de los fotogramas clave (cambio de velocidad).
+    pub fn rescale(&mut self, factor: f64) {
+        if (factor - 1.0).abs() < 1e-12 || !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        for l in self.lists_mut() {
+            for k in l.iter_mut() {
+                k.frame = (k.frame as f64 * factor).round() as i64;
+            }
+            // Dos claves que caen en el mismo fotograma: se queda la última.
+            l.dedup_by(|b, a| {
+                if a.frame == b.frame {
+                    *a = *b;
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+    }
+
+    /// Ordena por fotograma y elimina duplicados (gana la última escrita).
+    pub fn normalize(&mut self) {
+        for l in self.lists_mut() {
+            l.sort_by_key(|k| k.frame);
+            let mut out: Vec<Key> = Vec::with_capacity(l.len());
+            for k in l.drain(..) {
+                match out.last_mut() {
+                    Some(last) if last.frame == k.frame => *last = k,
+                    _ => out.push(k),
+                }
+            }
+            *l = out;
+        }
+    }
+
+    fn validate(&self) -> std::result::Result<(), String> {
+        let ok = |l: &Vec<Key>, lo: f64, hi: f64| l.len() <= MAX_KEYS && l.iter().all(|k| k.value.is_finite() && (lo..=hi).contains(&k.value));
+        if !(ok(&self.x, -10.0, 10.0)
+            && ok(&self.y, -10.0, 10.0)
+            && ok(&self.scale, 0.01, 20.0)
+            && ok(&self.rotation, -36000.0, 36000.0)
+            && ok(&self.opacity, 0.0, 1.0)
+            && ok(&self.volume, 0.0, 4.0))
+        {
+            return Err("Un fotograma clave está fuera de rango.".into());
+        }
+        Ok(())
+    }
 }
 
 /// Alineación horizontal de un texto.
@@ -483,6 +1157,69 @@ pub struct TextSpec {
     pub background_color: String,
     /// Opacidad de la caja de fondo, 0–1.
     pub background_opacity: f64,
+    /// Aparición progresiva del texto al empezar el clip.
+    #[serde(skip_serializing_if = "Reveal::is_none")]
+    pub reveal: Reveal,
+}
+
+/// Cómo aparece un texto: letra a letra, palabra a palabra o línea a línea.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum RevealKind {
+    #[default]
+    None,
+    Typewriter,
+    Words,
+    Lines,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Reveal {
+    pub kind: RevealKind,
+    /// Duración de la aparición en fotogramas.
+    pub frames: i64,
+}
+
+impl Reveal {
+    pub fn is_none(&self) -> bool {
+        self.kind == RevealKind::None || self.frames <= 0
+    }
+
+    /// Progreso (0–1) en el fotograma `local` del clip, o `None` si ya se ve entero.
+    pub fn progress(&self, local: f64) -> Option<f64> {
+        if self.is_none() {
+            return None;
+        }
+        let p = ((local + 0.5) / self.frames as f64).clamp(0.0, 1.0);
+        (p < 1.0).then_some(p)
+    }
+}
+
+/// Zona de la imagen de un texto que ocupa un carácter (fracciones del ancho y del alto).
+/// Las zonas se tocan entre sí y cubren toda la imagen.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevealUnit {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+    pub word: u32,
+    pub line: u32,
+}
+
+/// Rectángulos visibles de un texto que aparece (`kind`) con progreso `p` (0–1).
+/// Se ven las primeras ⌈p·n⌉ letras, palabras o líneas.
+pub fn reveal_rects(units: &[RevealUnit], kind: RevealKind, p: f64) -> Vec<[f64; 4]> {
+    let key = |u: &RevealUnit, i: usize| match kind {
+        RevealKind::Words => u.word as usize,
+        RevealKind::Lines => u.line as usize,
+        _ => i,
+    };
+    let groups = units.iter().enumerate().map(|(i, u)| key(u, i) + 1).max().unwrap_or(0);
+    let shown = (p.clamp(0.0, 1.0) * groups as f64).ceil() as usize;
+    units.iter().enumerate().filter(|(i, u)| key(u, *i) < shown).map(|(_, u)| [u.x0, u.y0, u.x1, u.y1]).collect()
 }
 
 impl Default for TextSpec {
@@ -504,6 +1241,7 @@ impl Default for TextSpec {
             background: false,
             background_color: "#000000".into(),
             background_opacity: 0.6,
+            reveal: Reveal::default(),
         }
     }
 }
@@ -530,6 +1268,31 @@ pub struct Look {
     pub anim_out: Animation,
     #[serde(skip_serializing_if = "Mask::is_none")]
     pub mask: Mask,
+    #[serde(skip_serializing_if = "Crop::is_none")]
+    pub crop: Crop,
+    #[serde(skip_serializing_if = "Keyframes::is_empty")]
+    pub keyframes: Keyframes,
+    #[serde(skip_serializing_if = "is_default")]
+    pub blend: BlendMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chroma: Option<ChromaKey>,
+    /// LUT 3D del proyecto que se aplica al clip (tras la clave y antes del color).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lut: Option<LutRef>,
+}
+
+/// Una LUT de la lista del proyecto aplicada a un clip.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LutRef {
+    pub id: uuid::Uuid,
+    /// Mezcla con el original (0–1).
+    #[serde(default = "full_intensity")]
+    pub intensity: f64,
+}
+
+fn full_intensity() -> f64 {
+    1.0
 }
 
 fn is_one(v: &f64) -> bool {
@@ -552,6 +1315,11 @@ impl Default for Look {
             anim_in: Animation::default(),
             anim_out: Animation::default(),
             mask: Mask::default(),
+            crop: Crop::default(),
+            keyframes: Keyframes::default(),
+            blend: BlendMode::Normal,
+            chroma: None,
+            lut: None,
         }
     }
 }
@@ -572,6 +1340,9 @@ impl Look {
         }
         if !(0.0..=1.0).contains(&self.opacity) {
             return Err("La opacidad debe estar entre 0 y 100 %.".into());
+        }
+        if self.lut.as_ref().is_some_and(|l| !(0.0..=1.0).contains(&l.intensity)) {
+            return Err("La intensidad de la LUT debe estar entre 0 y 100 %.".into());
         }
         if self.fade_in < 0 || self.fade_out < 0 || self.anim_in.frames < 0 || self.anim_out.frames < 0 {
             return Err("Las duraciones de fundidos y animaciones no pueden ser negativas.".into());
@@ -594,7 +1365,45 @@ impl Look {
         {
             return Err("Un ajuste de color está fuera de rango.".into());
         }
-        Ok(())
+        let cr = &self.crop;
+        if !(ok(cr.left, 0.0, 0.95) && ok(cr.right, 0.0, 0.95) && ok(cr.top, 0.0, 0.95) && ok(cr.bottom, 0.0, 0.95)) || cr.left + cr.right > 0.95 || cr.top + cr.bottom > 0.95 {
+            return Err("El recorte deja el clip sin imagen.".into());
+        }
+        if let Some(k) = &self.chroma {
+            if !(ok(k.similarity, 0.0, 1.0) && ok(k.softness, 0.0, 1.0) && ok(k.spill, 0.0, 1.0)) || parse_hex(&k.color).is_none() {
+                return Err("La clave de color no es válida.".into());
+            }
+        }
+        self.keyframes.validate()
+    }
+
+    /// Transformación en el fotograma `local` del clip, con sus fotogramas clave.
+    pub fn transform_at(&self, local: f64) -> Transform {
+        let k = &self.keyframes;
+        let mut t = self.transform;
+        if let Some(v) = eval_keys(&k.x, local) {
+            t.x = v;
+        }
+        if let Some(v) = eval_keys(&k.y, local) {
+            t.y = v;
+        }
+        if let Some(v) = eval_keys(&k.scale, local) {
+            t.scale = v;
+        }
+        if let Some(v) = eval_keys(&k.rotation, local) {
+            t.rotation = v;
+        }
+        t
+    }
+
+    /// Opacidad en el fotograma `local` (sin fundidos ni animaciones).
+    pub fn opacity_at(&self, local: f64) -> f64 {
+        eval_keys(&self.keyframes.opacity, local).unwrap_or(self.opacity)
+    }
+
+    /// Mayor escala que alcanza el clip (para decodificarlo con nitidez).
+    pub fn max_scale(&self) -> f64 {
+        self.keyframes.scale.iter().map(|k| k.value).fold(self.transform.scale, f64::max)
     }
 }
 
@@ -651,14 +1460,61 @@ mod tests {
 
     #[test]
     fn transitions_cover_both_ends() {
-        let start = transition_frame(TransitionKind::Dissolve, 0.0);
-        let end = transition_frame(TransitionKind::Dissolve, 1.0);
+        let start = transition_frame(TransitionKind::Dissolve, 0.0, 16.0 / 9.0);
+        let end = transition_frame(TransitionKind::Dissolve, 1.0, 16.0 / 9.0);
         assert_eq!((start.in_opacity, end.in_opacity), (0.0, 1.0));
-        let mid = transition_frame(TransitionKind::DipToBlack, 0.5);
+        let mid = transition_frame(TransitionKind::DipToBlack, 0.5, 16.0 / 9.0);
         assert_eq!(mid.out_opacity, 0.0);
         assert_eq!(mid.dip, Some((0.0, 1.0)));
-        let w = transition_frame(TransitionKind::WipeRight, 0.25);
+        let w = transition_frame(TransitionKind::WipeRight, 0.25, 16.0 / 9.0);
         assert_eq!(w.in_rect, (0.0, 0.0, 0.25, 1.0));
+    }
+
+    /// ¿Se ve el clip entrante en el punto (x, y) del cuadro? (sin contar desplazamientos)
+    fn in_visible(f: &TransitionFrame, x: f64, y: f64) -> bool {
+        let (x0, y0, x1, y1) = f.in_rect;
+        let in_rect = x >= x0 && x < x1 && y >= y0 && y < y1;
+        let in_iris = f.in_iris.is_none_or(|r| {
+            let (dx, dy) = ((x - 0.5) * 16.0 / 9.0, y - 0.5);
+            (dx * dx + dy * dy).sqrt() <= r * ((16.0f64 / 9.0).powi(2) + 1.0).sqrt() / 2.0
+        });
+        let in_polys = f.in_polys.as_ref().is_none_or(|p| inside_polygons(p, x, y));
+        f.in_opacity > 0.0 && in_rect && in_iris && in_polys
+    }
+
+    #[test]
+    fn every_transition_starts_on_the_outgoing_and_ends_on_the_incoming() {
+        let grid: Vec<(f64, f64)> = (0..10).flat_map(|i| (0..10).map(move |j| ((i as f64 + 0.5) / 10.0, (j as f64 + 0.5) / 10.0))).collect();
+        for kind in TransitionKind::ALL {
+            let a = transition_frame(kind, 0.0, 16.0 / 9.0);
+            assert_eq!((a.out_opacity, a.out_offset, a.out_scale, a.out_rotation, a.out_blur), (1.0, (0.0, 0.0), 1.0, 0.0, 0.0), "{kind:?}: el saliente intacto al empezar");
+            assert!(a.dip.is_none_or(|d| d.1 == 0.0) && a.flash.is_none_or(|d| d.1 == 0.0), "{kind:?}");
+            let hidden = a.in_offset.0.abs() >= 1.0 || a.in_offset.1.abs() >= 1.0 || a.in_scale <= 0.05 && a.in_opacity <= 0.0 || grid.iter().all(|&(x, y)| !in_visible(&a, x, y));
+            assert!(hidden, "{kind:?}: el entrante no se ve al empezar");
+            let b = transition_frame(kind, 1.0, 16.0 / 9.0);
+            assert_eq!((b.in_opacity, b.in_offset, b.in_scale, b.in_rotation, b.in_blur), (1.0, (0.0, 0.0), 1.0, 0.0, 0.0), "{kind:?}: el entrante en su sitio al terminar");
+            assert!(grid.iter().all(|&(x, y)| in_visible(&b, x, y)), "{kind:?}: el entrante cubre todo al terminar");
+            assert!(b.flash.is_none_or(|d| d.1 == 0.0), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn new_transitions_match_shared_reference_values() {
+        // Los mismos casos están en src/lib/look.test.ts.
+        let c = transition_frame(TransitionKind::CrossZoom, 0.5, 16.0 / 9.0);
+        assert!((c.out_scale - 1.5).abs() < 1e-9 && (c.in_scale - 1.5).abs() < 1e-9 && (c.in_opacity - 0.5).abs() < 1e-9);
+        let b = transition_frame(TransitionKind::BlindsV, 0.5, 16.0 / 9.0);
+        let polys = b.in_polys.unwrap();
+        assert_eq!(polys.len(), BLINDS);
+        assert_eq!(polys[1], vec![(0.125, 0.0), (0.1875, 0.0), (0.1875, 1.0), (0.125, 1.0)]);
+        let k = transition_frame(TransitionKind::ClockWipe, 0.25, 16.0 / 9.0);
+        let poly = &k.in_polys.unwrap()[0];
+        assert!(inside_polygons(std::slice::from_ref(poly), 0.75, 0.25), "primer cuadrante");
+        assert!(!inside_polygons(std::slice::from_ref(poly), 0.25, 0.25), "cuarto cuadrante aún no");
+        let fl = transition_frame(TransitionKind::Flash, 0.5, 1.0);
+        assert_eq!(fl.flash, Some((1.0, 1.0)));
+        let w = transition_frame(TransitionKind::WhipLeft, 0.5, 1.0);
+        assert!((w.out_offset.0 + 0.5).abs() < 1e-9 && (w.in_blur - 0.04).abs() < 1e-9);
     }
 
     #[test]
@@ -672,6 +1528,103 @@ mod tests {
         let r = Mask { shape: MaskShape::Rectangle, feather: 0.0, invert: true, ..e };
         assert_eq!(r.alpha(0.5, 0.5), 0.0);
         assert_eq!(r.alpha(0.1, 0.1), 1.0);
+    }
+
+    #[test]
+    fn keyframes_interpolate_like_the_preview() {
+        // Los mismos casos están en src/lib/look.test.ts.
+        let keys = vec![Key { frame: 10, value: 0.0, ease: Ease::Linear }, Key { frame: 20, value: 1.0, ease: Ease::Smooth }, Key { frame: 30, value: 0.0, ease: Ease::Hold }, Key { frame: 40, value: 5.0, ease: Ease::Linear }];
+        assert_eq!(eval_keys(&[], 3.0), None);
+        assert_eq!(eval_keys(&keys, 0.0), Some(0.0), "antes del primero");
+        assert_eq!(eval_keys(&keys, 15.0), Some(0.5), "lineal");
+        assert_eq!(eval_keys(&keys, 20.0), Some(1.0), "en la clave");
+        assert!((eval_keys(&keys, 22.5).unwrap() - (1.0 - 4.0 * 0.25f64.powi(3))).abs() < 1e-12, "suave");
+        assert_eq!(eval_keys(&keys, 39.0), Some(0.0), "mantener hasta la siguiente");
+        assert_eq!(eval_keys(&keys, 50.0), Some(5.0), "después del último");
+        let mut look = Look::neutral();
+        look.keyframes.scale = vec![Key { frame: 0, value: 1.0, ease: Ease::Linear }, Key { frame: 10, value: 2.0, ease: Ease::Linear }];
+        assert_eq!(look.transform_at(5.0).scale, 1.5);
+        assert_eq!(look.max_scale(), 2.0);
+        assert_eq!(look.opacity_at(5.0), 1.0, "sin claves de opacidad, la fija");
+    }
+
+    #[test]
+    fn keyframes_shift_rescale_and_normalize() {
+        let mut k = Keyframes { x: vec![Key { frame: 30, value: 1.0, ease: Ease::Linear }, Key { frame: 10, value: 0.0, ease: Ease::Linear }, Key { frame: 10, value: 0.5, ease: Ease::Linear }], ..Default::default() };
+        k.normalize();
+        assert_eq!(k.x.iter().map(|k| (k.frame, k.value)).collect::<Vec<_>>(), vec![(10, 0.5), (30, 1.0)]);
+        k.shift(-10);
+        assert_eq!(k.x[0].frame, 0);
+        k.rescale(0.5);
+        assert_eq!(k.x[1].frame, 10);
+        let json = serde_json::to_string(&k).unwrap();
+        assert_eq!(json, r#"{"x":[{"frame":0,"value":0.5,"ease":"linear"},{"frame":10,"value":1.0,"ease":"linear"}]}"#);
+    }
+
+    #[test]
+    fn blend_modes_match_the_css_formulas() {
+        // Los mismos casos están en src/lib/look.test.ts.
+        let (b, s) = (0.8f32, 0.4f32);
+        let near = |a: f32, e: f32| (a - e).abs() < 1e-6;
+        assert!(near(BlendMode::Multiply.blend(b, s), 0.32));
+        assert!(near(BlendMode::Screen.blend(b, s), 0.88));
+        assert!(near(BlendMode::Overlay.blend(b, s), 0.76));
+        assert!(near(BlendMode::Add.blend(b, s), 1.0));
+        assert!(near(BlendMode::Difference.blend(b, s), 0.4));
+        assert!(near(BlendMode::SoftLight.blend(0.2, 0.8), 0.2 + 0.6 * (((16.0 * 0.2 - 12.0) * 0.2 + 4.0) * 0.2 - 0.2)));
+    }
+
+    #[test]
+    fn chroma_key_removes_the_key_color_and_keeps_the_rest() {
+        // Los mismos casos están en src/lib/look.test.ts.
+        let p = ChromaKey::default().params().unwrap();
+        let (_, a) = p.apply([0.0, 1.0, 0.0]);
+        assert_eq!(a, 0.0, "verde puro: transparente");
+        let (_, a) = p.apply([1.0, 1.0, 1.0]);
+        assert_eq!(a, 1.0, "blanco: opaco");
+        let (rgb, a) = p.apply([0.8, 0.3, 0.2]);
+        assert_eq!(a, 1.0, "piel: opaca");
+        assert_eq!(rgb, [0.8, 0.3, 0.2], "sin verde de más, el color no cambia");
+        // Un sujeto con reflejo verde pierde parte del verde.
+        let (rgb, a) = p.apply([0.5, 0.6, 0.5]);
+        assert_eq!(a, 1.0);
+        assert!(rgb[1] < 0.6 && rgb[0] > 0.5, "{rgb:?}");
+        // En el borde suave, opacidad intermedia: score = 0,55 con lo = 0,6 y soft = 0,1.
+        let (_, a) = p.apply([0.2, 0.75, 0.2]);
+        assert!((a - 0.5).abs() < 1e-5, "{a}");
+        assert!(ChromaKey { color: "#808080".into(), ..Default::default() }.params().is_none(), "un gris no sirve");
+    }
+
+    #[test]
+    fn reveal_matches_shared_reference_values() {
+        // Los mismos casos están en src/lib/look.test.ts.
+        let u = |x0: f64, x1: f64, word: u32, line: u32| RevealUnit { x0, x1, y0: line as f64 * 0.5, y1: line as f64 * 0.5 + 0.5, word, line };
+        let units = [u(0.0, 0.3, 0, 0), u(0.3, 0.6, 0, 0), u(0.6, 0.8, 0, 0), u(0.8, 1.0, 1, 0), u(0.0, 1.0, 2, 1)];
+        assert_eq!(reveal_rects(&units, RevealKind::Typewriter, 0.4).len(), 2);
+        assert_eq!(reveal_rects(&units, RevealKind::Words, 0.5).len(), 4);
+        assert_eq!(reveal_rects(&units, RevealKind::Lines, 0.5).len(), 4);
+        assert_eq!(reveal_rects(&units, RevealKind::Typewriter, 0.0).len(), 0);
+        let r = Reveal { kind: RevealKind::Typewriter, frames: 30 };
+        assert_eq!(r.progress(29.5), None);
+        assert!((r.progress(5.0).unwrap() - 5.5 / 30.0).abs() < 1e-12);
+        assert_eq!(Reveal { kind: RevealKind::None, frames: 30 }.progress(5.0), None);
+    }
+
+    #[test]
+    fn fills_follow_the_css_gradient_geometry() {
+        // Los mismos casos están en src/lib/look.test.ts.
+        let lin = Fill { kind: FillKind::Linear, angle: 90.0, ..Default::default() };
+        assert!((lin.t_at(0.0, 50.0, 200.0, 100.0) - 0.0).abs() < 1e-9, "a la izquierda, el primer color");
+        assert!((lin.t_at(100.0, 10.0, 200.0, 100.0) - 0.5).abs() < 1e-9);
+        assert!((lin.t_at(200.0, 50.0, 200.0, 100.0) - 1.0).abs() < 1e-9);
+        let down = Fill { kind: FillKind::Linear, angle: 180.0, ..Default::default() };
+        assert!((down.t_at(100.0, 25.0, 200.0, 100.0) - 0.25).abs() < 1e-9, "180° = de arriba abajo");
+        let diag = Fill { kind: FillKind::Linear, angle: 45.0, ..Default::default() };
+        assert!((diag.t_at(0.0, 100.0, 200.0, 100.0)).abs() < 1e-9, "la esquina inferior izquierda empieza");
+        assert!((diag.t_at(200.0, 0.0, 200.0, 100.0) - 1.0).abs() < 1e-9);
+        let rad = Fill { kind: FillKind::Radial, ..Default::default() };
+        assert_eq!(rad.t_at(100.0, 50.0, 200.0, 100.0), 0.0);
+        assert!((rad.t_at(0.0, 0.0, 200.0, 100.0) - 1.0).abs() < 1e-9);
     }
 
     #[test]

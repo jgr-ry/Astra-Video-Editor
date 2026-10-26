@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { FlipHorizontal2, FlipVertical2, RotateCcw } from "@lucide/vue";
-import type { AnimKind, Clip, LookData, MaskShape, Track } from "@/lib/types";
-import { ANIMATIONS, DEFAULT_MASK, lookOf, NEUTRAL_TRANSFORM } from "@/lib/look";
+import { ChevronLeft, ChevronRight, FlipHorizontal2, FlipVertical2, RotateCcw } from "@lucide/vue";
+import type { AnimKind, BlendMode, ChromaKey, Clip, Ease, KeyProp, LookData, MaskShape, Track } from "@/lib/types";
+import { ANIMATIONS, BLEND_MODES, chromaParams, DEFAULT_CHROMA, DEFAULT_MASK, keyAt, lookOf, NEUTRAL_TRANSFORM, opacityAt, transformAt, upsertKey } from "@/lib/look";
 import { mediaIdOf, textOf } from "@/lib/timeline";
 import { formatTimecode } from "@/lib/timecode";
 import { useTimeline } from "@/stores/timeline";
 import { useProject } from "@/stores/project";
 import SliderField from "./SliderField.vue";
+import KeyButton from "./KeyButton.vue";
 
 const props = defineProps<{ items: Array<{ track: Track; clip: Clip }> }>();
 const tl = useTimeline();
@@ -19,6 +20,8 @@ const ids = computed(() => visual.value.map((x) => x.clip.id));
 const first = computed(() => visual.value[0]?.clip);
 const look = computed(() => lookOf(first.value?.look));
 const isText = computed(() => visual.value.every((x) => !!textOf(x.clip)));
+/** Todos los clips vienen de un medio (encuadre y croma solo tienen sentido en ellos). */
+const isMedia = computed(() => visual.value.every((x) => x.clip.source.type === "media"));
 const speedable = computed(() =>
   props.items.filter(({ clip }) => {
     const m = project.mediaById.get(mediaIdOf(clip));
@@ -28,6 +31,38 @@ const speedable = computed(() =>
 
 const preview = (patch: LookData) => tl.previewLook(ids.value, patch);
 const commit = (patch: LookData, label: string) => tl.updateLook(ids.value, patch, label);
+
+// --- Propiedades animables ---
+/** Solo con un clip seleccionado se pueden poner fotogramas clave. */
+const single = computed(() => (visual.value.length === 1 ? visual.value[0]!.clip.id : null));
+/** Fotograma del cabezal dentro del clip (limitado al clip, para mostrar valores). */
+const local = computed(() => {
+  const c = first.value;
+  return c ? Math.min(Math.max(0, tl.playhead - c.start), c.duration - 1) : 0;
+});
+const tf = computed(() => transformAt(look.value, local.value));
+const opacityNow = computed(() => opacityAt(look.value, local.value));
+const previewProp = (prop: KeyProp, v: number) => tl.previewProps(ids.value, { [prop]: v });
+const commitProp = (prop: KeyProp, v: number, label: string) => tl.setProps(ids.value, { [prop]: v }, label);
+const VISUAL_PROPS = ["x", "y", "scale", "rotation", "opacity"] as const;
+const animated = computed(() => VISUAL_PROPS.some((p) => look.value.keyframes[p].length > 0));
+/** Fotogramas clave (de cualquier propiedad) en el cabezal. */
+const keysHere = computed(() => {
+  const f = single.value ? tl.localFrame(single.value) : null;
+  if (f == null) return [];
+  return VISUAL_PROPS.map((p) => ({ prop: p, key: keyAt(look.value.keyframes[p], f) })).filter((x) => !!x.key);
+});
+const easeHere = computed<Ease | "mixed" | null>(() => {
+  const eases = new Set(keysHere.value.map((x) => x.key!.ease ?? "smooth"));
+  return eases.size === 0 ? null : eases.size === 1 ? [...eases][0]! : "mixed";
+});
+function setEase(ease: Ease) {
+  const f = single.value ? tl.localFrame(single.value) : null;
+  if (f == null || !keysHere.value.length) return;
+  const keyframes: LookData["keyframes"] = {};
+  for (const { prop, key } of keysHere.value) keyframes[prop] = upsertKey(look.value.keyframes[prop], f, key!.value, ease);
+  void commit({ keyframes }, "Curva de animación");
+}
 
 // --- Velocidad ---
 const SPEEDS = [0.25, 0.5, 1, 1.5, 2, 4];
@@ -64,14 +99,46 @@ function setAnim(side: "animIn" | "animOut", kind: AnimKind) {
 }
 
 const mask = computed(() => look.value.mask);
+// Solo se envía lo que cambia: con varios clips seleccionados, cada uno conserva lo demás.
 function setMaskShape(shape: MaskShape) {
   if (shape === "none") void commit({ mask: null } as unknown as LookData, "Quitar máscara");
-  else void commit({ mask: { ...mask.value, shape } }, "Máscara");
+  else void commit({ mask: { shape } }, "Máscara");
 }
-const previewMask = (p: Partial<typeof DEFAULT_MASK>) => preview({ mask: { ...mask.value, ...p } });
-const commitMask = (p: Partial<typeof DEFAULT_MASK>) => commit({ mask: { ...mask.value, ...p } }, "Máscara");
+const previewMask = (p: Partial<typeof DEFAULT_MASK>) => preview({ mask: p });
+const commitMask = (p: Partial<typeof DEFAULT_MASK>) => commit({ mask: p }, "Máscara");
 
-const transformChanged = computed(() => JSON.stringify(look.value.transform) !== JSON.stringify(NEUTRAL_TRANSFORM) || look.value.opacity !== 1);
+// --- Recorte ---
+const crop = computed(() => look.value.crop);
+const cropped = computed(() => crop.value.left + crop.value.top + crop.value.right + crop.value.bottom > 0);
+type CropSide = "left" | "top" | "right" | "bottom";
+const OPPOSITE: Record<CropSide, CropSide> = { left: "right", right: "left", top: "bottom", bottom: "top" };
+/** Lo máximo que se puede recortar de un lado sin dejar el clip sin imagen. */
+const cropMax = (side: CropSide) => Math.max(0, 0.95 - crop.value[OPPOSITE[side]]);
+const previewCrop = (side: CropSide, v: number) => preview({ crop: { [side]: Math.min(v, cropMax(side)) } });
+const commitCrop = (side: CropSide, v: number) => commit({ crop: { [side]: Math.min(v, cropMax(side)) } }, "Recortar");
+
+// --- Fusión y clave de color ---
+const chroma = computed(() => look.value.chroma);
+const CHROMA_PRESETS = [
+  { label: "Verde", color: "#00ff00" },
+  { label: "Azul", color: "#0047bb" },
+];
+function setChroma(on: boolean) {
+  if (on) void commit({ chroma: { ...DEFAULT_CHROMA } }, "Quitar fondo de color");
+  else void commit({ chroma: null }, "Quitar la clave de color");
+}
+const previewChroma = (p: Partial<ChromaKey>) => preview({ chroma: p });
+const commitChroma = (p: Partial<ChromaKey>) => commit({ chroma: p }, "Clave de color");
+function pickChromaColor(color: string) {
+  if (!chromaParams({ ...DEFAULT_CHROMA, color })) return; // un gris no tiene color que quitar
+  void commitChroma({ color });
+}
+const chromaGray = computed(() => !!chroma.value && !chromaParams(chroma.value));
+
+const transformChanged = computed(() => JSON.stringify(look.value.transform) !== JSON.stringify(NEUTRAL_TRANSFORM) || look.value.opacity !== 1 || animated.value);
+function resetComposition() {
+  void commit({ transform: { ...NEUTRAL_TRANSFORM }, opacity: 1, keyframes: { x: [], y: [], scale: [], rotation: [], opacity: [] } }, "Restablecer composición");
+}
 </script>
 
 <template>
@@ -79,11 +146,11 @@ const transformChanged = computed(() => JSON.stringify(look.value.transform) !==
     <section class="group">
       <header class="g-head">
         <h3>Composición</h3>
-        <button v-if="transformChanged" type="button" class="link" @click="commit({ transform: { ...NEUTRAL_TRANSFORM }, opacity: 1 }, 'Restablecer composición')">
+        <button v-if="transformChanged" type="button" class="link" @click="resetComposition">
           <RotateCcw :size="12" />Restablecer
         </button>
       </header>
-      <div v-if="!isText" class="row">
+      <div v-if="isMedia" class="row">
         <span class="row-label">Encuadre</span>
         <div class="segmented fit" role="radiogroup" aria-label="Encuadre">
           <button type="button" :aria-pressed="look.fit === 'contain'" title="Entero, con bandas si hace falta" @click="commit({ fit: 'contain' }, 'Encuadre')">Ajustar</button>
@@ -93,7 +160,7 @@ const transformChanged = computed(() => JSON.stringify(look.value.transform) !==
       </div>
       <SliderField
         label="Posición X"
-        :model-value="look.transform.x"
+        :model-value="tf.x"
         :min="-1"
         :max="1"
         :step="0.001"
@@ -101,12 +168,14 @@ const transformChanged = computed(() => JSON.stringify(look.value.transform) !==
         :to-display="(v) => v * 100"
         :from-display="(v) => v / 100"
         unit=" %"
-        @preview="(v) => preview({ transform: { ...look.transform, x: v } })"
-        @commit="(v) => commit({ transform: { x: v } }, 'Mover en el cuadro')"
-      />
+        @preview="(v) => previewProp('x', v)"
+        @commit="(v) => commitProp('x', v, 'Mover en el cuadro')"
+      >
+        <template #key><KeyButton :clip-id="single" prop="x" :value="tf.x" label="Posición X" /></template>
+      </SliderField>
       <SliderField
         label="Posición Y"
-        :model-value="look.transform.y"
+        :model-value="tf.y"
         :min="-1"
         :max="1"
         :step="0.001"
@@ -114,12 +183,14 @@ const transformChanged = computed(() => JSON.stringify(look.value.transform) !==
         :to-display="(v) => v * 100"
         :from-display="(v) => v / 100"
         unit=" %"
-        @preview="(v) => preview({ transform: { ...look.transform, y: v } })"
-        @commit="(v) => commit({ transform: { y: v } }, 'Mover en el cuadro')"
-      />
+        @preview="(v) => previewProp('y', v)"
+        @commit="(v) => commitProp('y', v, 'Mover en el cuadro')"
+      >
+        <template #key><KeyButton :clip-id="single" prop="y" :value="tf.y" label="Posición Y" /></template>
+      </SliderField>
       <SliderField
         label="Escala"
-        :model-value="look.transform.scale"
+        :model-value="tf.scale"
         :min="0.05"
         :max="5"
         :step="0.01"
@@ -127,24 +198,28 @@ const transformChanged = computed(() => JSON.stringify(look.value.transform) !==
         :to-display="(v) => v * 100"
         :from-display="(v) => v / 100"
         unit=" %"
-        @preview="(v) => preview({ transform: { ...look.transform, scale: v } })"
-        @commit="(v) => commit({ transform: { scale: v } }, 'Escalar')"
-      />
+        @preview="(v) => previewProp('scale', v)"
+        @commit="(v) => commitProp('scale', v, 'Escalar')"
+      >
+        <template #key><KeyButton :clip-id="single" prop="scale" :value="tf.scale" label="Escala" /></template>
+      </SliderField>
       <SliderField
         label="Rotación"
-        :model-value="look.transform.rotation"
+        :model-value="tf.rotation"
         :min="-180"
         :max="180"
         :step="0.5"
         :neutral="0"
         :decimals="1"
         unit="°"
-        @preview="(v) => preview({ transform: { ...look.transform, rotation: v } })"
-        @commit="(v) => commit({ transform: { rotation: v } }, 'Girar')"
-      />
+        @preview="(v) => previewProp('rotation', v)"
+        @commit="(v) => commitProp('rotation', v, 'Girar')"
+      >
+        <template #key><KeyButton :clip-id="single" prop="rotation" :value="tf.rotation" label="Rotación" /></template>
+      </SliderField>
       <SliderField
         label="Opacidad"
-        :model-value="look.opacity"
+        :model-value="opacityNow"
         :min="0"
         :max="1"
         :step="0.01"
@@ -152,9 +227,31 @@ const transformChanged = computed(() => JSON.stringify(look.value.transform) !==
         :to-display="(v) => v * 100"
         :from-display="(v) => v / 100"
         unit=" %"
-        @preview="(v) => preview({ opacity: v })"
-        @commit="(v) => commit({ opacity: v }, 'Opacidad')"
-      />
+        @preview="(v) => previewProp('opacity', v)"
+        @commit="(v) => commitProp('opacity', v, 'Opacidad')"
+      >
+        <template #key><KeyButton :clip-id="single" prop="opacity" :value="opacityNow" label="Opacidad" /></template>
+      </SliderField>
+      <div v-if="single && animated" class="row keys-row">
+        <span class="row-label" title="Fotogramas clave">Claves</span>
+        <div class="keys-nav">
+          <button type="button" class="btn small icon" title="Fotograma clave anterior" aria-label="Fotograma clave anterior" @click="tl.jumpKey(single!, -1)"><ChevronLeft :size="14" /></button>
+          <button type="button" class="btn small icon" title="Fotograma clave siguiente" aria-label="Fotograma clave siguiente" @click="tl.jumpKey(single!, 1)"><ChevronRight :size="14" /></button>
+          <select
+            v-if="easeHere"
+            class="select"
+            aria-label="Curva hasta el siguiente fotograma clave"
+            title="Cómo se llega desde este fotograma clave al siguiente"
+            :value="easeHere"
+            @change="setEase(($event.target as HTMLSelectElement).value as Ease)"
+          >
+            <option v-if="easeHere === 'mixed'" value="mixed" disabled>Varias curvas</option>
+            <option value="smooth">Suave</option>
+            <option value="linear">Lineal</option>
+            <option value="hold">Mantener</option>
+          </select>
+        </div>
+      </div>
       <div class="row">
         <span class="row-label">Voltear</span>
         <div class="flips">
@@ -166,7 +263,67 @@ const transformChanged = computed(() => JSON.stringify(look.value.transform) !==
           </button>
         </div>
       </div>
-      <p class="hint faint">También puedes arrastrar el clip en el monitor, y tirar de sus esquinas o del círculo superior.</p>
+      <p class="hint faint">También puedes arrastrar el clip en el monitor, y tirar de sus esquinas o del círculo superior. Pulsa el rombo de una propiedad para animarla: cada cambio en otro punto del clip crea un fotograma clave.</p>
+    </section>
+
+    <section v-if="!isText" class="group">
+      <header class="g-head">
+        <h3>Recortar</h3>
+        <button v-if="cropped" type="button" class="link" @click="commit({ crop: { left: 0, top: 0, right: 0, bottom: 0 } }, 'Quitar el recorte')">
+          <RotateCcw :size="12" />Restablecer
+        </button>
+      </header>
+      <SliderField label="Izquierda" :model-value="crop.left" :min="0" :max="0.95" :step="0.005" :neutral="0" :to-display="(v) => v * 100" :from-display="(v) => v / 100" unit=" %" @preview="(v) => previewCrop('left', v)" @commit="(v) => commitCrop('left', v)" />
+      <SliderField label="Derecha" :model-value="crop.right" :min="0" :max="0.95" :step="0.005" :neutral="0" :to-display="(v) => v * 100" :from-display="(v) => v / 100" unit=" %" @preview="(v) => previewCrop('right', v)" @commit="(v) => commitCrop('right', v)" />
+      <SliderField label="Arriba" :model-value="crop.top" :min="0" :max="0.95" :step="0.005" :neutral="0" :to-display="(v) => v * 100" :from-display="(v) => v / 100" unit=" %" @preview="(v) => previewCrop('top', v)" @commit="(v) => commitCrop('top', v)" />
+      <SliderField label="Abajo" :model-value="crop.bottom" :min="0" :max="0.95" :step="0.005" :neutral="0" :to-display="(v) => v * 100" :from-display="(v) => v / 100" unit=" %" @preview="(v) => previewCrop('bottom', v)" @commit="(v) => commitCrop('bottom', v)" />
+    </section>
+
+    <section class="group">
+      <h3>Fusión</h3>
+      <div class="row">
+        <span class="row-label">Modo</span>
+        <select
+          class="select"
+          aria-label="Modo de fusión"
+          title="Cómo se mezcla el clip con lo que tiene debajo"
+          :value="look.blend"
+          @change="commit({ blend: ($event.target as HTMLSelectElement).value as BlendMode }, 'Modo de fusión')"
+        >
+          <option v-for="b in BLEND_MODES" :key="b.mode" :value="b.mode">{{ b.label }}</option>
+        </select>
+      </div>
+      <template v-if="isMedia">
+        <label class="row">
+          <span class="row-label">Croma</span>
+          <span class="chroma-toggle">
+            <input type="checkbox" class="switch" :checked="!!chroma" aria-label="Quitar un fondo de color (croma)" @change="setChroma(($event.target as HTMLInputElement).checked)" />
+            <span class="faint">Quitar un fondo verde o azul</span>
+          </span>
+        </label>
+        <template v-if="chroma">
+          <div class="row">
+            <span class="row-label">Color</span>
+            <div class="chroma-colors">
+              <button
+                v-for="p in CHROMA_PRESETS"
+                :key="p.color"
+                type="button"
+                class="btn small"
+                :aria-pressed="chroma.color.toLowerCase() === p.color"
+                @click="pickChromaColor(p.color)"
+              >
+                <span class="swatch" :style="{ background: p.color }" />{{ p.label }}
+              </button>
+              <input type="color" class="color-input" :value="chroma.color" aria-label="Elegir el color que se quita" title="Elegir otro color" @change="pickChromaColor(($event.target as HTMLInputElement).value)" />
+            </div>
+          </div>
+          <p v-if="chromaGray" class="hint bad">Ese color es gris: elige uno con color (verde, azul…).</p>
+          <SliderField label="Tolerancia" :model-value="chroma.similarity" :min="0" :max="1" :step="0.01" :neutral="DEFAULT_CHROMA.similarity" :to-display="(v) => v * 100" :from-display="(v) => v / 100" unit=" %" @preview="(v) => previewChroma({ similarity: v })" @commit="(v) => commitChroma({ similarity: v })" />
+          <SliderField label="Borde suave" :model-value="chroma.softness" :min="0" :max="0.5" :step="0.01" :neutral="DEFAULT_CHROMA.softness" :to-display="(v) => v * 100" :from-display="(v) => v / 100" unit=" %" @preview="(v) => previewChroma({ softness: v })" @commit="(v) => commitChroma({ softness: v })" />
+          <SliderField label="Quitar reflejo" :model-value="chroma.spill" :min="0" :max="1" :step="0.01" :neutral="DEFAULT_CHROMA.spill" :to-display="(v) => v * 100" :from-display="(v) => v / 100" unit=" %" @preview="(v) => previewChroma({ spill: v })" @commit="(v) => commitChroma({ spill: v })" />
+        </template>
+      </template>
     </section>
 
     <section class="group">
@@ -253,7 +410,7 @@ const transformChanged = computed(() => JSON.stringify(look.value.transform) !==
         :step="0.05"
         :decimals="1"
         unit=" s"
-        @commit="(v) => commit({ animIn: { kind: look.animIn.kind, frames: secToFrames(v) } }, 'Animación')"
+        @commit="(v) => commit({ animIn: { frames: secToFrames(v) } }, 'Animación')"
       />
       <div class="row">
         <span class="row-label">Al salir</span>
@@ -270,7 +427,7 @@ const transformChanged = computed(() => JSON.stringify(look.value.transform) !==
         :step="0.05"
         :decimals="1"
         unit=" s"
-        @commit="(v) => commit({ animOut: { kind: look.animOut.kind, frames: secToFrames(v) } }, 'Animación')"
+        @commit="(v) => commit({ animOut: { frames: secToFrames(v) } }, 'Animación')"
       />
     </section>
   </div>
@@ -353,6 +510,66 @@ h3 {
 .select {
   height: 26px;
   font-size: var(--fs-12);
+}
+
+.chroma-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chroma-colors {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chroma-colors .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.chroma-colors .btn[aria-pressed="true"] {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.3);
+}
+
+.color-input {
+  width: 30px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.hint.bad {
+  color: var(--danger, #ff6b6b);
+}
+
+.keys-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.keys-nav .icon {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  padding: 0;
+}
+
+.keys-nav .select {
+  flex: 1;
+  min-width: 0;
 }
 
 .hint {

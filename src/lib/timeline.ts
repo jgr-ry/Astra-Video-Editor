@@ -2,7 +2,7 @@
 // Las reglas de límites reflejan las de crates/astra-core/src/timeline/ops.rs
 // para que lo que se ve al arrastrar coincida con lo que aplica el núcleo.
 
-import type { Clip, Frame, MediaItem, Rational, TextSpec, Timeline, Track, TrackHeight, TrackKind, TransitionKind, Uuid } from "./types";
+import type { Fill, Clip, Frame, MediaItem, Rational, TextSpec, Timeline, Track, TrackHeight, TrackKind, TransitionKind, Uuid } from "./types";
 
 export const fpsOf = (r: Rational) => r.num / r.den;
 
@@ -24,6 +24,9 @@ export const clipEnd = (c: Clip) => c.start + c.duration;
 
 /** Medio de origen de un clip ("" en los clips generados, como los textos). */
 export const mediaIdOf = (c: Clip): Uuid => (c.source.type === "media" ? c.source.mediaId : "");
+
+/** Relleno de un clip de fondo. */
+export const fillOf = (c: Clip): Fill | null => (c.source.type === "fill" ? c.source.fill : null);
 
 /** Texto de un clip de texto. */
 export const textOf = (c: Clip): TextSpec | null => (c.source.type === "text" ? c.source.text : null);
@@ -212,22 +215,60 @@ export function videoLayersAt(tl: Timeline, frame: Frame): Layer[] {
 }
 
 /** Clips que suenan en un fotograma (audio de vídeos no separados y clips de audio). */
-export function audibleClipsAt(tl: Timeline, frame: Frame, media: Map<Uuid, MediaItem>): Layer[] {
-  const out: Layer[] = [];
+/** Clip que suena, con el tramo en que suena (ampliado por los fundidos cruzados). */
+export interface AudibleItem extends Layer {
+  from: Frame;
+  to: Frame;
+  /** Fundidos cruzados con el clip anterior y el siguiente (pistas de audio). */
+  xIn: TransitionWindow | null;
+  xOut: TransitionWindow | null;
+}
+
+/** Clips que suenan en `frame` (igual que render/plan.rs): en las pistas de audio,
+ *  las transiciones son fundidos cruzados y el clip suena también en la parte de la
+ *  transición que queda fuera de él; en las de vídeo, el sonido no se alarga. */
+export function audibleClipsAt(tl: Timeline, frame: Frame, media: Map<Uuid, MediaItem>, lookahead = 0): AudibleItem[] {
+  const out: AudibleItem[] = [];
   let z = 0;
+  // Con alguna pista en solo, solo suenan las pistas en solo (igual que render/plan.rs).
+  const anySolo = tl.tracks.some((t) => t.solo);
   for (const track of tl.tracks) {
     z++;
-    if (track.muted) continue;
+    if (track.muted || (anySolo && !track.solo)) continue;
+    const ext = track.kind === "audio" ? transitionExtents(track) : null;
     for (const clip of track.clips) {
-      if (!clip.enabled || clip.muted || frame < clip.start || frame >= clipEnd(clip)) continue;
+      if (!clip.enabled || clip.muted) continue;
+      const e = ext?.get(clip.id);
+      const from = clip.start - (e?.pre ?? 0);
+      const to = clipEnd(clip) + (e?.post ?? 0);
+      if (frame < from - lookahead || frame >= to) continue;
       if (track.kind === "video") {
         const m = media.get(mediaIdOf(clip));
         if (clip.audioDetached || !m?.info.audio || m.kind !== "video") continue;
       }
-      out.push({ clip, track, z });
+      out.push({ clip, track, z, from, to, xIn: e?.trIn ?? null, xOut: e?.trOut ?? null });
     }
   }
   return out;
+}
+
+/** Cuánto se alarga cada clip de una pista por sus transiciones y con qué ventanas. */
+function transitionExtents(track: Track) {
+  const ext = new Map<Uuid, { pre: number; post: number; trIn: TransitionWindow | null; trOut: TransitionWindow | null }>();
+  const get = (id: Uuid) => ext.get(id) ?? (ext.set(id, { pre: 0, post: 0, trIn: null, trOut: null }), ext.get(id)!);
+  for (const tr of track.transitions ?? []) {
+    const left = track.clips.find((c) => c.id === tr.left);
+    if (!left) continue;
+    const before = Math.floor(tr.frames / 2);
+    const w: TransitionWindow = { id: tr.id, kind: tr.kind, start: clipEnd(left) - before, frames: tr.frames };
+    const l = get(tr.left);
+    l.post = tr.frames - before;
+    l.trOut = w;
+    const r = get(tr.right);
+    r.pre = before;
+    r.trIn = w;
+  }
+  return ext;
 }
 
 /** Clips que empiezan en `(frame, frame + lookahead]` (para precargarlos). */
@@ -273,20 +314,7 @@ export function visualItems(tl: Timeline): VisualItem[] {
     if (track.kind !== "video") continue;
     z++;
     if (track.hidden) continue;
-    const ext = new Map<Uuid, { pre: number; post: number; trIn: TransitionWindow | null; trOut: TransitionWindow | null }>();
-    const get = (id: Uuid) => ext.get(id) ?? (ext.set(id, { pre: 0, post: 0, trIn: null, trOut: null }), ext.get(id)!);
-    for (const tr of track.transitions ?? []) {
-      const left = track.clips.find((c) => c.id === tr.left);
-      if (!left) continue;
-      const before = Math.floor(tr.frames / 2);
-      const w: TransitionWindow = { id: tr.id, kind: tr.kind, start: clipEnd(left) - before, frames: tr.frames };
-      const l = get(tr.left);
-      l.post = tr.frames - before;
-      l.trOut = w;
-      const r = get(tr.right);
-      r.pre = before;
-      r.trIn = w;
-    }
+    const ext = transitionExtents(track);
     track.clips.forEach((clip, order) => {
       if (!clip.enabled) return;
       const e = ext.get(clip.id);
@@ -296,13 +324,19 @@ export function visualItems(tl: Timeline): VisualItem[] {
   return out;
 }
 
-/** Ganancia de los fundidos de audio de un clip en el fotograma `f`. */
-export function audioFadeGain(clip: Clip, f: number): number {
+/** Fundido cruzado de potencia constante (igual que `xfade_in_gain` en render/plan.rs). */
+export const xfadeInGain = (p: number) => Math.sin(Math.min(1, Math.max(0, p)) * (Math.PI / 2));
+
+/** Ganancia de los fundidos de audio de un clip en el fotograma `f`. En un borde con
+ *  fundido cruzado, ese manda (el fundido del clip no se suma), como en la exportación. */
+export function audioFadeGain(clip: Clip, f: number, xIn: TransitionWindow | null = null, xOut: TransitionWindow | null = null): number {
   const pos = f - clip.start + 0.5;
   let g = 1;
   const fi = clip.audioFadeIn ?? 0;
   const fo = clip.audioFadeOut ?? 0;
-  if (fi > 0 && pos < fi) g *= Math.min(1, Math.max(0, pos / fi));
-  if (fo > 0 && pos > clip.duration - fo) g *= Math.min(1, Math.max(0, (clip.duration - pos) / fo));
+  if (xIn) g *= xfadeInGain((f + 0.5 - xIn.start) / xIn.frames);
+  else if (fi > 0 && pos < fi) g *= Math.min(1, Math.max(0, pos / fi));
+  if (xOut) g *= xfadeInGain(1 - (f + 0.5 - xOut.start) / xOut.frames);
+  else if (fo > 0 && pos > clip.duration - fo) g *= Math.min(1, Math.max(0, (clip.duration - pos) / fo));
   return g;
 }

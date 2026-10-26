@@ -8,7 +8,7 @@
 //! (material disponible, clips vecinos) en lugar de fallar, igual que al
 //! arrastrar con el ratón.
 
-use super::style::{Look, TextSpec, Transition, TransitionKind};
+use super::style::{EqPreset, Fill, Look, TextSpec, Transition, TransitionKind};
 use super::*;
 use std::collections::{HashMap, HashSet};
 
@@ -63,6 +63,15 @@ pub struct ClipVolume {
     pub volume: f64,
 }
 
+/// Nuevo origen de un clip (el medio procesado que sustituye al original).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceSwap {
+    pub clip_id: Uuid,
+    pub media_id: Uuid,
+    pub source_in_us: i64,
+}
+
 /// Clip copiado al portapapeles.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -96,6 +105,7 @@ pub enum TimelineOp {
         #[serde(default)] audio_detached: Option<bool>,
         #[serde(default)] audio_fade_in: Option<Frame>,
         #[serde(default)] audio_fade_out: Option<Frame>,
+        #[serde(default)] eq: Option<EqPreset>,
     },
     /// Cambia el aspecto (encuadre, transformación, color…) con un parche JSON
     /// que se fusiona con el actual (`null` restablece un valor).
@@ -133,11 +143,22 @@ pub enum TimelineOp {
         #[serde(default)] hidden: Option<bool>,
         #[serde(default)] muted: Option<bool>,
         #[serde(default)] height: Option<TrackHeight>,
+        #[serde(default)] volume: Option<f64>,
+        #[serde(default)] solo: Option<bool>,
     },
     MoveTrack { track_id: Uuid, index: usize },
     AddMarker { frame: Frame, #[serde(default)] name: Option<String>, #[serde(default)] color: Option<String> },
     UpdateMarker { marker_id: Uuid, #[serde(default)] frame: Option<Frame>, #[serde(default)] name: Option<String>, #[serde(default)] color: Option<String> },
     RemoveMarker { marker_id: Uuid },
+    /// Añade un fondo de color o degradado (por defecto, en la pista de vídeo de más abajo).
+    AddFill { fill: Fill, #[serde(default)] track_id: Option<Uuid>, start: Frame, #[serde(default)] duration: Option<Frame> },
+    /// Cambia el relleno de un fondo con un parche JSON.
+    UpdateFill { clip_id: Uuid, patch: serde_json::Value },
+    /// Varias operaciones como un solo paso de deshacer (todas o ninguna).
+    Batch { ops: Vec<TimelineOp>, label: String },
+    /// Cambia el medio de unos clips (p. ej. por su versión invertida o sin ruido)
+    /// sin mover nada en la línea de tiempo.
+    ReplaceSource { items: Vec<SourceSwap>, #[serde(default)] label: Option<String> },
 }
 
 fn video_kind() -> TrackKind {
@@ -198,6 +219,26 @@ impl Ctx<'_> {
 /// Aplica una operación. Si devuelve error, quien llama descarta los cambios.
 pub fn apply(tl: &mut Timeline, op: TimelineOp, ctx: &Ctx) -> Result<OpOutcome> {
     let out = match op {
+        TimelineOp::AddFill { fill, track_id, start, duration } => add_fill(tl, fill, track_id, start, duration, ctx)?,
+        TimelineOp::UpdateFill { clip_id, patch } => {
+            let (t, c) = tl.find_clip(clip_id).ok_or_else(|| AstraError::UnknownId(clip_id.to_string()))?;
+            ensure_unlocked(t)?;
+            let Some(fill) = c.fill() else { return err("Este clip no es un fondo.") };
+            let next: Fill = patched(fill, &patch)?;
+            next.validate().map_err(AstraError::InvalidInput)?;
+            tl.find_clip_mut(clip_id).expect("existe").source = ClipSource::Fill { fill: next };
+            OpOutcome::new("Cambiar fondo", vec![clip_id])
+        }
+        TimelineOp::Batch { ops, label } => {
+            if ops.is_empty() || ops.len() > 100 || ops.iter().any(|o| matches!(o, TimelineOp::Batch { .. })) {
+                return err("Grupo de operaciones no válido.");
+            }
+            let mut selection = Vec::new();
+            for o in ops {
+                selection = apply(tl, o, ctx)?.selection;
+            }
+            OpOutcome { label: label.chars().take(60).collect(), selection }
+        }
         TimelineOp::AddClips { items, mode } => add_clips(tl, items, mode, ctx)?,
         TimelineOp::MoveClips { clip_ids, delta, track_shift, shift_kind } => move_clips(tl, &clip_ids, delta, track_shift, shift_kind, ctx.tb)?,
         TimelineOp::TrimClip { clip_id, edge, frame, ripple } => trim_clip(tl, clip_id, edge, frame, ripple, ctx)?,
@@ -208,8 +249,8 @@ pub fn apply(tl: &mut Timeline, op: TimelineOp, ctx: &Ctx) -> Result<OpOutcome> 
         TimelineOp::Roll { left_clip_id, right_clip_id, frame } => roll(tl, left_clip_id, right_clip_id, frame, ctx)?,
         TimelineOp::DuplicateClips { clip_ids } => duplicate(tl, &clip_ids, ctx.tb)?,
         TimelineOp::PasteClips { clips, at } => paste(tl, clips, at, ctx.tb)?,
-        TimelineOp::SetClipProps { clip_ids, enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out } => {
-            set_props(tl, &clip_ids, ClipProps { enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out })?
+        TimelineOp::SetClipProps { clip_ids, enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out, eq } => {
+            set_props(tl, &clip_ids, ClipProps { enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out, eq })?
         }
         TimelineOp::UpdateLook { clip_ids, patch, label } => update_look(tl, &clip_ids, &patch, label)?,
         TimelineOp::SetSpeed { clip_ids, speed } => set_speed(tl, &clip_ids, speed, ctx)?,
@@ -282,6 +323,7 @@ pub fn apply(tl: &mut Timeline, op: TimelineOp, ctx: &Ctx) -> Result<OpOutcome> 
             OpOutcome::new("Quitar transición", vec![])
         }
         TimelineOp::SeparateAudio { clip_ids } => separate_audio(tl, &clip_ids, ctx)?,
+        TimelineOp::ReplaceSource { items, label } => replace_source(tl, &items, label, ctx)?,
         TimelineOp::Link { clip_ids } => link(tl, &clip_ids)?,
         TimelineOp::Unlink { clip_ids } => unlink(tl, &clip_ids)?,
         TimelineOp::AddTrack { kind, index } => {
@@ -289,8 +331,8 @@ pub fn apply(tl: &mut Timeline, op: TimelineOp, ctx: &Ctx) -> Result<OpOutcome> 
             OpOutcome::new("Añadir pista", vec![id])
         }
         TimelineOp::RemoveTrack { track_id } => remove_track(tl, track_id)?,
-        TimelineOp::UpdateTrack { track_id, name, locked, hidden, muted, height } => {
-            update_track(tl, track_id, name, locked, hidden, muted, height)?
+        TimelineOp::UpdateTrack { track_id, name, locked, hidden, muted, height, volume, solo } => {
+            update_track(tl, track_id, TrackPatch { name, locked, hidden, muted, height, volume, solo })?
         }
         TimelineOp::MoveTrack { track_id, index } => move_track(tl, track_id, index)?,
         TimelineOp::AddMarker { frame, name, color } => {
@@ -391,6 +433,8 @@ fn cut_head(c: &mut Clip, new_start: Frame, tb: TimeBase) {
     c.source_in_us += c.source_advance(tb, consumed);
     c.duration -= consumed;
     c.start = new_start;
+    // Las animaciones siguen pegadas al contenido.
+    c.look.keyframes.shift(-consumed);
 }
 
 /// Libera el tramo `[start, end)` de una pista: los clips que lo ocupan se
@@ -429,29 +473,35 @@ fn carve(track: &mut Track, start: Frame, end: Frame, tb: TimeBase) {
     track.clips = result;
 }
 
-/// Inserta un hueco de `amount` fotogramas en `at` (parte el clip que lo cruce).
-fn ripple_insert(track: &mut Track, at: Frame, amount: Frame, tb: TimeBase) {
+/// Inserta un hueco de `amount` fotogramas en `at` en la pista `ti`. Los clips
+/// vinculados a los que se desplazan (su audio separado, p. ej.) se desplazan con
+/// ellos: en sus pistas también se abre el hueco, para no perder la sincronía.
+fn insert_gap(tl: &mut Timeline, ti: usize, at: Frame, amount: Frame, ctx: &Ctx) -> Result<()> {
     if amount <= 0 {
-        return;
+        return Ok(());
     }
-    let mut extra = Vec::new();
-    for c in &mut track.clips {
-        if c.start < at && c.end() > at {
-            let mut right = c.clone();
-            right.id = Uuid::new_v4();
-            right.link_id = None;
-            cut_head(&mut right, at, tb);
-            c.duration = at - c.start;
-            c.link_id = None;
-            extra.push(right);
+    let on_target: Vec<Uuid> = tl.tracks[ti].clips.iter().filter(|c| c.end() > at).map(|c| c.id).collect();
+    let mut tracks: Vec<Uuid> = vec![tl.tracks[ti].id];
+    for id in tl.with_linked(&on_target) {
+        if let Some((t, _)) = tl.find_clip(id) {
+            if !tracks.contains(&t.id) {
+                tracks.push(t.id);
+            }
         }
     }
-    track.clips.extend(extra);
-    for c in &mut track.clips {
-        if c.start >= at {
+    let crossing: Vec<Uuid> = tl.tracks.iter().filter(|t| tracks.contains(&t.id)).flat_map(|t| t.clips.iter().filter(|c| c.start < at && at < c.end()).map(|c| c.id)).collect();
+    if !crossing.is_empty() {
+        split(tl, at, Some(crossing), ctx)?;
+    }
+    for t in tl.tracks.iter_mut().filter(|t| tracks.contains(&t.id)) {
+        if t.clips.iter().any(|c| c.start >= at) {
+            ensure_unlocked(t)?;
+        }
+        for c in t.clips.iter_mut().filter(|c| c.start >= at) {
             c.start += amount;
         }
     }
+    Ok(())
 }
 
 /// Desplaza clips `delta` fotogramas si el destino está libre (en su misma pista).
@@ -588,7 +638,7 @@ fn add_clips(tl: &mut Timeline, items: Vec<NewClip>, mode: PlaceMode, ctx: &Ctx)
         let end = start + duration;
         match mode {
             PlaceMode::Overwrite => carve(&mut tl.tracks[ti], start, end, ctx.tb),
-            PlaceMode::Insert => ripple_insert(&mut tl.tracks[ti], start, duration, ctx.tb),
+            PlaceMode::Insert => insert_gap(tl, ti, start, duration, ctx)?,
         }
         let clip = Clip {
             id: Uuid::new_v4(),
@@ -606,6 +656,7 @@ fn add_clips(tl: &mut Timeline, items: Vec<NewClip>, mode: PlaceMode, ctx: &Ctx)
             audio_fade_out: 0,
             look: Look::default(),
             freeze: false,
+            eq: Default::default(),
         };
         created.push(clip.id);
         tl.tracks[ti].clips.push(clip);
@@ -643,19 +694,33 @@ fn move_clips(tl: &mut Timeline, ids: &[Uuid], delta: Frame, track_shift: i32, s
         (track_shift as i64).max(-min)
     };
 
+    // Las transiciones entre dos clips que se mueven juntos viajan con ellos.
+    let moved: HashSet<Uuid> = taken.iter().map(|(_, c)| c.id).collect();
+    let mut carried = Vec::new();
+    for t in &mut tl.tracks {
+        t.transitions.retain(|tr| {
+            let both = moved.contains(&tr.left) && moved.contains(&tr.right);
+            if both {
+                carried.push(tr.clone());
+            }
+            !both
+        });
+    }
+    // Se identifican las pistas por id: crear pistas cambia los índices.
+    let taken: Vec<(Uuid, TrackKind, Clip)> = taken.into_iter().map(|(ti, c)| (tl.tracks[ti].id, tl.tracks[ti].kind, c)).collect();
+
     // Destino de cada clip (se crean pistas si se arrastra más allá de la última).
     let mut placed: Vec<(Uuid, Clip)> = Vec::new();
-    for (ti, mut c) in taken {
-        let kind = tl.tracks[ti].kind;
+    for (src, kind, mut c) in taken {
         let dest_id = if kind == shift_kind && shift != 0 {
-            let list = kind_tracks(tl, kind);
-            let pos = list.iter().position(|x| *x == ti).unwrap() as i64 + shift;
+            let ti = track_index(tl, src)?;
+            let pos = kind_tracks(tl, kind).iter().position(|x| *x == ti).unwrap() as i64 + shift;
             while pos as usize >= kind_tracks(tl, kind).len() {
                 add_track(tl, kind, None);
             }
             tl.tracks[kind_tracks(tl, kind)[pos as usize]].id
         } else {
-            tl.tracks[ti].id
+            src
         };
         c.start += delta;
         placed.push((dest_id, c));
@@ -666,9 +731,18 @@ fn move_clips(tl: &mut Timeline, ids: &[Uuid], delta: Frame, track_shift: i32, s
         carve(&mut tl.tracks[i], c.start, c.end(), tb);
     }
     let selection: Vec<Uuid> = placed.iter().map(|(_, c)| c.id).collect();
+    let dest_of: HashMap<Uuid, Uuid> = placed.iter().map(|(d, c)| (c.id, *d)).collect();
     for (dest, c) in placed {
         let i = track_index(tl, dest)?;
         tl.tracks[i].clips.push(c);
+    }
+    for tr in carried {
+        if let (Some(l), Some(r)) = (dest_of.get(&tr.left), dest_of.get(&tr.right)) {
+            if l == r {
+                let i = track_index(tl, *l)?;
+                tl.tracks[i].transitions.push(tr);
+            }
+        }
     }
     Ok(OpOutcome::new(if selection.len() == 1 { "Mover clip" } else { "Mover clips" }, selection))
 }
@@ -731,44 +805,40 @@ fn trim_clip(tl: &mut Timeline, clip_id: Uuid, edge: Edge, frame: Frame, ripple:
     let target = frame.clamp(lo, hi);
 
     let label = if ripple { "Recortar clip (ripple)" } else { "Recortar clip" };
+    // En ripple, lo que va detrás del grupo (y sus vinculados) se desplaza una sola vez.
+    let shift = match edge {
+        Edge::Start => clip.start - target,
+        Edge::End => target - clip.end(),
+    };
+    let mut followers: HashSet<Uuid> = HashSet::new();
+    if ripple {
+        for id in &group {
+            let (t, c) = tl.find_clip(*id).expect("existe");
+            let ti = track_index(tl, t.id)?;
+            followers.extend(following_with_links(tl, ti, c.end()));
+        }
+        followers.retain(|x| !group.contains(x));
+        if shift > 0 {
+            shift_clips(tl, &followers, shift)?;
+        }
+    }
     for id in &group {
-        let (t, c) = tl.find_clip(*id).expect("existe");
-        let ti = track_index(tl, t.id)?;
-        let c = c.clone();
+        let clip = tl.find_clip_mut(*id).expect("existe");
         match edge {
             Edge::Start => {
-                let delta = target - c.start; // > 0 acorta, < 0 alarga
-                if ripple {
-                    // El clip conserva su posición; lo que viene detrás se desplaza.
-                    let after = following_with_links(tl, ti, c.end());
-                    let clip = tl.find_clip_mut(*id).expect("existe");
-                    clip.source_in_us = (clip.source_in_us + clip.source_advance(ctx.tb, delta)).max(0);
-                    clip.duration -= delta;
-                    let after: HashSet<Uuid> = after.into_iter().filter(|x| !group.contains(x)).collect();
-                    shift_clips(tl, &after, -delta)?;
-                } else {
-                    let clip = tl.find_clip_mut(*id).expect("existe");
-                    clip.source_in_us = (clip.source_in_us + clip.source_advance(ctx.tb, delta)).max(0);
-                    clip.duration -= delta;
+                let delta = target - clip.start; // > 0 acorta, < 0 alarga
+                clip.source_in_us = (clip.source_in_us + clip.source_advance(ctx.tb, delta)).max(0);
+                clip.duration -= delta;
+                clip.look.keyframes.shift(-delta);
+                if !ripple {
                     clip.start = target;
                 }
             }
-            Edge::End => {
-                let delta = target - c.end();
-                if ripple {
-                    let after: HashSet<Uuid> = following_with_links(tl, ti, c.end()).into_iter().filter(|x| !group.contains(x)).collect();
-                    if delta > 0 {
-                        shift_clips(tl, &after, delta)?;
-                        tl.find_clip_mut(*id).expect("existe").duration += delta;
-                    } else {
-                        tl.find_clip_mut(*id).expect("existe").duration += delta;
-                        shift_clips(tl, &after, delta)?;
-                    }
-                } else {
-                    tl.find_clip_mut(*id).expect("existe").duration += delta;
-                }
-            }
+            Edge::End => clip.duration += target - clip.end(),
         }
+    }
+    if ripple && shift < 0 {
+        shift_clips(tl, &followers, shift)?;
     }
     Ok(OpOutcome::new(label, vec![clip_id]))
 }
@@ -807,6 +877,10 @@ fn split(tl: &mut Timeline, frame: Frame, ids: Option<Vec<Uuid>>, ctx: &Ctx) -> 
         right.look.fade_in = 0;
         right.look.anim_in = Default::default();
         right.audio_fade_in = 0;
+        // Un texto que aparece letra a letra solo lo hace al principio (en la parte izquierda).
+        if let ClipSource::Text { text } = &mut right.source {
+            text.reveal = Default::default();
+        }
         // La transición del final del clip sigue en el mismo corte, ahora con la parte derecha.
         let right_id = right.id;
         for tr in tl.tracks[ti].transitions.iter_mut().filter(|tr| tr.left == id) {
@@ -925,6 +999,7 @@ fn roll(tl: &mut Timeline, left: Uuid, right: Uuid, frame: Frame, ctx: &Ctx) -> 
     r.start += delta;
     r.duration -= delta;
     r.source_in_us = (r.source_in_us + r.source_advance(ctx.tb, delta)).max(0);
+    r.look.keyframes.shift(-delta);
     Ok(OpOutcome::new("Mover punto de edición", vec![left, right]))
 }
 
@@ -979,10 +1054,11 @@ struct ClipProps {
     audio_detached: Option<bool>,
     audio_fade_in: Option<Frame>,
     audio_fade_out: Option<Frame>,
+    eq: Option<EqPreset>,
 }
 
 fn set_props(tl: &mut Timeline, ids: &[Uuid], p: ClipProps) -> Result<OpOutcome> {
-    let ClipProps { enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out } = p;
+    let ClipProps { enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out, eq } = p;
     if audio_fade_in.is_some_and(|f| f < 0) || audio_fade_out.is_some_and(|f| f < 0) {
         return err("Los fundidos no pueden ser negativos.");
     }
@@ -1015,6 +1091,9 @@ fn set_props(tl: &mut Timeline, ids: &[Uuid], p: ClipProps) -> Result<OpOutcome>
             if let Some(f) = audio_fade_out {
                 c.audio_fade_out = f.min(c.duration);
             }
+            if let Some(e) = eq {
+                c.eq = e;
+            }
         }
     }
     let label = match (enabled, muted, volume) {
@@ -1024,6 +1103,7 @@ fn set_props(tl: &mut Timeline, ids: &[Uuid], p: ClipProps) -> Result<OpOutcome>
         (_, Some(false), _) => "Activar sonido del clip",
         (_, _, Some(_)) => "Cambiar volumen",
         _ if audio_fade_in.is_some() || audio_fade_out.is_some() => "Fundido de audio",
+        _ if eq.is_some() => "Ecualización",
         _ => "Restaurar audio del vídeo",
     };
     Ok(OpOutcome::new(label, ids.to_vec()))
@@ -1094,15 +1174,19 @@ fn remove_track(tl: &mut Timeline, track_id: Uuid) -> Result<OpOutcome> {
     Ok(OpOutcome::new("Eliminar pista", vec![]))
 }
 
-fn update_track(
-    tl: &mut Timeline,
-    track_id: Uuid,
+/// Cambios de una pista (lo que viene en `UpdateTrack`).
+struct TrackPatch {
     name: Option<String>,
     locked: Option<bool>,
     hidden: Option<bool>,
     muted: Option<bool>,
     height: Option<TrackHeight>,
-) -> Result<OpOutcome> {
+    volume: Option<f64>,
+    solo: Option<bool>,
+}
+
+fn update_track(tl: &mut Timeline, track_id: Uuid, patch: TrackPatch) -> Result<OpOutcome> {
+    let TrackPatch { name, locked, hidden, muted, height, volume, solo } = patch;
     let t = tl.track_mut(track_id).ok_or_else(|| AstraError::UnknownId(track_id.to_string()))?;
     let mut label = "Cambiar pista";
     if let Some(n) = name {
@@ -1120,6 +1204,17 @@ fn update_track(
     if let Some(h) = hidden {
         t.hidden = h;
         label = if h { "Ocultar pista" } else { "Mostrar pista" };
+    }
+    if let Some(v) = volume {
+        if !v.is_finite() || !(0.0..=4.0).contains(&v) {
+            return err("El volumen de la pista debe estar entre −∞ y +12 dB.");
+        }
+        t.volume = v;
+        label = "Volumen de la pista";
+    }
+    if let Some(sv) = solo {
+        t.solo = sv;
+        label = if sv { "Solo de la pista" } else { "Quitar el solo" };
     }
     if let Some(m) = muted {
         t.muted = m;
@@ -1180,13 +1275,16 @@ fn update_look(tl: &mut Timeline, ids: &[Uuid], patch: &serde_json::Value, label
     if ids.is_empty() {
         return err("No hay clips seleccionados.");
     }
+    // En las pistas de audio solo tiene sentido animar el volumen.
+    let audio_ok = patch.as_object().is_some_and(|o| o.keys().all(|k| k == "keyframes")) && patch["keyframes"].as_object().is_some_and(|o| o.keys().all(|k| k == "volume"));
     for (ti, id) in locate(tl, ids)? {
         ensure_unlocked(&tl.tracks[ti])?;
-        if tl.tracks[ti].kind != TrackKind::Video {
+        if tl.tracks[ti].kind != TrackKind::Video && !audio_ok {
             continue;
         }
         let c = tl.find_clip_mut(id).expect("existe");
-        let look = patched(&c.look, patch)?;
+        let mut look = patched(&c.look, patch)?;
+        look.keyframes.normalize();
         look.validate().map_err(AstraError::InvalidInput)?;
         c.look = look;
     }
@@ -1209,37 +1307,56 @@ fn set_speed(tl: &mut Timeline, ids: &[Uuid], speed: f64, ctx: &Ctx) -> Result<O
         .collect();
     items.sort_by_key(|(_, c)| std::cmp::Reverse(c.start));
     let mut changed = Vec::new();
-    let mut shifted: HashSet<Uuid> = HashSet::new();
-    for (ti, c) in items {
-        ensure_unlocked(&tl.tracks[ti])?;
-        let lim = ctx.limits(c.media_id())?;
-        if lim.duration_us.is_none() || c.freeze {
-            continue; // imágenes, textos y congelados: la velocidad no tiene sentido
+    let mut done: HashSet<Uuid> = HashSet::new();
+    for (_, c) in &items {
+        if done.contains(&c.id) {
+            continue;
         }
-        let source = ctx.tb.source_span_us(c.duration, c.speed);
-        let mut duration = ctx.tb.us_to_frames_round((source as f64 / speed).round() as i64).max(1);
-        if let Some(max) = ctx.max_frames(&lim, c.source_in_us, speed) {
-            duration = duration.min(max.max(1));
+        // Un clip y sus vinculados (vídeo y su audio) cambian juntos y desplazan
+        // lo que va detrás una sola vez.
+        let linked: HashSet<Uuid> = tl.linked_ids(c.id).into_iter().collect();
+        let group: Vec<(usize, Clip)> = items.iter().filter(|(_, x)| linked.contains(&x.id) && !done.contains(&x.id)).cloned().collect();
+        done.extend(group.iter().map(|(_, x)| x.id));
+        let mut updates: Vec<(Uuid, Frame, f64)> = Vec::new();
+        for (ti, x) in &group {
+            ensure_unlocked(&tl.tracks[*ti])?;
+            let lim = ctx.limits(x.media_id())?;
+            if lim.duration_us.is_none() || x.freeze {
+                continue; // imágenes, textos y congelados: la velocidad no tiene sentido
+            }
+            let source = ctx.tb.source_span_us(x.duration, x.speed);
+            let mut duration = ctx.tb.us_to_frames_round((source as f64 / speed).round() as i64).max(1);
+            if let Some(max) = ctx.max_frames(&lim, x.source_in_us, speed) {
+                duration = duration.min(max.max(1));
+            }
+            updates.push((x.id, duration, x.speed / speed));
         }
-        let delta = duration - c.duration;
-        // Lo que va detrás en la misma pista (y sus vinculados) se desplaza.
-        let after: HashSet<Uuid> = following_with_links(tl, ti, c.end())
-            .into_iter()
-            .filter(|x| !ids.contains(x) && !shifted.contains(x))
-            .collect();
+        let Some(&(first, first_duration, _)) = updates.first() else { continue };
+        let delta = first_duration - group.iter().find(|(_, x)| x.id == first).expect("en el grupo").1.duration;
+        // Lo que va detrás (en las pistas del grupo, con sus vinculados) se desplaza,
+        // también los clips seleccionados que ya se cambiaron (se procesan de derecha a izquierda).
+        let mut after: HashSet<Uuid> = HashSet::new();
+        for (ti, x) in &group {
+            after.extend(following_with_links(tl, *ti, x.end()));
+        }
+        after.retain(|id| !linked.contains(id));
+        let apply = |tl: &mut Timeline| {
+            for (id, duration, factor) in &updates {
+                let clip = tl.find_clip_mut(*id).expect("existe");
+                clip.duration = *duration;
+                clip.speed = speed;
+                // Los fotogramas clave se estiran o encogen con el clip.
+                clip.look.keyframes.rescale(*factor);
+            }
+        };
         if delta < 0 {
-            let clip = tl.find_clip_mut(c.id).expect("existe");
-            clip.duration = duration;
-            clip.speed = speed;
+            apply(tl);
             shift_clips(tl, &after, delta)?;
         } else {
             shift_clips(tl, &after, delta)?;
-            let clip = tl.find_clip_mut(c.id).expect("existe");
-            clip.duration = duration;
-            clip.speed = speed;
+            apply(tl);
         }
-        shifted.extend(after);
-        changed.push(c.id);
+        changed.extend(updates.iter().map(|u| u.0));
     }
     if changed.is_empty() {
         return err("La velocidad solo se puede cambiar en clips de vídeo o audio.");
@@ -1290,6 +1407,7 @@ fn add_text(tl: &mut Timeline, text: TextSpec, track_id: Option<Uuid>, start: Fr
         audio_fade_out: 0,
         look,
         freeze: false,
+        eq: Default::default(),
     };
     let id = clip.id;
     tl.tracks[ti].clips.push(clip);
@@ -1329,9 +1447,8 @@ fn add_transition(tl: &mut Timeline, left: Uuid, right: Uuid, kind: TransitionKi
     if lt.id != rt.id || lc.end() != rc.start {
         return err("Las transiciones van entre dos clips seguidos de la misma pista.");
     }
-    if lt.kind != TrackKind::Video {
-        return err("Las transiciones van en pistas de vídeo. Para el audio, usa los fundidos.");
-    }
+    // En las pistas de audio, la única transición es el fundido cruzado.
+    let kind = if lt.kind == TrackKind::Audio { TransitionKind::Dissolve } else { kind };
     ensure_unlocked(lt)?;
     let max = 2 * lc.duration.min(rc.duration);
     let frames = frames.clamp(2, max.max(2));
@@ -1362,6 +1479,7 @@ fn freeze_frame(tl: &mut Timeline, clip_id: Uuid, frame: Frame, duration: Frame,
     let mut still = c.clone();
     still.id = Uuid::new_v4();
     still.source_in_us = c.source_in_us + c.source_advance(ctx.tb, frame - c.start);
+    still.look.keyframes.shift(c.start - frame);
     still.start = frame;
     still.duration = duration;
     still.freeze = true;
@@ -1382,6 +1500,73 @@ fn freeze_frame(tl: &mut Timeline, clip_id: Uuid, frame: Frame, duration: Frame,
     let id = still.id;
     tl.tracks[ti].clips.push(still);
     Ok(OpOutcome::new("Congelar fotograma", vec![id]))
+}
+
+fn add_fill(tl: &mut Timeline, fill: Fill, track_id: Option<Uuid>, start: Frame, duration: Option<Frame>, ctx: &Ctx) -> Result<OpOutcome> {
+    fill.validate().map_err(AstraError::InvalidInput)?;
+    let duration = duration.unwrap_or_else(|| ctx.tb.seconds_to_frames(DEFAULT_IMAGE_SECONDS)).max(1);
+    let start = start.max(0);
+    let end = start + duration;
+    // Un fondo va detrás: la pista de vídeo de abajo si está libre; si no, una nueva debajo de todas.
+    let ti = match track_id {
+        Some(id) => pick_track(tl, TrackKind::Video, Some(id), start, end, false)?,
+        None => match tl.tracks.iter().position(|t| t.kind == TrackKind::Video) {
+            Some(i) if !tl.tracks[i].locked && tl.tracks[i].is_free(start, end, &[]) => i,
+            _ => {
+                let id = add_track(tl, TrackKind::Video, Some(0));
+                track_index(tl, id)?
+            }
+        },
+    };
+    carve(&mut tl.tracks[ti], start, end, ctx.tb);
+    let clip = Clip {
+        id: Uuid::new_v4(),
+        source: ClipSource::Fill { fill },
+        start,
+        duration,
+        source_in_us: 0,
+        speed: 1.0,
+        link_id: None,
+        enabled: true,
+        muted: false,
+        audio_detached: false,
+        volume: 1.0,
+        audio_fade_in: 0,
+        audio_fade_out: 0,
+        look: Look::default(),
+        freeze: false,
+        eq: Default::default(),
+    };
+    let id = clip.id;
+    tl.tracks[ti].clips.push(clip);
+    Ok(OpOutcome::new("Añadir fondo", vec![id]))
+}
+
+fn replace_source(tl: &mut Timeline, items: &[SourceSwap], label: Option<String>, ctx: &Ctx) -> Result<OpOutcome> {
+    if items.is_empty() {
+        return err("No hay clips que cambiar.");
+    }
+    for it in items {
+        let lim = ctx.limits(Some(it.media_id))?;
+        let (track, c) = tl.find_clip(it.clip_id).ok_or_else(|| AstraError::UnknownId(it.clip_id.to_string()))?;
+        ensure_unlocked(track)?;
+        if c.media_id().is_none() || c.freeze {
+            return err("Solo se puede cambiar el medio de un clip de vídeo o de sonido.");
+        }
+        // Un vídeo que suena por sí mismo no puede quedarse mudo sin avisar.
+        let keeps_sound = c.audio_detached || !ctx.limits(c.media_id())?.has_audio || lim.has_audio;
+        let fits = match track.kind {
+            TrackKind::Audio => lim.has_audio,
+            TrackKind::Video => lim.kind == MediaKind::Video && keeps_sound,
+        };
+        if !fits {
+            return err("El medio nuevo no sirve para esta pista.");
+        }
+        let c = tl.find_clip_mut(it.clip_id).expect("comprobado arriba");
+        c.source = ClipSource::Media { media_id: it.media_id };
+        c.source_in_us = it.source_in_us.max(0);
+    }
+    Ok(OpOutcome::new(label.as_deref().unwrap_or("Cambiar el medio"), items.iter().map(|i| i.clip_id).collect()))
 }
 
 fn add_text_track(tl: &mut Timeline, name: String, items: Vec<TextItem>, look: Option<Look>) -> Result<OpOutcome> {
@@ -1423,6 +1608,7 @@ fn add_text_track(tl: &mut Timeline, name: String, items: Vec<TextItem>, look: O
             audio_fade_out: 0,
             look: look.clone(),
             freeze: false,
+            eq: Default::default(),
         };
         last_end = end;
         created.push(clip.id);

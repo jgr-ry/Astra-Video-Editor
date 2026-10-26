@@ -13,7 +13,12 @@ export interface ReadyText extends TextPreview {
 const cache = reactive(new Map<string, ReadyText | null>());
 const pending = new Set<string>();
 
-const keyOf = (spec: TextSpec, frameHeight: number) => `${frameHeight}|${JSON.stringify(spec)}`;
+/** La aparición no cambia la imagen: se quita antes de pedirla (y de la clave). */
+const still = (spec: TextSpec): TextSpec => {
+  const { reveal: _r, ...rest } = spec;
+  return rest;
+};
+const keyOf = (spec: TextSpec, frameHeight: number) => `${frameHeight}|${JSON.stringify(still(spec))}`;
 
 /**
  * Imagen lista de un texto, o `undefined` mientras se genera (la función es
@@ -29,7 +34,7 @@ export function textPreview(spec: TextSpec, frameHeight: number, slot: string): 
   if (hit === undefined && !pending.has(key)) {
     pending.add(key);
     api
-      .textPreview(spec, frameHeight)
+      .textPreview(still(spec), frameHeight)
       .then((p) => cache.set(key, { ...p, url: fileUrl(p.path) }))
       .catch((e) => {
         logError(`No se pudo dibujar el texto: ${String(e)}`);

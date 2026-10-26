@@ -69,7 +69,7 @@ function reset() {
 </script>
 
 <template>
-  <div class="slider-field" :class="{ disabled }">
+  <div class="slider-field" :class="{ disabled, keyed: !!$slots.key }">
     <span class="label" :title="neutral != null ? 'Doble clic para restablecer' : undefined" @dblclick="reset">{{ label }}</span>
     <input
       type="range"
@@ -94,6 +94,8 @@ function reset() {
     <button v-if="neutral != null" type="button" class="reset" :class="{ on: changed }" :disabled="!changed || disabled" :title="`Restablecer ${label.toLowerCase()}`" :aria-label="`Restablecer ${label}`" @click="reset">
       <RotateCcw :size="12" />
     </button>
+    <span v-else-if="$slots.key" />
+    <span v-if="$slots.key" class="key-slot"><slot name="key" /></span>
   </div>
 </template>
 
@@ -105,6 +107,15 @@ function reset() {
   gap: 8px;
   min-height: 26px;
   font-size: var(--fs-12);
+}
+
+.slider-field.keyed {
+  grid-template-columns: 84px minmax(0, 1fr) 58px 18px 20px;
+}
+
+.key-slot {
+  display: grid;
+  place-items: center;
 }
 
 .slider-field.disabled {

@@ -1,17 +1,22 @@
-import type { VisualItem } from "@/lib/timeline";
-import type { Clip, Look, Uuid } from "@/lib/types";
+import type { TransitionWindow, VisualItem } from "@/lib/timeline";
+import type { GlLook } from "@/lib/chromaGl";
+import type { Clip, Look, Transform, Uuid } from "@/lib/types";
 
 /** Elemento del monitor de programa para un clip (activo o precargado). */
 export interface Slot {
   clip: Clip;
   mediaId: Uuid;
-  kind: "video" | "image" | "audio" | "text";
+  kind: "video" | "image" | "audio" | "text" | "fill";
   /** Capa visual (null en los clips que solo suenan). */
   visual: VisualItem | null;
   /** Se ve en el fotograma actual. */
   visible: boolean;
   /** El elemento aporta sonido. */
   audible: boolean;
+  /** Volumen de la pista del clip. */
+  trackGain: number;
+  /** Tramo en que suena y fundidos cruzados (los clips de las pistas de audio). */
+  audio: { from: number; to: number; xIn: TransitionWindow | null; xOut: TransitionWindow | null } | null;
   src: string | null;
   proxy: boolean;
   offline: boolean;
@@ -22,8 +27,12 @@ export interface Slot {
 export interface LayerView {
   slot: Slot;
   look: Look;
+  /** Transformación en el fotograma actual (con fotogramas clave). */
+  tf: Transform;
   /** Máscara de la transición (en coordenadas del cuadro). */
   clipPath: string | undefined;
+  /** Polígonos de la transición, como `<clipPath>` SVG en fracciones del cuadro. */
+  clipPoly: { id: string; d: string } | null;
   /** Caja del encuadre, antes de transformar. */
   box: { left: number; top: number; width: number; height: number };
   /** Centro tras desplazar y escala total. */
@@ -37,6 +46,14 @@ export interface LayerView {
   vignette: number;
   dip: { color: number; alpha: number } | null;
   textUrl: string | null;
+  /** Aparición del texto: zonas visibles, como `<clipPath>` en fracciones de la imagen. */
+  revealPoly: { id: string; d: string } | null;
   /** Imagen de la máscara (`mask-image`), si la hay. */
   maskUrl: string | null;
+  /** `mix-blend-mode` (si no es el normal). */
+  blend: import("vue").CSSProperties["mixBlendMode"];
+  /** Recorte (`clip-path`), si lo hay. */
+  crop: string | undefined;
+  /** Clave de color y LUT (se dibujan con WebGL), si las hay. */
+  gl: GlLook | null;
 }

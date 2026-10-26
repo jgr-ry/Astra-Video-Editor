@@ -82,12 +82,14 @@ test("el vídeo se reproduce, avanza fotograma a fotograma y respeta el código 
   // Espacio reproduce; el código de tiempo avanza; Espacio pausa.
   await page.keyboard.press("Space");
   await expect.poll(() => video.evaluate((v: HTMLVideoElement) => !v.paused)).toBe(true);
-  await page.waitForTimeout(700);
+  // Con el equipo cargado (otras pruebas) puede tardar más: se espera a que avance.
+  const position = async () => {
+    const [, , s, f] = (await timecode(page)).split(":").map(Number);
+    return s! * 25 + f!;
+  };
+  await expect.poll(position, { timeout: 10_000 }).toBeGreaterThan(10);
   await page.keyboard.press("Space");
   await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.paused)).toBe(true);
-  const frames = Number((await timecode(page)).split(":")[3]);
-  const seconds = Number((await timecode(page)).split(":")[2]);
-  expect(seconds * 25 + frames).toBeGreaterThan(10);
 
   // Inicio y Fin.
   await page.keyboard.press("Home");

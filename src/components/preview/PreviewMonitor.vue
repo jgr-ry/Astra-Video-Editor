@@ -139,17 +139,33 @@ const zoomPercent = computed(() => {
 // --- Reproductor del medio de origen ---
 
 let frameHandle = 0;
+let frameEl: HTMLMediaElement | null = null;
+let frameKind: "video" | "raf" | null = null;
+
+/** Cancela el bucle de seguimiento pendiente (un solo bucle a la vez). */
+function stopTicking() {
+  if (frameKind === "video" && frameEl instanceof HTMLVideoElement && "cancelVideoFrameCallback" in frameEl) frameEl.cancelVideoFrameCallback(frameHandle);
+  else if (frameKind === "raf") cancelAnimationFrame(frameHandle);
+  frameKind = null;
+  frameEl = null;
+}
 
 function tick() {
+  stopTicking();
   const el = media.value;
   if (!el) return;
   if (!src.scrubbing) src.current = el.currentTime;
   if (el instanceof HTMLVideoElement && "requestVideoFrameCallback" in el) {
+    frameEl = el;
+    frameKind = "video";
     frameHandle = el.requestVideoFrameCallback((_now, meta) => {
+      frameKind = null;
       if (!src.scrubbing) src.current = meta.mediaTime;
       if (!el.paused) tick();
     });
   } else if (!el.paused) {
+    frameEl = el;
+    frameKind = "raf";
     frameHandle = requestAnimationFrame(tick);
   }
 }
@@ -192,6 +208,15 @@ function onMediaError() {
   src.error = `No se pudo reproducir el proxy de este medio (${reason}).`;
 }
 
+/** Respaldo: si el bucle de fotogramas se queda sin avisos (equipo saturado), el tiempo sigue avanzando. */
+function onTimeUpdate() {
+  const el = media.value;
+  if (el && !src.scrubbing && !el.paused && Math.abs(el.currentTime - src.current) > 0.3) {
+    src.current = el.currentTime;
+    if (frameKind === null) tick();
+  }
+}
+
 function onPlay() {
   src.playing = true;
   tick();
@@ -199,6 +224,7 @@ function onPlay() {
 
 function onPause() {
   src.playing = false;
+  stopTicking();
   if (media.value) src.current = media.value.currentTime;
 }
 
@@ -394,7 +420,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKey);
   resizeObs?.disconnect();
-  cancelAnimationFrame(frameHandle);
+  stopTicking();
 });
 
 function onImageLoad(e: Event) {
@@ -495,6 +521,7 @@ const canPreferProxy = computed(() =>
             @pause="onPause"
             @ended="onPause"
             @seeked="src.current = media?.currentTime ?? src.current"
+            @timeupdate="onTimeUpdate"
             @waiting="src.loading = true"
             @playing="src.loading = false"
             @canplay="src.loading = false"

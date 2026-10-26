@@ -5,7 +5,7 @@
 //! `clip-path`) y SVG (`feColorMatrix`, `feGaussianBlur`) sobre cada elemento.
 
 use super::compose::Canvas;
-use crate::timeline::style::{ColorMatrix, Fit};
+use crate::timeline::style::{inside_polygons, BlendMode, ChromaParams, ColorMatrix, Crop, Fit, Polygon};
 
 /// Tamaño (en píxeles del lienzo) del encuadre de un medio de tamaño `src`.
 pub fn fit_size(src: (u32, u32), canvas: (u32, u32), fit: Fit) -> (f64, f64) {
@@ -73,6 +73,20 @@ pub fn apply_color(buf: &mut [u8], width: u32, m: &ColorMatrix) {
     });
 }
 
+/// Clave de color: quita el color clave (alfa) y su reflejo en el sujeto.
+pub fn apply_chroma(buf: &mut [u8], width: u32, key: &ChromaParams) {
+    parallel_rows(buf, width as usize * 4, |_, row| {
+        for px in row.chunks_exact_mut(4) {
+            let rgb = [px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0];
+            let (out, a) = key.apply(rgb);
+            for c in 0..3 {
+                px[c] = (out[c] * 255.0).round() as u8;
+            }
+            px[3] = (px[3] as f32 * a).round() as u8;
+        }
+    });
+}
+
 /// Viñeta como un degradado radial de transparente (50 %) a negro con opacidad
 /// `strength` (100 %), con la forma `ellipse farthest-corner` de CSS.
 pub fn apply_vignette(buf: &mut [u8], width: u32, height: u32, strength: f64) {
@@ -109,6 +123,47 @@ pub fn apply_mask(buf: &mut [u8], width: u32, height: u32, mask: &crate::timelin
             px[3] = (px[3] as f64 * a).round() as u8;
         }
     });
+}
+
+/// Vuelve transparentes los bordes recortados (fracciones del ancho y del alto).
+pub fn apply_crop(buf: &mut [u8], width: u32, height: u32, crop: &Crop) {
+    if crop.is_none() {
+        return;
+    }
+    let (w, h) = (width as f64, height as f64);
+    let (x0, x1) = (crop.left * w, w - crop.right * w);
+    let (y0, y1) = (crop.top * h, h - crop.bottom * h);
+    parallel_rows(buf, width as usize * 4, |y, row| {
+        let cy = y as f64 + 0.5;
+        let out_row = cy < y0 || cy >= y1;
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let cx = x as f64 + 0.5;
+            if out_row || cx < x0 || cx >= x1 {
+                px[3] = 0;
+            }
+        }
+    });
+}
+
+/// Copia en `dst` solo los rectángulos `rects` (fracciones) de `src`; el resto, transparente.
+pub fn keep_rects(dst: &mut Vec<u8>, src: &[u8], width: u32, height: u32, rects: &[[f64; 4]]) {
+    let (w, h) = (width as usize, height as usize);
+    dst.clear();
+    dst.resize(src.len(), 0);
+    for r in rects {
+        let x0 = ((r[0] * w as f64).round().max(0.0) as usize).min(w);
+        let x1 = ((r[2] * w as f64).round().max(0.0) as usize).min(w);
+        let y0 = ((r[1] * h as f64).round().max(0.0) as usize).min(h);
+        let y1 = ((r[3] * h as f64).round().max(0.0) as usize).min(h);
+        if x1 <= x0 {
+            continue;
+        }
+        for y in y0..y1 {
+            let a = (y * w + x0) * 4;
+            let b = (y * w + x1) * 4;
+            dst[a..b].copy_from_slice(&src[a..b]);
+        }
+    }
 }
 
 /// Desenfoque gaussiano de una imagen RGBA (en premultiplicado, para no oscurecer bordes).
@@ -164,7 +219,7 @@ pub fn flip(buf: &mut [u8], width: u32, height: u32, horizontal: bool, vertical:
 }
 
 /// Cómo colocar una capa en el lienzo.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Default)]
 pub struct Placement {
     /// Centro de la capa en píxeles del lienzo.
     pub cx: f64,
@@ -179,6 +234,10 @@ pub struct Placement {
     pub clip: Option<(f64, f64, f64, f64)>,
     /// Solo dentro de este círculo (cx, cy, r).
     pub circle: Option<(f64, f64, f64)>,
+    /// Solo dentro de la unión de estos polígonos (en píxeles del lienzo); vacío = nada.
+    pub polys: Option<Vec<Polygon>>,
+    /// Modo de fusión con lo que hay debajo.
+    pub blend: BlendMode,
 }
 
 /// Dibuja `src` (RGBA de `sw`×`sh`) en el lienzo según `p`.
@@ -195,7 +254,9 @@ pub fn draw(canvas: &mut Canvas, src: &[u8], sw: u32, sh: u32, p: &Placement) {
         && (x0f - x0f.round()).abs() < 0.01
         && (y0f - y0f.round()).abs() < 0.01
         && p.clip.is_none()
-        && p.circle.is_none();
+        && p.circle.is_none()
+        && p.polys.is_none()
+        && p.blend == BlendMode::Normal;
     if exact {
         canvas.draw(src, sw, sh, x0f.round() as i32, y0f.round() as i32, p.opacity as f32);
         return;
@@ -215,6 +276,21 @@ pub fn draw(canvas: &mut Canvas, src: &[u8], sw: u32, sh: u32, p: &Placement) {
         by0 = by0.max(cy0.floor());
         bx1 = bx1.min(cx1.ceil());
         by1 = by1.min(cy1.ceil());
+    }
+    if let Some(polys) = &p.polys {
+        // Caja envolvente de los polígonos.
+        let pts = polys.iter().flatten();
+        let (mut px0, mut py0, mut px1, mut py1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for &(x, y) in pts {
+            px0 = px0.min(x);
+            py0 = py0.min(y);
+            px1 = px1.max(x);
+            py1 = py1.max(y);
+        }
+        bx0 = bx0.max(px0.floor());
+        by0 = by0.max(py0.floor());
+        bx1 = bx1.min(px1.ceil());
+        by1 = by1.min(py1.ceil());
     }
     if bx1 <= bx0 || by1 <= by0 {
         return;
@@ -267,6 +343,11 @@ pub fn draw(canvas: &mut Canvas, src: &[u8], sw: u32, sh: u32, p: &Placement) {
                     continue;
                 }
             }
+            if let Some(polys) = &p.polys {
+                if !inside_polygons(polys, x as f64 + 0.5, y as f64 + 0.5) {
+                    continue;
+                }
+            }
             // Coordenadas locales (giro inverso) → píxel de origen.
             let lx = px * cos + py * sin;
             let ly = -px * sin + py * cos;
@@ -281,9 +362,29 @@ pub fn draw(canvas: &mut Canvas, src: &[u8], sw: u32, sh: u32, p: &Placement) {
             let d = &mut row[x * 4..x * 4 + 4];
             let ia = 1.0 - a;
             let inv = if s[3] > 0.0 { 1.0 / s[3] } else { 0.0 };
-            for c in 0..3 {
-                let v = s[c] * inv * a + d[c] as f32 * ia;
-                d[c] = v.round().clamp(0.0, 255.0) as u8;
+            match p.blend {
+                BlendMode::Normal => {
+                    for c in 0..3 {
+                        let v = s[c] * inv * a + d[c] as f32 * ia;
+                        d[c] = v.round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+                // Suma (`plus-lighter`): fondo + capa × opacidad.
+                BlendMode::Add => {
+                    for c in 0..3 {
+                        let v = d[c] as f32 + s[c] * inv * a;
+                        d[c] = v.round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+                mode => {
+                    // El fondo es opaco: resultado = mezcla × opacidad + fondo × (1 − opacidad).
+                    for c in 0..3 {
+                        let b = d[c] as f32 / 255.0;
+                        let m = mode.blend(b, (s[c] * inv / 255.0).clamp(0.0, 1.0));
+                        let v = (m * a + b * ia) * 255.0;
+                        d[c] = v.round().clamp(0.0, 255.0) as u8;
+                    }
+                }
             }
             d[3] = 255;
         }
@@ -329,19 +430,35 @@ mod tests {
         let white = [255u8; 4].repeat(4);
         // Imagen de 2×2 ampliada a 4×4 centrada en un lienzo de 8×8.
         let mut c = Canvas::new(8, 8);
-        draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 4.0, h: 4.0, rotation: 0.0, opacity: 1.0, clip: None, circle: None });
+        draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 4.0, h: 4.0, rotation: 0.0, opacity: 1.0, ..Default::default() });
         assert_eq!(at(&c, 4, 4), [255, 255, 255, 255]);
         assert_eq!(at(&c, 1, 1), [0, 0, 0, 255]);
         // Girada 90° sigue cubriendo el centro.
         let mut c = Canvas::new(8, 8);
-        draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 6.0, h: 2.0, rotation: 90.0, opacity: 1.0, clip: None, circle: None });
+        draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 6.0, h: 2.0, rotation: 90.0, opacity: 1.0, ..Default::default() });
         assert_eq!(at(&c, 4, 2)[0], 255, "en vertical tras girar");
         assert_eq!(at(&c, 1, 4)[0], 0);
         // Máscara de cortinilla: solo la mitad izquierda.
         let mut c = Canvas::new(8, 8);
-        draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 8.0, h: 8.0, rotation: 0.0, opacity: 0.5, clip: Some((0.0, 0.0, 4.0, 8.0)), circle: None });
+        draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 8.0, h: 8.0, rotation: 0.0, opacity: 0.5, clip: Some((0.0, 0.0, 4.0, 8.0)), ..Default::default() });
         assert_eq!(at(&c, 2, 4)[0], 128);
         assert_eq!(at(&c, 6, 4)[0], 0);
+        // Polígono triangular (cortinilla diagonal): la esquina superior izquierda sí, la opuesta no.
+        let mut c = Canvas::new(8, 8);
+        let tri = vec![vec![(0.0, 0.0), (8.0, 0.0), (0.0, 8.0)]];
+        draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 8.0, h: 8.0, opacity: 1.0, polys: Some(tri), ..Default::default() });
+        assert_eq!(at(&c, 3, 3)[0], 255);
+        assert_eq!(at(&c, 6, 6)[0], 0);
+        // Sin polígonos que cubrir, no se dibuja nada.
+        let mut c = Canvas::new(8, 8);
+        draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 8.0, h: 8.0, opacity: 1.0, polys: Some(vec![]), ..Default::default() });
+        assert_eq!(at(&c, 4, 4)[0], 0);
+        // Multiplicar: blanco sobre gris deja el gris; negro lo oscurece del todo.
+        let mut c = Canvas::new(2, 1);
+        fill(&mut c, 0.5, 1.0);
+        let px = vec![255u8, 255, 255, 255, 0, 0, 0, 255];
+        draw(&mut c, &px, 2, 1, &Placement { cx: 1.0, cy: 0.5, w: 2.0, h: 1.0, opacity: 1.0, blend: BlendMode::Multiply, ..Default::default() });
+        assert_eq!((at(&c, 0, 0)[0], at(&c, 1, 0)[0]), (128, 0));
     }
 
     #[test]

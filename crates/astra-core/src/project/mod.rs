@@ -3,7 +3,8 @@
 pub mod format;
 pub mod templates;
 
-use crate::media::MediaItem;
+use crate::media::{Fingerprint, MediaItem};
+use std::path::PathBuf;
 use crate::rational::Rational;
 use crate::timeline::Timeline;
 use chrono::{DateTime, Utc};
@@ -33,6 +34,9 @@ pub struct Project {
     pub bins: Vec<Bin>,
     #[serde(default)]
     pub collections: Vec<Collection>,
+    /// LUT 3D importadas (archivos `.cube`), que los clips usan por su id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub luts: Vec<LutItem>,
     /// Secuencia de edición (formato 2 en adelante).
     #[serde(default = "Timeline::with_default_tracks")]
     pub timeline: Timeline,
@@ -105,6 +109,19 @@ pub struct Collection {
     pub media_ids: Vec<Uuid>,
 }
 
+/// Una LUT 3D importada. Como con los medios, el proyecto solo guarda dónde está.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LutItem {
+    pub id: Uuid,
+    pub name: String,
+    pub path: PathBuf,
+    /// Ruta relativa a la carpeta del proyecto en el último guardado.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_path: Option<PathBuf>,
+    pub fingerprint: Fingerprint,
+}
+
 impl Project {
     pub fn new(name: impl Into<String>, settings: ProjectSettings) -> Self {
         let now = Utc::now();
@@ -120,6 +137,7 @@ impl Project {
             media: Vec::new(),
             bins: Vec::new(),
             collections: Vec::new(),
+            luts: Vec::new(),
             timeline: Timeline::with_default_tracks(),
         }
     }

@@ -3,6 +3,7 @@
 use super::ops::*;
 use super::*;
 use crate::media::MediaKind;
+use serde_json::json;
 use std::collections::HashSet;
 
 const FPS30: Rational = Rational { num: 30, den: 1 };
@@ -285,7 +286,7 @@ fn locked_tracks_cannot_be_edited() {
     let mut f = Fx::new();
     let v1 = f.v1();
     let v = f.add(f.video10, 0, PlaceMode::Overwrite);
-    f.ok(TimelineOp::UpdateTrack { track_id: v1, name: None, locked: Some(true), hidden: None, muted: None, height: None });
+    f.ok(TimelineOp::UpdateTrack { track_id: v1, name: None, locked: Some(true), hidden: None, muted: None, height: None, volume: None, solo: None });
     assert!(f.run(TimelineOp::DeleteClips { clip_ids: vec![v], ripple: false }).is_err());
     assert!(f.run(TimelineOp::MoveClips { clip_ids: vec![v], delta: 10, track_shift: 0, shift_kind: TrackKind::Video }).is_err());
     // Dividir todo ignora las pistas bloqueadas.
@@ -391,4 +392,178 @@ fn freeze_frame_splits_inserts_a_still_and_ripples() {
     // Ni velocidad ni congelar un congelado.
     assert!(f.run(TimelineOp::FreezeFrame { clip_id: right, frame: 250, duration: 10 }).is_err());
     assert!(f.run(TimelineOp::SetSpeed { clip_ids: vec![right], speed: 2.0 }).is_err());
+}
+
+#[test]
+fn keyframes_stay_with_the_content_when_trimming_splitting_and_changing_speed() {
+    use super::style::{Ease, Key};
+    let mut f = Fx::new();
+    let v = f.add_trimmed(f.video4, 0, 60, 0);
+    let keys = json!({ "keyframes": { "x": [{ "frame": 0, "value": 0.0, "ease": "linear" }, { "frame": 60, "value": 0.6, "ease": "linear" }] } });
+    f.ok(TimelineOp::UpdateLook { clip_ids: vec![v], patch: keys, label: None });
+    let at = |f: &Fx, id: Uuid, timeline_frame: Frame| {
+        let c = f.clip(id);
+        c.look.transform_at((timeline_frame - c.start) as f64).x
+    };
+    assert!((at(&f, v, 30) - 0.3).abs() < 1e-9);
+    // Recortar por delante: el mismo fotograma de la línea de tiempo conserva su valor.
+    f.ok(TimelineOp::TrimClip { clip_id: v, edge: Edge::Start, frame: 10, ripple: false });
+    assert!((at(&f, v, 30) - 0.3).abs() < 1e-9, "tras recortar: {}", at(&f, v, 30));
+    assert_eq!(f.clip(v).look.keyframes.x[0], Key { frame: -10, value: 0.0, ease: Ease::Linear });
+    // Dividir: cada parte sigue la misma curva.
+    let right = f.ok(TimelineOp::Split { frame: 40, clip_ids: Some(vec![v]) }).selection[0];
+    assert!((at(&f, v, 20) - 0.2).abs() < 1e-9);
+    assert!((at(&f, right, 50) - 0.5).abs() < 1e-9, "{}", at(&f, right, 50));
+    // Doble velocidad: la animación dura la mitad.
+    f.ok(TimelineOp::SetSpeed { clip_ids: vec![v], speed: 2.0 });
+    let c = f.clip(v);
+    assert_eq!(c.look.keyframes.x.iter().map(|k| k.frame).collect::<Vec<_>>(), vec![-5, 25]);
+}
+
+// --- Regresiones encontradas en la revisión de la fase 7 ---
+
+/// Dos vídeos seguidos, cada uno con su audio separado (vinculado).
+fn two_separated(f: &mut Fx) -> (Uuid, Uuid, Uuid, Uuid) {
+    let v1 = f.add_trimmed(f.video10, 50, 100, 2_000_000);
+    let v2 = f.add_trimmed(f.video10, 150, 100, 2_000_000);
+    let out = f.ok(TimelineOp::SeparateAudio { clip_ids: vec![v1, v2] });
+    (v1, out.selection[0], v2, out.selection[1])
+}
+
+#[test]
+fn ripple_extending_a_linked_clip_moves_followers_once() {
+    let mut f = Fx::new();
+    let (v1, a1, v2, a2) = two_separated(&mut f);
+    f.ok(TimelineOp::TrimClip { clip_id: v1, edge: Edge::End, frame: 160, ripple: true });
+    assert_eq!((f.clip(v1).end(), f.clip(a1).end()), (160, 160));
+    assert_eq!((f.clip(v2).start, f.clip(a2).start), (160, 160), "desplazados 10, no 20");
+    let mut f = Fx::new();
+    let (v1, _, v2, a2) = two_separated(&mut f);
+    f.ok(TimelineOp::TrimClip { clip_id: v1, edge: Edge::Start, frame: 40, ripple: true });
+    assert_eq!(f.clip(v1).end(), 160);
+    assert_eq!((f.clip(v2).start, f.clip(a2).start), (160, 160));
+}
+
+#[test]
+fn moving_up_onto_a_new_track_keeps_linked_audio_on_audio_tracks() {
+    let mut f = Fx::new();
+    let v1 = f.add_trimmed(f.video10, 0, 100, 0);
+    let a1 = f.ok(TimelineOp::SeparateAudio { clip_ids: vec![v1] }).selection[0];
+    f.ok(TimelineOp::MoveClips { clip_ids: vec![v1], delta: 0, track_shift: 1, shift_kind: TrackKind::Video });
+    assert_eq!(f.tl.find_clip(a1).unwrap().0.kind, TrackKind::Audio);
+    assert_eq!(f.tl.find_clip(v1).unwrap().0.kind, TrackKind::Video);
+    // Con un archivo de audio vinculado, también.
+    let mut f = Fx::new();
+    let v1 = f.add_trimmed(f.video10, 0, 100, 0);
+    let a = f.add_trimmed(f.audio20, 0, 100, 0);
+    f.ok(TimelineOp::Link { clip_ids: vec![v1, a] });
+    f.ok(TimelineOp::MoveClips { clip_ids: vec![v1], delta: 0, track_shift: 1, shift_kind: TrackKind::Video });
+    assert_eq!(f.tl.find_clip(a).unwrap().0.kind, TrackKind::Audio);
+}
+
+#[test]
+fn speed_on_several_adjacent_clips_keeps_them_together() {
+    let mut f = Fx::new();
+    let c1 = f.add_trimmed(f.video10, 0, 60, 0);
+    let c2 = f.add_trimmed(f.video10, 60, 60, 3_000_000);
+    let c3 = f.add_trimmed(f.video10, 120, 60, 6_000_000);
+    f.ok(TimelineOp::SetSpeed { clip_ids: vec![c1, c2], speed: 2.0 });
+    assert_eq!((f.clip(c1).start, f.clip(c1).end()), (0, 30));
+    assert_eq!((f.clip(c2).start, f.clip(c2).end()), (30, 60));
+    assert_eq!(f.clip(c3).start, 60);
+    f.ok(TimelineOp::SetSpeed { clip_ids: vec![c1, c2], speed: 0.5 });
+    assert_eq!((f.clip(c1).end(), f.clip(c2).start, f.clip(c2).end(), f.clip(c3).start), (120, 120, 240, 240));
+}
+
+#[test]
+fn moving_two_clips_keeps_the_transition_between_them() {
+    let mut f = Fx::new();
+    let c1 = f.add_trimmed(f.video10, 0, 60, 1_000_000);
+    let c2 = f.add_trimmed(f.video10, 60, 60, 4_000_000);
+    f.ok(TimelineOp::AddTransition { left_clip_id: c1, right_clip_id: c2, kind: style::TransitionKind::Dissolve, frames: 20 });
+    f.ok(TimelineOp::MoveClips { clip_ids: vec![c1, c2], delta: 0, track_shift: 1, shift_kind: TrackKind::Video });
+    let (t, _) = f.tl.find_clip(c1).unwrap();
+    assert_eq!(t.transitions.len(), 1, "la transición viaja con sus clips");
+    assert_eq!(f.tl.tracks.iter().map(|t| t.transitions.len()).sum::<usize>(), 1);
+}
+
+#[test]
+fn insert_keeps_linked_audio_in_sync() {
+    let mut f = Fx::new();
+    let v1 = f.add_trimmed(f.video10, 0, 100, 0);
+    let v2 = f.add_trimmed(f.video10, 100, 100, 0);
+    let out = f.ok(TimelineOp::SeparateAudio { clip_ids: vec![v1, v2] });
+    let a2 = out.selection[1];
+    f.ok(TimelineOp::AddClips {
+        items: vec![NewClip { media_id: f.video10, track_id: None, start: Some(100), source_in_us: Some(0), duration: Some(30) }],
+        mode: PlaceMode::Insert,
+    });
+    assert_eq!((f.clip(v2).start, f.clip(a2).start), (130, 130));
+    // Insertar en medio de un clip lo parte sin romper su vínculo.
+    f.ok(TimelineOp::AddClips {
+        items: vec![NewClip { media_id: f.video10, track_id: None, start: Some(50), source_in_us: Some(0), duration: Some(10) }],
+        mode: PlaceMode::Insert,
+    });
+    let a1 = out.selection[0];
+    assert_eq!(f.clip(a1).end(), 50);
+    let v1_right = f.tl.tracks[0].clips.iter().find(|c| c.start == 60).unwrap().clone();
+    assert!(v1_right.link_id.is_some(), "la parte derecha sigue vinculada a su audio");
+    f.tl.validate(&f.media, TimeBase::new(FPS30)).unwrap();
+}
+
+#[test]
+fn retime_keeps_freeze_frames_and_durations() {
+    let mut f = Fx::new();
+    let v = f.add_trimmed(f.video10, 0, 300, 0);
+    let still = f.ok(TimelineOp::FreezeFrame { clip_id: v, frame: 290, duration: 90 }).selection[0];
+    f.tl.retime(TimeBase::new(FPS30), TimeBase::new(Rational::integer(25)), &f.media);
+    assert_eq!(f.clip(still).duration, 75, "3 s siguen siendo 3 s");
+}
+
+#[test]
+fn batch_applies_all_or_nothing() {
+    let mut f = Fx::new();
+    let v = f.add_trimmed(f.video10, 0, 60, 0);
+    f.ok(TimelineOp::Batch {
+        ops: vec![
+            TimelineOp::SetClipProps { clip_ids: vec![v], enabled: None, muted: None, volume: Some(0.5), audio_detached: None, audio_fade_in: None, audio_fade_out: None, eq: None },
+            TimelineOp::UpdateLook { clip_ids: vec![v], patch: json!({ "opacity": 0.5 }), label: None },
+        ],
+        label: "Dos cambios".into(),
+    });
+    assert_eq!((f.clip(v).volume, f.clip(v).look.opacity), (0.5, 0.5));
+    // Si una falla, no se aplica ninguna.
+    let r = f.run(TimelineOp::Batch {
+        ops: vec![
+            TimelineOp::SetClipProps { clip_ids: vec![v], enabled: None, muted: None, volume: Some(1.0), audio_detached: None, audio_fade_in: None, audio_fade_out: None, eq: None },
+            TimelineOp::UpdateLook { clip_ids: vec![v], patch: json!({ "opacity": 7.0 }), label: None },
+        ],
+        label: "x".into(),
+    });
+    assert!(r.is_err());
+    assert_eq!(f.clip(v).volume, 0.5);
+}
+
+#[test]
+fn replace_source_swaps_the_medium_without_moving_anything() {
+    let mut fx = Fx::new();
+    let v = fx.add_trimmed(fx.video10, 30, 60, 1_000_000);
+    let swap = |clip, media, source_in_us| TimelineOp::ReplaceSource { items: vec![SourceSwap { clip_id: clip, media_id: media, source_in_us }], label: None };
+    // Un vídeo que suena no puede pasar a un medio mudo (se quedaría sin sonido sin avisar).
+    assert!(fx.run(swap(v, fx.video4, 0)).is_err());
+    // Ni a un sonido, ni a un tramo que no cabe en el medio nuevo.
+    assert!(fx.run(swap(v, fx.audio20, 0)).is_err());
+    let other = Uuid::new_v4();
+    fx.media.insert(other, MediaLimits { kind: MediaKind::Video, duration_us: Some(3_000_000), has_audio: true });
+    assert!(fx.run(swap(v, other, 2_000_000)).is_err(), "2 s + 2 s no caben en 3 s");
+    fx.ok(swap(v, other, 500_000));
+    let c = fx.tl.find_clip(v).unwrap().1;
+    assert_eq!((c.media_id(), c.source_in_us, c.start, c.duration), (Some(other), 500_000, 30, 60));
+    // Con el sonido separado, sí puede pasar a un medio mudo; con la pista bloqueada, no.
+    fx.ok(TimelineOp::SetClipProps { clip_ids: vec![v], enabled: None, muted: None, volume: None, audio_detached: Some(true), audio_fade_in: None, audio_fade_out: None, eq: None });
+    let v1 = fx.v1();
+    fx.ok(TimelineOp::UpdateTrack { track_id: v1, name: None, locked: Some(true), hidden: None, muted: None, height: None, volume: None, solo: None });
+    assert!(fx.run(swap(v, fx.video4, 0)).is_err());
+    fx.ok(TimelineOp::UpdateTrack { track_id: v1, name: None, locked: Some(false), hidden: None, muted: None, height: None, volume: None, solo: None });
+    fx.ok(swap(v, fx.video4, 0));
 }

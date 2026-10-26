@@ -5,16 +5,21 @@ import { useTimeline } from "@/stores/timeline";
 import { useProject } from "@/stores/project";
 import { usePlayback } from "@/stores/playback";
 import { useJobs } from "@/stores/jobs";
-import { audibleClipsAt, audioFadeGain, clipEnd, mediaIdOf, sourceSecondsAt, textOf, visualItems, windowProgress, type VisualItem } from "@/lib/timeline";
-import { animate, colorMatrix, fitSize, hasColor, lookOf, maskImage, matrixValues, mergeLook, transitionFrame } from "@/lib/look";
+import { audibleClipsAt, audioFadeGain, clipEnd, fillOf, mediaIdOf, sourceSecondsAt, textOf, visualItems, windowProgress, type VisualItem } from "@/lib/timeline";
+import { animate, BLEND_CSS, fillCss, revealProgress, revealRects, chromaParams, colorMatrix, evalKeys, fitSize, hasColor, lookOf, maskImage, matrixValues, mergeLook, opacityAt, polygonsPath, transformAt, transitionFrame } from "@/lib/look";
 import { displaySize } from "@/lib/format";
 import { textPreview } from "@/lib/textPreviews";
 import { mediaErrorReason, pickSource } from "@/lib/mediaSource";
-import { resumeAudio, setElementGain } from "@/lib/audioGraph";
+import { resumeAudio, setElementEq, setElementGain } from "@/lib/audioGraph";
+import { eqFilters } from "@/lib/audioFx";
 import { logError } from "@/lib/log";
 import * as flows from "@/lib/workflows";
-import type { Clip, MediaItem, Uuid } from "@/lib/types";
+import type { Clip, Look, MediaItem, Uuid } from "@/lib/types";
+import type { GlLook } from "@/lib/chromaGl";
+import { lutFor } from "@/lib/lutCache";
 import TransformOverlay from "./TransformOverlay.vue";
+import PooledMedia from "./PooledMedia.vue";
+import KeyedImage from "./KeyedImage.vue";
 import type { LayerView, Slot } from "./programTypes";
 
 // Reproduce la línea de tiempo. Cada clip visible (o que suena) tiene su propio
@@ -63,8 +68,11 @@ const slots = computed<Slot[]>(() => {
   const ahead = Math.round(LOOKAHEAD_S * tl.fps);
   const out = new Map<Uuid, Slot>();
   const make = (clip: Clip, visual: VisualItem | null, audioOnly: boolean): Slot | null => {
+    if (fillOf(clip)) {
+      return { clip, mediaId: "", kind: "fill", visual, visible: false, audible: false, trackGain: 1, audio: null, src: null, proxy: false, offline: false, preparing: false };
+    }
     if (textOf(clip)) {
-      return { clip, mediaId: "", kind: "text", visual, visible: false, audible: false, src: null, proxy: false, offline: false, preparing: false };
+      return { clip, mediaId: "", kind: "text", visual, visible: false, audible: false, trackGain: 1, audio: null, src: null, proxy: false, offline: false, preparing: false };
     }
     const m = media.value.get(mediaIdOf(clip));
     if (!m) return null;
@@ -77,6 +85,8 @@ const slots = computed<Slot[]>(() => {
       visual,
       visible: false,
       audible: false,
+      trackGain: 1,
+      audio: null,
       src: src?.url ?? null,
       proxy: src?.proxy ?? false,
       offline: !rt?.online,
@@ -91,32 +101,23 @@ const slots = computed<Slot[]>(() => {
     s.visible = active;
     out.set(v.clip.id, s);
   }
-  for (const a of audibleClipsAt(t, f, media.value)) {
+  // Lo que suena ahora y, en las pistas de audio, lo que empieza pronto (precarga).
+  for (const a of audibleClipsAt(t, f, media.value, ahead)) {
+    const now = f >= a.from;
+    if (!now && a.track.kind !== "audio") continue;
     const existing = out.get(a.clip.id);
-    if (existing) existing.audible = true;
-    else {
-      const s = make(a.clip, null, true);
-      if (s) {
-        s.audible = true;
-        out.set(a.clip.id, s);
-      }
-    }
-  }
-  // Precarga del audio que empieza pronto.
-  for (const tr of t.tracks) {
-    if (tr.kind !== "audio") continue;
-    for (const c of tr.clips) {
-      if (c.enabled && c.start > f && c.start <= f + ahead && !out.has(c.id)) {
-        const s = make(c, null, true);
-        if (s) out.set(c.id, s);
-      }
-    }
+    const s = existing ?? make(a.clip, null, true);
+    if (!s) continue;
+    s.audible = now;
+    s.trackGain = a.track.volume ?? 1;
+    if (a.track.kind === "audio") s.audio = { from: a.from, to: a.to, xIn: a.xIn, xOut: a.xOut };
+    if (!existing) out.set(a.clip.id, s);
   }
   return [...out.values()];
 });
 
 const visibleLayers = computed(() => slots.value.filter((s) => s.visible && s.kind !== "audio"));
-const missingLayer = computed(() => visibleLayers.value.find((s) => s.kind !== "text" && (s.offline || (!s.src && !s.preparing))));
+const missingLayer = computed(() => visibleLayers.value.find((s) => s.kind !== "text" && s.kind !== "fill" && (s.offline || (!s.src && !s.preparing))));
 const preparingLayer = computed(() => visibleLayers.value.find((s) => s.preparing));
 
 function bind(id: Uuid, el: unknown) {
@@ -129,66 +130,112 @@ function bind(id: Uuid, el: unknown) {
 function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | null {
   const v = slot.visual!;
   const clip = slot.clip;
-  const preview = tl.lookPreview;
-  const look = lookOf(preview?.clipIds.includes(clip.id) ? mergeLook(clip.look, preview.patch) : clip.look);
+  const patch = tl.lookPreview?.[clip.id];
+  const look = lookOf(patch ? mergeLook(clip.look, patch) : clip.look);
   let base: [number, number];
   let textUrl: string | null = null;
+  let revealPoly: LayerView["revealPoly"] = null;
   if (slot.kind === "text") {
-    const t = textPreview(textOf(clip)!, textHeight.value, clip.id);
+    const spec = textOf(clip)!;
+    const t = textPreview(spec, textHeight.value, clip.id);
     if (!t) return null;
     textUrl = t.url;
+    // Aparición: solo las zonas de los caracteres que ya se ven (en coordenadas de la imagen).
+    const p = revealProgress(spec.reveal, f - clip.start);
+    if (p != null && spec.reveal) {
+      const rects = revealRects(t.units ?? [], spec.reveal.kind, p);
+      revealPoly = { id: `rv-${clip.id}`, d: polygonsPath(rects.map(([x0, y0, x1, y1]) => [[x0, y0], [x1, y0], [x1, y1], [x0, y1]])) };
+    }
     base = [(t.width / t.frameHeight) * fh, (t.height / t.frameHeight) * fh];
+  } else if (slot.kind === "fill") {
+    // Los fondos ocupan el cuadro entero.
+    base = [fw, fh];
   } else {
     const vi = media.value.get(slot.mediaId)?.info.video;
     if (!vi) return null;
     base = fitSize(displaySize(vi), [fw, fh], look.fit);
   }
-  const st = animate(f - clip.start, clip.duration, look);
-  let opacity = look.opacity * st.opacity;
+  const local = f - clip.start;
+  const st = animate(local, clip.duration, look);
+  const tr = transformAt(look, local);
+  let opacity = opacityAt(look, local) * st.opacity;
   let { dx, dy, scale: k } = st;
+  let rot = 0;
+  let blurOut = 0;
+  let blurIn = 0;
   let clipPath: string | undefined;
+  let clipPoly: LayerView["clipPoly"] = null;
   let dip: LayerView["dip"] = null;
+  const aspect = fw / fh;
   const pOut = windowProgress(v.trOut, f);
   if (pOut != null) {
-    const t = transitionFrame(v.trOut!.kind, pOut);
+    const t = transitionFrame(v.trOut!.kind, pOut, aspect);
     opacity *= t.outOpacity;
     dx += t.outOffset[0];
     dy += t.outOffset[1];
+    k *= t.outScale;
+    rot += t.outRotation;
+    blurOut = t.outBlur;
     if (t.dip) dip = { color: t.dip[0], alpha: t.dip[1] };
   }
   const pIn = windowProgress(v.trIn, f);
   if (pIn != null) {
-    const t = transitionFrame(v.trIn!.kind, pIn);
+    const t = transitionFrame(v.trIn!.kind, pIn, aspect);
     opacity *= t.inOpacity;
     dx += t.inOffset[0];
     dy += t.inOffset[1];
     k *= t.inScale;
+    rot += t.inRotation;
+    blurIn = t.inBlur;
     const [x0, y0, x1, y1] = t.inRect;
     if (x0 !== 0 || y0 !== 0 || x1 !== 1 || y1 !== 1) clipPath = `inset(${y0 * 100}% ${(1 - x1) * 100}% ${(1 - y1) * 100}% ${x0 * 100}%)`;
     if (t.inIris != null) clipPath = `circle(${(t.inIris * Math.hypot(fw, fh)) / 2}px at 50% 50%)`;
+    if (t.inPolys) {
+      clipPoly = { id: `tp-${clip.id}`, d: polygonsPath(t.inPolys) };
+      // Si ya hay un rectángulo o un círculo, el polígono se aplica en su lugar (no coinciden en ninguna transición).
+      clipPath = `url(#${clipPoly.id})`;
+    }
+    if (t.flash) dip = { color: t.flash[0], alpha: t.flash[1] };
   }
-  const tr = look.transform;
   const s = tr.scale * k;
   const color = look.color;
-  const needsFilter = hasColor(color) || color.blur > 0;
+  // Desenfoque estático y de la transición combinados (dos gaussianas seguidas = una de σ² sumadas).
+  const trBlur = Math.hypot(blurOut, blurIn);
+  const blur = Math.hypot(color.blur, trBlur) * fh;
+  const needsFilter = hasColor(color) || blur > 0;
   const fid = `lk-${clip.id}`;
   return {
     slot,
     look,
+    tf: tr,
     clipPath,
+    clipPoly,
     box: { left: fw / 2 - base[0] / 2, top: fh / 2 - base[1] / 2, width: base[0], height: base[1] },
     center: [fw / 2 + (tr.x + dx) * fw, fh / 2 + (tr.y + dy) * fh],
     scale: s,
-    transform: `translate(${(tr.x + dx) * fw}px, ${(tr.y + dy) * fh}px) rotate(${tr.rotation}deg) scale(${s * (tr.flipH ? -1 : 1)}, ${s * (tr.flipV ? -1 : 1)})`,
+    transform: `translate(${(tr.x + dx) * fw}px, ${(tr.y + dy) * fh}px) rotate(${tr.rotation + rot}deg) scale(${s * (tr.flipH ? -1 : 1)}, ${s * (tr.flipV ? -1 : 1)})`,
     opacity: Math.max(0, Math.min(1, opacity)),
     z: v.trackZ * 1000 + v.order * 2,
     filter: needsFilter ? `url(#${fid})` : undefined,
-    filterDef: needsFilter ? { id: fid, matrix: hasColor(color) ? matrixValues(colorMatrix(color)) : null, blur: color.blur * fh } : null,
+    filterDef: needsFilter ? { id: fid, matrix: hasColor(color) ? matrixValues(colorMatrix(color)) : null, blur } : null,
     vignette: color.vignette,
     dip,
     textUrl,
+    revealPoly,
     maskUrl: maskImage(look.mask, base[0] / base[1]),
+    crop: cropClip(look.crop),
+    blend: look.blend === "normal" ? undefined : (BLEND_CSS[look.blend] as LayerView["blend"]),
+    gl: glLook(slot, look),
   };
+}
+
+/** Clave de color y LUT del clip (solo en los de un medio, como en la exportación). */
+function glLook(slot: Slot, look: Look): GlLook | null {
+  if (slot.kind !== "video" && slot.kind !== "image") return null;
+  const chroma = look.chroma ? chromaParams(look.chroma) : null;
+  const table = look.lut && look.lut.intensity > 0 ? lutFor(look.lut.id) : null;
+  const lut = table ? { table, intensity: look.lut!.intensity } : null;
+  return chroma || lut ? { chroma, lut } : null;
 }
 
 const layers = computed<LayerView[]>(() => {
@@ -214,7 +261,9 @@ function expectedTime(clip: Clip, f: number, center: boolean): number {
 
 function applyAudio(el: HTMLMediaElement, slot: Slot, f: number) {
   const silent = !slot.audible || playback.muted;
-  setElementGain(el, silent ? 0 : slot.clip.volume * audioFadeGain(slot.clip, f) * playback.volume);
+  const volume = evalKeys(lookOf(slot.clip.look).keyframes.volume, f - slot.clip.start) ?? slot.clip.volume;
+  setElementEq(el, eqFilters(slot.clip.eq));
+  setElementGain(el, silent ? 0 : volume * slot.trackGain * audioFadeGain(slot.clip, f, slot.audio?.xIn ?? null, slot.audio?.xOut ?? null) * playback.volume);
 }
 
 function sync(f: number, playing: boolean) {
@@ -224,13 +273,18 @@ function sync(f: number, playing: boolean) {
     applyAudio(el, slot, f);
     const rate = slot.clip.speed * tl.playRate;
     if (Math.abs(el.playbackRate - rate) > 0.001) el.playbackRate = rate;
-    const from = slot.visual?.from ?? slot.clip.start;
-    const to = slot.visual?.to ?? clipEnd(slot.clip);
+    const from = slot.visual?.from ?? slot.audio?.from ?? slot.clip.start;
+    const to = slot.visual?.to ?? slot.audio?.to ?? clipEnd(slot.clip);
     const covers = f >= from && f < to;
     if (covers) {
-      const want = expectedTime(slot.clip, f, !playing);
+      let want = expectedTime(slot.clip, f, !playing);
+      // Pasado el final del medio (segunda mitad de una transición): se queda en el
+      // último fotograma. Un elemento terminado volvería al principio con play().
+      const end = Number.isFinite(el.duration) && el.duration > 0 ? el.duration - 0.25 / tl.fps : Infinity;
+      const pastEnd = want >= end;
+      if (pastEnd) want = end;
       // Antes del principio del medio (transición): se queda en el primer fotograma.
-      const holding = !!slot.clip.freeze || sourceSecondsAt(slot.clip, f, tl.rate) < 0;
+      const holding = !!slot.clip.freeze || pastEnd || el.ended || sourceSecondsAt(slot.clip, f, tl.rate) < 0;
       if (playing && !holding) {
         if (el.paused) {
           if (Math.abs(el.currentTime - want) > 0.04) el.currentTime = want;
@@ -254,8 +308,15 @@ function sync(f: number, playing: boolean) {
 let raf = 0;
 let startTime = 0;
 let startFrame = 0;
+/** Último fotograma que escribió el reloj: si el cabezal es otro, alguien buscó. */
+let written = 0;
 
 function tick(now: number) {
+  if (tl.playhead !== written) {
+    // Búsqueda durante la reproducción (regla, Inicio, marcadores…): el reloj sigue desde ahí.
+    startFrame = tl.playhead;
+    startTime = now;
+  }
   const f = startFrame + ((now - startTime) / 1000) * tl.fps * tl.playRate;
   const end = tl.outPoint != null && startFrame < tl.outPoint ? tl.outPoint : tl.duration;
   if (f >= end) {
@@ -265,6 +326,7 @@ function tick(now: number) {
   }
   const whole = Math.floor(f);
   if (whole !== tl.playhead) tl.playhead = whole;
+  written = tl.playhead;
   sync(f, true);
   raf = requestAnimationFrame(tick);
 }
@@ -278,6 +340,7 @@ function start() {
   if (tl.playhead >= tl.duration - 1) tl.seek(tl.inPoint ?? 0);
   startFrame = tl.playhead;
   startTime = performance.now();
+  written = tl.playhead;
   cancelAnimationFrame(raf);
   raf = requestAnimationFrame(tick);
 }
@@ -341,6 +404,12 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(raf);
 });
 
+/** Recorte como `clip-path` (en el propio clip; se voltea y gira con él, como en la exportación). */
+function cropClip(c: { left: number; top: number; right: number; bottom: number }): string | undefined {
+  if (!c.left && !c.top && !c.right && !c.bottom) return undefined;
+  return `inset(${c.top * 100}% ${c.right * 100}% ${c.bottom * 100}% ${c.left * 100}%)`;
+}
+
 const vignetteBg = (v: number) => `radial-gradient(ellipse farthest-corner at center, rgba(0,0,0,0) 50%, rgba(0,0,0,${v}) 100%)`;
 const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length));
 </script>
@@ -367,6 +436,12 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
             <feGaussianBlur v-if="l.filterDef!.blur > 0" :stdDeviation="l.filterDef!.blur" />
             <feColorMatrix v-if="l.filterDef!.matrix" type="matrix" :values="l.filterDef!.matrix" />
           </filter>
+          <clipPath v-for="l in layers.filter((x) => x.clipPoly)" :id="l.clipPoly!.id" :key="l.clipPoly!.id" clipPathUnits="objectBoundingBox">
+            <path :d="l.clipPoly!.d" />
+          </clipPath>
+          <clipPath v-for="l in layers.filter((x) => x.revealPoly)" :id="l.revealPoly!.id" :key="l.revealPoly!.id" clipPathUnits="objectBoundingBox">
+            <path :d="l.revealPoly!.d" />
+          </clipPath>
         </defs>
       </svg>
 
@@ -376,21 +451,25 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
           class="clipbox"
           :class="{ shown: layerById.has(s.clip.id) }"
           :data-clip="s.clip.id"
-          :style="{ zIndex: layerById.get(s.clip.id)?.z ?? 0, clipPath: layerById.get(s.clip.id)?.clipPath }"
+          :style="{ zIndex: layerById.get(s.clip.id)?.z ?? 0, clipPath: layerById.get(s.clip.id)?.clipPath, mixBlendMode: layerById.get(s.clip.id)?.blend }"
         >
           <div class="layer" :style="layerStyle(s.clip.id)">
-            <video
+            <div class="cropbox" :style="{ clipPath: layerById.get(s.clip.id)?.crop }">
+            <PooledMedia
               v-if="s.kind === 'video' && s.src"
-              :ref="(el) => bind(s.clip.id, el)"
+              kind="video"
               :src="s.src"
-              crossorigin="anonymous"
-              class="fill"
-              :style="{ filter: layerById.get(s.clip.id)?.filter }"
-              preload="auto"
-              playsinline
-              disablepictureinpicture
+              :filter="layerById.get(s.clip.id)?.filter"
+              :gl="layerById.get(s.clip.id)?.gl"
+              :bind-el="(el) => bind(s.clip.id, el)"
               @loadedmetadata="onLoaded"
               @error="onError(s, $event)"
+            />
+            <KeyedImage
+              v-else-if="s.kind === 'image' && s.src && layerById.get(s.clip.id)?.gl"
+              :src="s.src"
+              :look="layerById.get(s.clip.id)!.gl!"
+              :filter="layerById.get(s.clip.id)?.filter"
             />
             <img
               v-else-if="s.kind === 'image' && s.src"
@@ -400,15 +479,24 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
               class="fill"
               :style="{ filter: layerById.get(s.clip.id)?.filter }"
             />
+            <div
+              v-else-if="s.kind === 'fill'"
+              class="fill bgfill"
+              :style="{ background: fillCss(fillOf(s.clip)!), filter: layerById.get(s.clip.id)?.filter }"
+            />
             <img
               v-else-if="s.kind === 'text' && layerById.get(s.clip.id)?.textUrl"
               :src="layerById.get(s.clip.id)!.textUrl!"
               alt=""
               draggable="false"
               class="fill"
-              :style="{ filter: layerById.get(s.clip.id)?.filter }"
+              :style="{
+                filter: layerById.get(s.clip.id)?.filter,
+                clipPath: layerById.get(s.clip.id)?.revealPoly ? `url(#${layerById.get(s.clip.id)!.revealPoly!.id})` : undefined,
+              }"
             />
             <div v-if="(layerById.get(s.clip.id)?.vignette ?? 0) > 0" class="fill vig" :style="{ background: vignetteBg(layerById.get(s.clip.id)!.vignette) }" />
+            </div>
           </div>
         </div>
         <div
@@ -420,12 +508,11 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
             opacity: layerById.get(s.clip.id)!.dip!.alpha,
           }"
         />
-        <audio
+        <PooledMedia
           v-if="s.kind === 'audio' && s.src"
-          :ref="(el) => bind(s.clip.id, el)"
+          kind="audio"
           :src="s.src"
-          crossorigin="anonymous"
-          preload="auto"
+          :bind-el="(el) => bind(s.clip.id, el)"
           @loadedmetadata="onLoaded"
           @error="onError(s, $event)"
         />
@@ -489,6 +576,11 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
   position: absolute;
   inset: 0;
   transform-origin: 50% 50%;
+}
+
+.cropbox {
+  position: absolute;
+  inset: 0;
 }
 
 .fill {

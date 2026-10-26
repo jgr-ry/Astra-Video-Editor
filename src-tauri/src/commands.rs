@@ -285,6 +285,16 @@ pub fn remove_silences(state: State<AppState>, clip_id: Uuid, threshold_db: f64,
 }
 
 #[tauri::command]
+pub fn duck_under_voice(state: State<AppState>, clip_id: Uuid, duck_db: f64) -> CmdResult<JobId> {
+    state.editor.duck_under_voice(clip_id, duck_db).map_err(err)
+}
+
+#[tauri::command]
+pub fn process_clip(state: State<AppState>, clip_id: Uuid, process: astra_core::media::process::ClipProcess) -> CmdResult<JobId> {
+    state.editor.process_clip(clip_id, process).map_err(err)
+}
+
+#[tauri::command]
 pub fn split_scenes(state: State<AppState>, clip_id: Uuid, threshold: f64) -> CmdResult<JobId> {
     state.editor.split_scenes(clip_id, threshold).map_err(err)
 }
@@ -325,6 +335,26 @@ pub async fn start_export(state: State<'_, AppState>, settings: ExportSettings) 
 pub struct Created {
     id: Uuid,
     snapshot: ProjectSnapshot,
+}
+
+#[tauri::command]
+pub fn import_lut(app: AppHandle, state: State<AppState>, path: PathBuf) -> CmdResult<Created> {
+    state.editor.import_lut(&path).map(|(id, s)| Created { id, snapshot: deliver(&app, s) }).map_err(err)
+}
+
+#[tauri::command]
+pub fn lut_table(state: State<AppState>, id: Uuid) -> CmdResult<astra_core::render::lut::Lut3d> {
+    state.editor.lut_table(id).map_err(err)
+}
+
+#[tauri::command]
+pub fn relink_lut(app: AppHandle, state: State<AppState>, id: Uuid, path: PathBuf) -> CmdResult<ProjectSnapshot> {
+    state.editor.relink_lut(id, &path).map(|s| deliver(&app, s)).map_err(err)
+}
+
+#[tauri::command]
+pub fn remove_lut(app: AppHandle, state: State<AppState>, id: Uuid) -> CmdResult<ProjectSnapshot> {
+    state.editor.remove_lut(id).map(|s| deliver(&app, s)).map_err(err)
 }
 
 #[tauri::command]

@@ -46,7 +46,7 @@ test("añadir un título, editar su texto y verlo en el monitor", async ({ page 
   const preset = page.locator(".titles .card", { hasText: "Elegante" });
   await expect(preset.locator("img.t")).toBeVisible();
   // Todas las plantillas muestran su texto rasterizado por el núcleo.
-  await expect(page.locator(".titles img.t")).toHaveCount(8);
+  await expect(page.locator(".titles img.t")).toHaveCount(10);
   await preset.hover();
   await preset.locator(".add").click();
   // El texto va a una pista nueva por encima del vídeo.
@@ -122,4 +122,125 @@ test("filtros, transformación en el monitor y velocidad", async ({ page }) => {
   await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.duration).toBe(60);
   await expect(page.locator(".timeline .center .total")).toHaveText("/ 0:02");
   await page.screenshot({ path: resolve(SHOTS, "creative-effects.png") });
+});
+
+test("transiciones con forma y desenfoque en el monitor", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  await addWithPlus(page, "Vertical VP9.webm");
+  await page.getByRole("tab", { name: "Transiciones" }).click();
+  await expect(page.locator(".transitions .card")).toHaveCount(32);
+  await page.screenshot({ path: resolve(SHOTS, "transitions-browser.png") });
+  const from = (await page.locator(".transitions .card", { hasText: "Reloj" }).boundingBox())!;
+  const second = (await page.locator(".row.video .clip").nth(1).boundingBox())!;
+  await page.mouse.move(from.x + 20, from.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 60, from.y + 40, { steps: 3 });
+  await page.mouse.move(second.x + 2, second.y + second.height / 2, { steps: 12 });
+  await page.mouse.up();
+  await expect.poll(async () => (await videoTracks())[0]!.transitions?.[0]?.kind).toBe("clockWipe");
+  // Un poco después del corte: el reloj recorta el entrante con un <clipPath> SVG.
+  const ruler = (await page.locator(".timeline .ruler").boundingBox())!;
+  await page.mouse.click(second.x + 6, ruler.y + ruler.height / 2);
+  await expect(page.locator(".program clipPath path")).toHaveCount(1);
+  await page.screenshot({ path: resolve(SHOTS, "transition-clock.png") });
+  // Cambiada a zoom cruzado, el monitor aplica desenfoque a ambos lados.
+  await page.locator(".timeline .transition").click();
+  await page.locator(".transition-inspector .kind", { hasText: "Zoom cruzado" }).click();
+  await expect.poll(async () => (await videoTracks())[0]!.transitions![0]!.kind).toBe("crossZoom");
+  await expect(page.locator(".program filter feGaussianBlur")).toHaveCount(2);
+});
+
+test("un título que aparece letra a letra", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  await page.getByRole("tab", { name: "Títulos" }).click();
+  const preset = page.locator(".titles .card", { hasText: "Máquina de escribir" });
+  await preset.hover();
+  await preset.locator(".add").click();
+  await expect(page.locator(".row.video .clip.text")).toHaveCount(1);
+  const t = (await videoTracks())[1]!.clips[0]!;
+  expect(t.source.type === "text" && t.source.text.reveal?.kind).toBe("typewriter");
+  // Al principio del texto, la imagen se recorta a las letras que ya se ven.
+  const clip = (await page.locator(".row.video .clip.text").boundingBox())!;
+  const ruler = (await page.locator(".timeline .ruler").boundingBox())!;
+  await page.mouse.click(clip.x + 4, ruler.y + ruler.height / 2);
+  await expect(page.locator(".program clipPath[id^='rv-'] path")).toHaveCount(1);
+  // En el inspector se puede cambiar a palabra a palabra.
+  await page.locator(".row.video .clip.text").click();
+  await page.locator(".inspector").getByRole("combobox", { name: "Aparición del texto" }).selectOption("words");
+  await expect.poll(async () => {
+    const c = (await videoTracks())[1]!.clips[0]!;
+    return c.source.type === "text" ? c.source.text.reveal?.kind : null;
+  }).toBe("words");
+  // Pasada la aparición, se ve entero.
+  await page.mouse.click(clip.x + clip.width - 4, ruler.y + ruler.height / 2);
+  await expect(page.locator(".program clipPath[id^='rv-']")).toHaveCount(0);
+});
+
+test("un fondo degradado detrás del vídeo, editado en el inspector", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  // El cabezal, al principio del vídeo.
+  await seekInto(page, page.locator(".row.video .clip").first());
+  await page.getByRole("tab", { name: "Títulos" }).click();
+  // Las miniaturas de los fondos son el propio degradado.
+  const preset = page.locator(".titles .card", { hasText: "Atardecer" });
+  await expect(preset.locator(".stage")).toHaveCSS("background-image", /linear-gradient/);
+  await preset.hover();
+  await preset.locator(".add").click();
+  // La pista de vídeo está ocupada en el cabezal: el fondo va a una pista nueva DEBAJO.
+  await expect.poll(async () => (await videoTracks()).length).toBe(2);
+  const tracks = await videoTracks();
+  const bg = tracks[0]!.clips[0]!;
+  expect(bg.source.type).toBe("fill");
+  await expect(page.locator(".row.video .clip.bg")).toHaveCount(1);
+  const inspector = page.locator(".inspector");
+  await expect(inspector.getByRole("tab", { name: "Fondo" })).toHaveAttribute("aria-selected", "true");
+  // Cambiar a radial y a color liso desde el inspector.
+  await inspector.getByRole("radio", { name: "Radial" }).click();
+  await expect.poll(async () => {
+    const c = (await videoTracks())[0]!.clips[0]!;
+    return c.source.type === "fill" ? c.source.fill.kind : null;
+  }).toBe("radial");
+  await inspector.getByRole("button", { name: "Intercambiar colores" }).click();
+  await expect.poll(async () => {
+    const c = (await videoTracks())[0]!.clips[0]!;
+    return c.source.type === "fill" ? c.source.fill.color : null;
+  }).toBe("#8b3fb8");
+  // En el monitor se dibuja con el degradado de CSS.
+  await seekInto(page, page.locator(".row.video .clip.bg"));
+  await expect(page.locator(".program .clipbox.shown .bgfill")).toHaveCSS("background-image", /radial-gradient/);
+  // Deshacer vuelve al color anterior.
+  await page.keyboard.press("Control+z");
+  await expect.poll(async () => {
+    const c = (await videoTracks())[0]!.clips[0]!;
+    return c.source.type === "fill" ? c.source.fill.color : null;
+  }).toBe("#ff7a59");
+  await expect(inspector.getByLabel("Primer color")).toHaveValue("#ff7a59");
+  await page.screenshot({ path: resolve(SHOTS, "creative-background.png") });
+});
+
+test("imagen en imagen y copiar los efectos de un clip a otro", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  await addWithPlus(page, "Plano VP9.webm");
+  const clips = page.locator(".row.video .clip");
+  await expect(clips).toHaveCount(2);
+  await clips.first().click();
+  await page.getByRole("tab", { name: "Efectos" }).click();
+  await page.getByRole("button", { name: "Composición: Esquina superior derecha" }).click();
+  await page.getByRole("button", { name: "Filtros: Cálido" }).click();
+  await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.look?.transform?.scale).toBe(0.35);
+  const first = (await videoTracks())[0]!.clips[0]!;
+  expect(first.look!.transform!.x).toBeGreaterThan(0.2);
+  expect(first.look!.transform!.y).toBeLessThan(-0.2);
+  await seekInto(page, clips.first());
+  await page.locator(".effects").getByRole("heading", { name: "Composición" }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: resolve(SHOTS, "creative-pip.png") });
+  // Copiar los efectos (menú del clip) y pegarlos en el segundo con Ctrl+Alt+V.
+  await clips.first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copiar efectos" }).click();
+  await clips.nth(1).click();
+  await page.keyboard.press("Control+Alt+v");
+  await expect.poll(async () => JSON.stringify((await videoTracks())[0]!.clips[1]!.look)).toBe(JSON.stringify(first.look));
+  // Un solo paso de deshacer.
+  await page.keyboard.press("Control+z");
+  await expect.poll(async () => (await videoTracks())[0]!.clips[1]!.look?.transform).toBeUndefined();
 });

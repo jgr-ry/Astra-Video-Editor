@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { animate, colorMatrix, DEFAULT_MASK, fitSize, lookOf, maskAlpha, NEUTRAL_COLOR, transitionFrame } from "./look";
+import { animate, layoutPresets, DEFAULT_FILL, fillCss, fillT, revealProgress, revealRects, applyChroma, blendChannel, chromaParams, DEFAULT_CHROMA, BLINDS, evalKeys, transformAt, upsertKey, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame } from "./look";
 
 const apply = (m: number[][], rgb: [number, number, number]) => [0, 1, 2].map((i) => m[i]![0]! * rgb[0] + m[i]![1]! * rgb[1] + m[i]![2]! * rgb[2] + m[i]![4]!);
 
@@ -42,6 +42,54 @@ describe("animaciones y transiciones", () => {
     expect(transitionFrame("wipeRight", 0.25).inRect).toEqual([0, 0, 0.25, 1]);
   });
 
+  it("el catálogo incluye las 32 transiciones del núcleo, sin repetir", () => {
+    expect(new Set(TRANSITIONS.map((t) => t.kind)).size).toBe(32);
+  });
+
+  it("cada transición empieza en el saliente y termina en el entrante", () => {
+    const grid: Array<[number, number]> = [];
+    for (let i = 0; i < 10; i++) for (let j = 0; j < 10; j++) grid.push([(i + 0.5) / 10, (j + 0.5) / 10]);
+    const visible = (f: TransitionFrame, x: number, y: number) => {
+      const [x0, y0, x1, y1] = f.inRect;
+      const inRect = x >= x0 && x < x1 && y >= y0 && y < y1;
+      const asp = 16 / 9;
+      const inIris = f.inIris == null || Math.hypot((x - 0.5) * asp, y - 0.5) <= (f.inIris * Math.hypot(asp, 1)) / 2;
+      const inPolys = f.inPolys == null || insidePolygons(f.inPolys, x, y);
+      return f.inOpacity > 0 && inRect && inIris && inPolys;
+    };
+    // -0 y 0 son lo mismo aquí.
+    const z = (v: number) => v + 0;
+    for (const { kind } of TRANSITIONS) {
+      const a = transitionFrame(kind, 0);
+      expect([a.outOpacity, a.outOffset.map(z), a.outScale, z(a.outRotation), a.outBlur], kind).toEqual([1, [0, 0], 1, 0, 0]);
+      const hidden = Math.abs(a.inOffset[0]) >= 1 || Math.abs(a.inOffset[1]) >= 1 || grid.every(([x, y]) => !visible(a, x, y));
+      expect(hidden, kind).toBe(true);
+      const b = transitionFrame(kind, 1);
+      expect([b.inOpacity, b.inOffset.map(z), b.inScale, z(b.inRotation), b.inBlur], kind).toEqual([1, [0, 0], 1, 0, 0]);
+      expect(grid.every(([x, y]) => visible(b, x, y)), kind).toBe(true);
+    }
+  });
+
+  it("transiciones nuevas: mismos valores de referencia que el núcleo", () => {
+    // Los mismos casos están en crates/astra-core/src/timeline/style.rs.
+    const c = transitionFrame("crossZoom", 0.5);
+    expect(c.outScale).toBeCloseTo(1.5, 9);
+    expect(c.inScale).toBeCloseTo(1.5, 9);
+    expect(c.inOpacity).toBeCloseTo(0.5, 9);
+    const b = transitionFrame("blindsV", 0.5).inPolys!;
+    expect(b).toHaveLength(BLINDS);
+    expect(b[1]).toEqual([[0.125, 0], [0.1875, 0], [0.1875, 1], [0.125, 1]]);
+    const k = transitionFrame("clockWipe", 0.25).inPolys!;
+    expect(insidePolygons(k, 0.75, 0.25)).toBe(true);
+    expect(insidePolygons(k, 0.25, 0.25)).toBe(false);
+    expect(transitionFrame("flash", 0.5, 1).flash).toEqual([1, 1]);
+    const w = transitionFrame("whipLeft", 0.5, 1);
+    expect(w.outOffset[0]).toBeCloseTo(-0.5, 9);
+    expect(w.inBlur).toBeCloseTo(0.04, 9);
+    expect(polygonsPath([[[0, 0], [1, 0], [0, 1]]])).toBe("M0 0L1 0L0 1Z");
+    expect(polygonsPath([])).toBe("M0 0Z");
+  });
+
   it("encuadres", () => {
     expect(fitSize([1000, 1000], [1920, 1080], "contain")).toEqual([1080, 1080]);
     expect(fitSize([1000, 1000], [1920, 1080], "cover")).toEqual([1920, 1920]);
@@ -59,5 +107,105 @@ describe("máscaras (mismos casos que style.rs)", () => {
     const r = { ...e, shape: "rectangle" as const, feather: 0, invert: true };
     expect(maskAlpha(r, 0.5, 0.5)).toBe(0);
     expect(maskAlpha(r, 0.1, 0.1)).toBe(1);
+  });
+
+  it("fotogramas clave: mismos valores de referencia que el núcleo", () => {
+    // Los mismos casos están en crates/astra-core/src/timeline/style.rs.
+    const keys = [
+      { frame: 10, value: 0, ease: "linear" as const },
+      { frame: 20, value: 1 },
+      { frame: 30, value: 0, ease: "hold" as const },
+      { frame: 40, value: 5, ease: "linear" as const },
+    ];
+    expect(evalKeys([], 3)).toBeNull();
+    expect(evalKeys(keys, 0)).toBe(0);
+    expect(evalKeys(keys, 15)).toBe(0.5);
+    expect(evalKeys(keys, 20)).toBe(1);
+    expect(evalKeys(keys, 22.5)).toBeCloseTo(1 - 4 * Math.pow(0.25, 3), 12);
+    expect(evalKeys(keys, 39)).toBe(0);
+    expect(evalKeys(keys, 50)).toBe(5);
+    const look = lookOf({ keyframes: { scale: [{ frame: 0, value: 1, ease: "linear" }, { frame: 10, value: 2, ease: "linear" }] } });
+    expect(transformAt(look, 5).scale).toBe(1.5);
+  });
+
+  it("insertar un fotograma clave conserva el orden y su curva", () => {
+    const keys = upsertKey([{ frame: 0, value: 0 }, { frame: 20, value: 1, ease: "hold" }], 10, 0.5);
+    expect(keys.map((k) => k.frame)).toEqual([0, 10, 20]);
+    expect(upsertKey(keys, 20, 2)[2]).toEqual({ frame: 20, value: 2, ease: "hold" });
+    expect(upsertKey(keys, 10, 0.7, "linear")[1]).toEqual({ frame: 10, value: 0.7, ease: "linear" });
+  });
+
+  it("modos de fusión y croma: mismos valores de referencia que el núcleo", () => {
+    // Los mismos casos están en crates/astra-core/src/timeline/style.rs.
+    expect(blendChannel("multiply", 0.8, 0.4)).toBeCloseTo(0.32, 6);
+    expect(blendChannel("screen", 0.8, 0.4)).toBeCloseTo(0.88, 6);
+    expect(blendChannel("overlay", 0.8, 0.4)).toBeCloseTo(0.76, 6);
+    expect(blendChannel("add", 0.8, 0.4)).toBe(1);
+    expect(blendChannel("difference", 0.8, 0.4)).toBeCloseTo(0.4, 6);
+    const p = chromaParams(DEFAULT_CHROMA)!;
+    expect(applyChroma(p, [0, 1, 0])[1]).toBe(0);
+    expect(applyChroma(p, [1, 1, 1])[1]).toBe(1);
+    expect(applyChroma(p, [0.8, 0.3, 0.2])).toEqual([[0.8, 0.3, 0.2], 1]);
+    expect(applyChroma(p, [0.2, 0.75, 0.2])[1]).toBeCloseTo(0.5, 5);
+    expect(chromaParams({ ...DEFAULT_CHROMA, color: "#808080" })).toBeNull();
+  });
+
+  it("aparición de textos: mismos valores que el núcleo", () => {
+    const u = (x0: number, x1: number, word: number, line: number) => ({ x0, x1, y0: line * 0.5, y1: line * 0.5 + 0.5, word, line });
+    // «ab c» / «d»: 4 zonas, 3 palabras, 2 líneas.
+    const units = [u(0, 0.3, 0, 0), u(0.3, 0.6, 0, 0), u(0.6, 0.8, 0, 0), u(0.8, 1, 1, 0), u(0, 1, 2, 1)];
+    expect(revealRects(units, "typewriter", 0.4)).toHaveLength(2);
+    expect(revealRects(units, "words", 0.5)).toHaveLength(4);
+    expect(revealRects(units, "lines", 0.5)).toHaveLength(4);
+    expect(revealRects(units, "typewriter", 0)).toHaveLength(0);
+    expect(revealProgress({ kind: "typewriter", frames: 30 }, 29.5)).toBeNull();
+    expect(revealProgress({ kind: "typewriter", frames: 30 }, 5)).toBeCloseTo(5.5 / 30, 9);
+    expect(revealProgress({ kind: "none", frames: 30 }, 5)).toBeNull();
+  });
+});
+
+describe("fondos (mismos casos que fills_follow_the_css_gradient_geometry)", () => {
+  it("sigue la geometría de los degradados de CSS", () => {
+    const lin = { ...DEFAULT_FILL, kind: "linear" as const, angle: 90 };
+    expect(fillT(lin, 0, 50, 200, 100)).toBeCloseTo(0, 9);
+    expect(fillT(lin, 100, 10, 200, 100)).toBeCloseTo(0.5, 9);
+    expect(fillT(lin, 200, 50, 200, 100)).toBeCloseTo(1, 9);
+    expect(fillT({ ...lin, angle: 180 }, 100, 25, 200, 100)).toBeCloseTo(0.25, 9);
+    const diag = { ...lin, angle: 45 };
+    expect(fillT(diag, 0, 100, 200, 100)).toBeCloseTo(0, 9);
+    expect(fillT(diag, 200, 0, 200, 100)).toBeCloseTo(1, 9);
+    const rad = { ...DEFAULT_FILL, kind: "radial" as const };
+    expect(fillT(rad, 100, 50, 200, 100)).toBe(0);
+    expect(fillT(rad, 0, 0, 200, 100)).toBeCloseTo(1, 9);
+  });
+
+  it("se traduce a CSS", () => {
+    expect(fillCss({ ...DEFAULT_FILL, color: "#000000" })).toBe("#000000");
+    expect(fillCss({ kind: "linear", color: "#ff0000", color2: "#0000ff", angle: 45 })).toBe("linear-gradient(45deg, #ff0000, #0000ff)");
+    expect(fillCss({ kind: "radial", color: "#ff0000", color2: "#0000ff", angle: 0 })).toBe("radial-gradient(circle farthest-corner at center, #ff0000, #0000ff)");
+  });
+});
+
+describe("composiciones", () => {
+  it("dejan el mismo margen en horizontal y en vertical, dentro del cuadro", () => {
+    const [w, h] = [1920, 1080];
+    for (const p of layoutPresets(w / h).filter((x) => x.id.startsWith("pip"))) {
+      const { left, top, width, height } = p.box;
+      const right = 1 - left - width;
+      const bottom = 1 - top - height;
+      expect(Math.min(left, right) * w).toBeCloseTo(0.04 * w, 6);
+      expect(Math.min(top, bottom) * h).toBeCloseTo(0.04 * w, 6);
+      // La caja coincide con la transformación (centro desplazado por x, y del cuadro).
+      expect(left + width / 2 - 0.5).toBeCloseTo(p.patch.transform!.x!, 9);
+      expect(top + height / 2 - 0.5).toBeCloseTo(p.patch.transform!.y!, 9);
+    }
+  });
+
+  it("la pantalla dividida recorta los lados y llena su mitad", () => {
+    const l = layoutPresets(16 / 9).find((p) => p.id === "split-l")!;
+    expect(l.patch.crop).toEqual({ left: 0.25, top: 0, right: 0.25, bottom: 0 });
+    // Lo que queda visible (la mitad central) se centra en la mitad izquierda.
+    expect(l.patch.transform!.x).toBe(-0.25);
+    expect(l.patch.keyframes).toEqual({ x: [], y: [], scale: [] });
   });
 });

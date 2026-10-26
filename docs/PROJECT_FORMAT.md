@@ -3,12 +3,12 @@
 Un proyecto es un archivo JSON UTF-8 con sangría, legible y comparable con `diff`.
 Las claves usan `camelCase`.
 
-## Estructura (versión 3)
+## Estructura (versión 4)
 
 ```jsonc
 {
   "format": "astra-project",        // identifica el archivo
-  "formatVersion": 3,               // versión de esta estructura
+  "formatVersion": 4,               // versión de esta estructura
   "id": "3f0c…",                    // UUID del proyecto (cambia al duplicar)
   "name": "Viaje a Lisboa",
   "createdAt": "2026-10-23T00:51:00Z",
@@ -33,11 +33,17 @@ Las claves usan `camelCase`.
   ],
   "bins": [ { "id": "…", "name": "Planos", "parentId": null } ],
   "collections": [ { "id": "…", "name": "Para el corte", "mediaIds": ["…"] } ],
+  "luts": [                         // opcional: LUT 3D importadas (archivos .cube; se guardan por ruta, como los medios)
+    { "id": "…", "name": "Cine cálido", "path": "C:\\LUTs\\Cine cálido.cube",
+      "relativePath": "..\\LUTs\\Cine cálido.cube", "fingerprint": { "size": 1048576, "hash": "32 hex" } }
+  ],
   "timeline": {
     "tracks": [                     // de abajo arriba: la última pista de vídeo se ve encima
       {
         "id": "…", "kind": "video", "name": "Vídeo 1",
         "locked": false, "hidden": false, "muted": false, "height": "normal",
+        "volume": 0.5,              // opcional: ganancia de toda la pista (1 si se omite)
+        "solo": true,               // opcional: con alguna pista en solo, solo suenan esas
         "clips": [
           {
             "id": "…",
@@ -62,9 +68,18 @@ Las claves usan `camelCase`.
               "animIn": { "kind": "slideLeft", "frames": 15 },
               "animOut": { "kind": "fade", "frames": 10 },
               "mask": { "shape": "ellipse", "cx": 0.5, "cy": 0.5, "width": 0.6, "height": 0.6,
-                        "feather": 0.1, "invert": false }   // fracciones del propio clip
+                        "feather": 0.1, "invert": false },  // fracciones del propio clip
+              "crop": { "left": 0.1, "top": 0, "right": 0.1, "bottom": 0 },  // bordes recortados (fracciones del clip)
+              "blend": "screen",      // normal | multiply | screen | overlay | darken | lighten | add | difference | softLight
+              "chroma": { "color": "#00ff00", "similarity": 0.4, "softness": 0.1, "spill": 0.5 },
+              "lut": { "id": "…", "intensity": 0.8 },  // LUT del proyecto: tras la clave y antes del color
+              "keyframes": {          // fotogramas clave por propiedad (relativos al inicio del clip)
+                "x": [ { "frame": 0, "value": -0.25 }, { "frame": 60, "value": 0.25, "ease": "linear" } ],
+                "volume": [ { "frame": 0, "value": 1 }, { "frame": 30, "value": 0.25 } ]
+              }                       // propiedades: x, y, scale, rotation, opacity, volume
             },
-            "freeze": false           // fotograma congelado (muestra siempre sourceInUs, sin sonido)
+            "freeze": false,          // fotograma congelado (muestra siempre sourceInUs, sin sonido)
+            "eq": "voice"             // opcional: voice | bassBoost | bassCut | treble | radio
           },
           {
             "id": "…",
@@ -73,12 +88,22 @@ Las claves usan `camelCase`.
               "size": 0.1,            // fracción de la altura del cuadro
               "color": "#ffffff", "align": "center", "lineHeight": 1.15, "letterSpacing": 0,
               "outline": 0, "outlineColor": "#000000", "shadow": true, "shadowColor": "#000000",
-              "background": false, "backgroundColor": "#000000", "backgroundOpacity": 0.6
+              "background": false, "backgroundColor": "#000000", "backgroundOpacity": 0.6,
+              "reveal": { "kind": "typewriter", "frames": 45 }   // opcional: typewriter | words | lines
             } },
+            "start": 0, "duration": 150
+          },
+          {
+            "id": "…",
+            // Fondo de color o degradado del tamaño del cuadro (interpolado en sRGB).
+            // linear: como linear-gradient(<angle>deg, color, color2) de CSS (0 = hacia arriba);
+            // radial: como radial-gradient(circle farthest-corner, color, color2).
+            "source": { "type": "fill", "fill": { "kind": "linear", "color": "#ff7a59", "color2": "#8b3fb8", "angle": 160 } },
             "start": 0, "duration": 150
           }
         ],
-        "transitions": [            // entre dos clips seguidos de la pista, centradas en el corte
+        "transitions": [            // entre dos clips seguidos de la pista, centradas en el corte; en las pistas
+                                    // de audio son fundidos cruzados de potencia constante (siempre "dissolve")
           { "id": "…", "left": "…", "right": "…", "kind": "dissolve", "frames": 30 }
         ]
       }
@@ -99,6 +124,15 @@ con una pista de vídeo y una de audio. La versión 3 añade el aspecto de los c
 textos, las transiciones, la velocidad editable y los fundidos de sonido; todos tienen
 valores neutros por defecto, así que la migración `v2 → v3` no cambia nada (la subida de
 versión impide que una Astra antigua abra el proyecto y pierda esos datos al guardar).
+La versión 4 añade fotogramas clave, recorte, modos de fusión, clave de color, volumen y
+solo de pista, ecualización, aparición de textos y clips de fondo (`"type": "fill"`); también
+son opcionales y neutros, y la migración `v3 → v4` tampoco cambia nada.
+
+Los fotogramas clave (`ease`: `smooth` por omisión, `linear` o `hold`) van en fotogramas
+relativos al inicio del clip y siguen al contenido al recortar, dividir o cambiar la
+velocidad. Pueden quedar fuera del clip (p. ej. tras recortarlo): siguen marcando la curva.
+Con fotogramas clave, el valor fijo de esa propiedad (`transform.x`, `opacity`, `volume`…)
+deja de usarse.
 
 Los desplazamientos (`x`, `y`) son fracciones del ancho y del alto del cuadro, y los
 tamaños de texto y desenfoque, fracciones de su altura: un proyecto se ve igual al
@@ -136,5 +170,10 @@ En `%LOCALAPPDATA%\com.jgr-ry.astra-video-editor\cache\media-cache\`:
 | `thumbnails/<hash>.jpg` | Miniatura (480 px de ancho) |
 | `waveforms/<hash>.awf` | Forma de onda: `AWF1`, u32 picos/s (LE), u64 número de picos (LE), pares (mín, máx) en i8 |
 | `proxies/<hash>.mp4\|webm\|m4a\|png` | Copia ligera para previsualizar (máx. 720 p) |
+
+Los **medios procesados** (clips invertidos o sin ruido) no son recursos derivados: son
+medios del proyecto, en la carpeta `<proyecto> - medios procesados` junto al archivo
+`.astra` (o en `%LOCALAPPDATA%\…\medios procesados\<id del proyecto>\` si el proyecto
+aún no se ha guardado). «Recopilar medios» los copia como cualquier otro.
 
 Las copias de recuperación están en `%LOCALAPPDATA%\…\recovery\<id>.astra` con su ficha `<id>.json`.

@@ -39,6 +39,7 @@ const GROUPS: Array<{ title: string; mouse?: boolean; items: Array<[string, stri
       ["Supr", "Eliminar"],
       ["Mayús+Supr", "Eliminar y cerrar el hueco"],
       ["Ctrl+C / X / V", "Copiar / cortar / pegar"],
+      ["Ctrl+Alt+C / V", "Copiar los efectos de un clip / pegarlos en otros"],
       ["Ctrl+D", "Duplicar"],
       ["Ctrl+A", "Seleccionar todo"],
       ["↑ / ↓", "Punto de edición anterior / siguiente"],

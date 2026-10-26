@@ -346,12 +346,27 @@ pub fn video_args(format: ExportFormat, encoder: &str, width: u32, height: u32, 
     a
 }
 
+/// Frecuencia y canales que admite el codificador de audio del formato
+/// (Opus solo trabaja a 48 kHz; MP3 llega a 48 kHz y estéreo).
+pub fn audio_shape(format: ExportFormat, sample_rate: u32, channels: u32) -> (u32, u32) {
+    match format.audio_encoder() {
+        "libopus" => (48_000, channels.clamp(1, 8)),
+        "libmp3lame" => (sample_rate.min(48_000), channels.clamp(1, 2)),
+        _ => (sample_rate, channels),
+    }
+}
+
 pub fn audio_args(format: ExportFormat, quality: Quality, sample_rate: u32, channels: u32) -> Vec<String> {
     let enc = format.audio_encoder();
+    let (sample_rate, channels) = audio_shape(format, sample_rate, channels);
     let mut a: Vec<String> = vec!["-c:a".into(), enc.into()];
     if !matches!(enc, "pcm_s16le") {
         a.push("-b:a".into());
         a.push(format!("{}k", audio_bitrate(format, quality, sample_rate, channels) / 1000));
+    }
+    if enc == "libopus" && channels > 2 {
+        // Más de dos canales en Opus necesitan la familia de mapeo de Vorbis (5.1, 7.1…).
+        a.extend(["-mapping_family".to_string(), "1".to_string()]);
     }
     a.extend(["-ar".to_string(), sample_rate.to_string(), "-ac".to_string(), channels.to_string()]);
     a
@@ -369,6 +384,15 @@ pub fn container_args(format: ExportFormat) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_shape_fits_each_encoder() {
+        assert_eq!(audio_shape(ExportFormat::WebmVp9, 44_100, 2), (48_000, 2));
+        assert_eq!(audio_shape(ExportFormat::Mp3, 96_000, 6), (48_000, 2));
+        assert_eq!(audio_shape(ExportFormat::Mp4H264, 44_100, 6), (44_100, 6));
+        let args = audio_args(ExportFormat::WebmVp9, Quality::High, 44_100, 4);
+        assert!(args.windows(2).any(|w| w == ["-mapping_family", "1"]) && args.windows(2).any(|w| w == ["-ar", "48000"]));
+    }
 
     fn catalog(sw: &[&str], hw: &[&str]) -> EncoderCatalog {
         EncoderCatalog {

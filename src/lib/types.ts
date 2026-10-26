@@ -149,7 +149,69 @@ export interface Mask {
 }
 
 /** Aspecto de un clip tal y como llega del núcleo (los valores neutros se omiten). */
+/** Cómo se llega de un fotograma clave al siguiente. */
+export type Ease = "linear" | "smooth" | "hold";
+
+/** Valor de una propiedad en un fotograma del clip (relativo a su inicio). */
+export interface Key {
+  frame: Frame;
+  value: number;
+  /** Por omisión, `smooth`. */
+  ease?: Ease;
+}
+
+export type KeyProp = "x" | "y" | "scale" | "rotation" | "opacity" | "volume";
+export type Keyframes = Record<KeyProp, Key[]>;
+
+export type EqPreset = "none" | "voice" | "bassBoost" | "bassCut" | "treble" | "radio";
+
+export type BlendMode = "normal" | "multiply" | "screen" | "overlay" | "darken" | "lighten" | "add" | "difference" | "softLight";
+
+/** Clave de color (croma). */
+export interface ChromaKey {
+  color: string;
+  similarity: number;
+  softness: number;
+  spill: number;
+}
+
+/** Recorte de los bordes, en fracciones del clip. */
+export interface Crop {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** LUT 3D del proyecto aplicada a un clip. */
+export interface LutRef {
+  id: Uuid;
+  /** Mezcla con el original (0–1). */
+  intensity: number;
+}
+
+/** LUT 3D importada en el proyecto. */
+export interface LutItem {
+  id: Uuid;
+  name: string;
+  path: string;
+  relativePath?: string | null;
+}
+
+/** Tabla de una LUT tal y como la usa la exportación (RGB de 8 bits, el rojo varía más deprisa). */
+export interface LutTable {
+  size: number;
+  domainMin: [number, number, number];
+  domainMax: [number, number, number];
+  rgb: number[];
+}
+
 export interface LookData {
+  lut?: LutRef | null;
+  crop?: Partial<Crop>;
+  blend?: BlendMode;
+  chroma?: Partial<ChromaKey> | null;
+  keyframes?: Partial<Keyframes>;
   fit?: Fit;
   transform?: Partial<Transform>;
   opacity?: number;
@@ -163,6 +225,11 @@ export interface LookData {
 
 /** Aspecto con todos los valores (ver `lookOf`). */
 export interface Look {
+  lut: LutRef | null;
+  crop: Crop;
+  blend: BlendMode;
+  chroma: ChromaKey | null;
+  keyframes: Keyframes;
   fit: Fit;
   transform: Transform;
   opacity: number;
@@ -193,6 +260,25 @@ export interface TextSpec {
   background: boolean;
   backgroundColor: string;
   backgroundOpacity: number;
+  /** Aparición progresiva (se omite si no hay). */
+  reveal?: Reveal;
+}
+
+export type RevealKind = "none" | "typewriter" | "words" | "lines";
+
+export interface Reveal {
+  kind: RevealKind;
+  frames: Frame;
+}
+
+/** Zona de un carácter en la imagen de un texto (fracciones). */
+export interface RevealUnit {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+  word: number;
+  line: number;
 }
 
 export type TransitionKind =
@@ -208,7 +294,26 @@ export type TransitionKind =
   | "slideLeft"
   | "slideRight"
   | "zoomIn"
-  | "iris";
+  | "iris"
+  | "blurDissolve"
+  | "crossZoom"
+  | "spin"
+  | "whipLeft"
+  | "whipRight"
+  | "pushUp"
+  | "pushDown"
+  | "slideUp"
+  | "slideDown"
+  | "zoomOut"
+  | "blindsH"
+  | "blindsV"
+  | "clockWipe"
+  | "diamond"
+  | "doorsOpenH"
+  | "doorsOpenV"
+  | "boxIn"
+  | "wipeDiagonal"
+  | "flash";
 
 export interface Transition {
   id: Uuid;
@@ -218,13 +323,25 @@ export interface Transition {
   frames: Frame;
 }
 
-export type ClipSource = { type: "media"; mediaId: Uuid } | { type: "text"; text: TextSpec };
+export type FillKind = "solid" | "linear" | "radial";
+
+/** Fondo de color o degradado. */
+export interface Fill {
+  kind: FillKind;
+  color: string;
+  color2: string;
+  /** Grados, como en CSS (0 = hacia arriba, 90 = hacia la derecha). */
+  angle: number;
+}
+
+export type ClipSource = { type: "media"; mediaId: Uuid } | { type: "text"; text: TextSpec } | { type: "fill"; fill: Fill };
 
 export interface TextPreview {
   path: string;
   width: number;
   height: number;
   frameHeight: number;
+  units: RevealUnit[];
 }
 
 export interface Clip {
@@ -243,6 +360,8 @@ export interface Clip {
   audioFadeOut?: Frame;
   look?: LookData;
   freeze?: boolean;
+  /** Ecualización del sonido (se omite si no hay). */
+  eq?: EqPreset;
 }
 
 export interface Track {
@@ -252,6 +371,9 @@ export interface Track {
   locked: boolean;
   hidden: boolean;
   muted: boolean;
+  /** Ganancia lineal de la pista (1 si se omite). */
+  volume?: number;
+  solo?: boolean;
   height: TrackHeight;
   clips: Clip[];
   transitions?: Transition[];
@@ -306,6 +428,7 @@ export type TimelineOp =
       audioDetached?: boolean;
       audioFadeIn?: Frame;
       audioFadeOut?: Frame;
+      eq?: EqPreset;
     }
   | { op: "updateLook"; clipIds: Uuid[]; patch: unknown; label?: string }
   | { op: "setSpeed"; clipIds: Uuid[]; speed: number }
@@ -321,7 +444,10 @@ export type TimelineOp =
   | { op: "unlink"; clipIds: Uuid[] }
   | { op: "addTrack"; kind: TrackKind; index?: number | null }
   | { op: "removeTrack"; trackId: Uuid }
-  | { op: "updateTrack"; trackId: Uuid; name?: string; locked?: boolean; hidden?: boolean; muted?: boolean; height?: TrackHeight }
+  | { op: "batch"; ops: TimelineOp[]; label: string }
+  | { op: "addFill"; fill: Fill; trackId?: Uuid | null; start: Frame; duration?: Frame }
+  | { op: "updateFill"; clipId: Uuid; patch: Partial<Fill> }
+  | { op: "updateTrack"; trackId: Uuid; name?: string; locked?: boolean; hidden?: boolean; muted?: boolean; height?: TrackHeight; volume?: number; solo?: boolean }
   | { op: "moveTrack"; trackId: Uuid; index: number }
   | { op: "addMarker"; frame: Frame; name?: string; color?: string }
   | { op: "updateMarker"; markerId: Uuid; frame?: Frame; name?: string; color?: string }
@@ -344,6 +470,7 @@ export interface Project {
   media: MediaItem[];
   bins: Bin[];
   collections: Collection[];
+  luts?: LutItem[];
   timeline: Timeline;
 }
 
@@ -423,6 +550,10 @@ export interface CacheInfo {
   path: string;
   bytes: number;
 }
+
+export type DenoiseStrength = "light" | "medium" | "strong";
+/** Procesado de un clip en un archivo nuevo (el original no se toca). */
+export type ClipProcess = { kind: "reverse" } | { kind: "denoise"; strength: DenoiseStrength };
 
 export type JobKind = "import" | "thumbnail" | "waveform" | "filmstrip" | "proxy" | "collect" | "relink" | "export" | "analyze";
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "cancelled";

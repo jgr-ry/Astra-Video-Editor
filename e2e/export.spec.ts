@@ -54,3 +54,17 @@ test("exporta un MP4 de la secuencia con progreso real", async ({ page }) => {
   const probe = spawnSync("ffprobe", ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,nb_frames", "-of", "csv=p=0", path]);
   expect(probe.stdout.toString().trim()).toBe("640,360,180");
 });
+
+test("los destinos dejan listos formato, resolución y calidad", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  await page.keyboard.press("Control+e");
+  const dialog = page.getByRole("dialog", { name: "Exportar" });
+  await dialog.getByRole("button", { name: "WhatsApp o correo" }).click();
+  await expect(dialog.getByRole("button", { name: "WhatsApp o correo" })).toHaveAttribute("aria-pressed", "true");
+  await expect(dialog.locator(".format.on")).toContainText("MP4 (H.264)");
+  await expect(dialog.locator("select")).toHaveValue("1280x720");
+  await expect(dialog.getByRole("button", { name: "Archivo pequeño" })).toHaveAttribute("aria-pressed", "true");
+  await dialog.getByRole("button", { name: "Solo audio" }).click();
+  await expect(dialog.locator(".format.on")).toContainText("MP3");
+  await page.screenshot({ path: "e2e/.artifacts/export-presets.png" });
+});

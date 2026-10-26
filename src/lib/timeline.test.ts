@@ -15,6 +15,7 @@ import {
   visualItems,
   windowProgress,
   audioFadeGain,
+  xfadeInGain,
 } from "./timeline";
 import type { Clip, MediaItem, Timeline, Track } from "./types";
 
@@ -94,6 +95,32 @@ describe("timeline math", () => {
     tl.tracks[2]!.muted = true;
     tl.tracks[0]!.clips[0]!.audioDetached = true;
     expect(audibleClipsAt(tl, 10, mediaMap).map((l) => l.clip.id)).toEqual(["s"]);
+    // Con una pista en solo, solo suena esa (igual que en la exportación).
+    tl.tracks[0]!.clips[0]!.audioDetached = false;
+    tl.tracks[0]!.solo = true;
+    expect(audibleClipsAt(tl, 10, mediaMap).map((l) => l.clip.id)).toEqual(["a"]);
+  });
+
+  it("crossfades audio clips with constant power, like render/plan.rs", () => {
+    const tl: Timeline = {
+      tracks: [track("A1", "audio", [clip("a", 0, 45, { audioFadeOut: 20 }), clip("b", 45, 45)], { transitions: [{ id: "t", left: "a", right: "b", kind: "dissolve", frames: 30 }] })],
+      markers: [],
+    };
+    // Los dos suenan en toda la transición (de 30 a 60), fuera de sus propios límites.
+    expect(audibleClipsAt(tl, 32, mediaMap).map((l) => l.clip.id)).toEqual(["a", "b"]);
+    expect(audibleClipsAt(tl, 59, mediaMap).map((l) => l.clip.id)).toEqual(["a", "b"]);
+    expect(audibleClipsAt(tl, 60, mediaMap).map((l) => l.clip.id)).toEqual(["b"]);
+    const [a, b] = audibleClipsAt(tl, 44, mediaMap);
+    // En el centro, √½ cada uno (la suma de potencias es 1); el fundido propio de «a» no se suma.
+    const ga = audioFadeGain(a!.clip, 44.5 - 0.5, a!.xIn, a!.xOut);
+    const gb = audioFadeGain(b!.clip, 44.5 - 0.5, b!.xIn, b!.xOut);
+    expect(ga * ga + gb * gb).toBeCloseTo(1, 9);
+    expect(xfadeInGain(0.5)).toBeCloseTo(Math.SQRT1_2, 12);
+    expect(xfadeInGain(-1)).toBe(0);
+    expect(xfadeInGain(2)).toBe(1);
+    // En las pistas de vídeo, el sonido no se alarga.
+    tl.tracks[0]!.kind = "video";
+    expect(audibleClipsAt(tl, 32, mediaMap).map((l) => l.clip.id)).toEqual(["a"]);
   });
 
   it("navigates edit points and expands links", () => {
