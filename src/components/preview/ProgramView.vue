@@ -236,7 +236,11 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
     opacity: Math.max(0, Math.min(1, opacity)),
     z: v.trackZ * 1000 + v.order * 2,
     filter: needsFilter ? `url(#${fid})` : undefined,
-    filterDef: needsFilter ? { id: fid, matrix: hasColor(color) ? matrixValues(colorMatrix(color)) : null, blur, rgb: rgbPx } : null,
+    // (Volteado, la exportación desplaza el rojo sobre la imagen ya volteada; aquí el
+    // filtro va antes del volteo, así que el desplazamiento cambia de sentido.)
+    filterDef: needsFilter ? { id: fid, matrix: hasColor(color) ? matrixValues(colorMatrix(color)) : null, blur, rgb: tr.flipH ? -rgbPx : rgbPx } : null,
+    stretch: [sx, sy],
+    drawnRotation: tr.rotation + rot,
     glows: glows.filter((g) => g.alpha > 0).map((g) => glowCss(g, fw, fh)),
     vignette: color.vignette,
     dip,
@@ -448,10 +452,10 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
             :id="l.filterDef!.id"
             :key="l.filterDef!.id"
             color-interpolation-filters="sRGB"
-            x="-20%"
-            y="-20%"
-            width="140%"
-            height="140%"
+            x="0"
+            y="0"
+            width="100%"
+            height="100%"
           >
             <feGaussianBlur v-if="l.filterDef!.blur[0] > 0 || l.filterDef!.blur[1] > 0" :stdDeviation="`${l.filterDef!.blur[0]} ${l.filterDef!.blur[1]}`" />
             <feColorMatrix v-if="l.filterDef!.matrix" type="matrix" :values="l.filterDef!.matrix" />
@@ -463,8 +467,9 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
               <feColorMatrix in="base" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="g" />
               <feColorMatrix in="base" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="sb" />
               <feOffset in="sb" :dx="l.filterDef!.rgb" dy="0" result="b" />
-              <feComposite in="r" in2="g" operator="arithmetic" k1="0" k2="1" k3="1" k4="0" result="rg" />
-              <feComposite in="rg" in2="b" operator="arithmetic" k1="0" k2="1" k3="1" k4="0" />
+              <!-- k1 = −1: los colores se suman (no se solapan) y la opacidad es la unión. -->
+              <feComposite in="r" in2="g" operator="arithmetic" k1="-1" k2="1" k3="1" k4="0" result="rg" />
+              <feComposite in="rg" in2="b" operator="arithmetic" k1="-1" k2="1" k3="1" k4="0" />
             </template>
           </filter>
           <clipPath v-for="l in layers.filter((x) => x.clipPoly)" :id="l.clipPoly!.id" :key="l.clipPoly!.id" clipPathUnits="objectBoundingBox">

@@ -55,9 +55,15 @@ async function applyToAll() {
     kind: f.tr.kind,
     frames: Math.max(2, Math.min(f.tr.frames, 2 * Math.min(left.duration, right.duration))),
   }));
-  // Una operación compuesta admite hasta 100 pasos.
+  const { left, right } = f.tr;
+  // Una operación compuesta admite hasta 100 pasos (con más cortes, varios pasos de deshacer).
   for (let i = 0; i < ops.length; i += 100) {
-    await tl.edit({ op: "batch", ops: ops.slice(i, i + 100), label: "Transición en todos los cortes" }, { select: false });
+    if (!(await tl.edit({ op: "batch", ops: ops.slice(i, i + 100), label: "Transición en todos los cortes" }, { select: false }))) break;
+  }
+  // La transición se vuelve a crear con otro id: se sigue mostrando la del mismo corte.
+  for (const t of tl.timeline.tracks) {
+    const again = t.transitions?.find((x) => x.left === left && x.right === right);
+    if (again) tl.selectedTransition = again.id;
   }
 }
 

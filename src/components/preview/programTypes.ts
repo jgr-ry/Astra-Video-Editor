@@ -46,6 +46,9 @@ export interface LayerView {
   filterDef: { id: string; matrix: string | null; blur: [number, number]; rgb: number } | null;
   /** Luces de la transición (fondos CSS, fusión «trama»), encima de la capa. */
   glows: string[];
+  /** Estirado y giro con los que se dibuja (con transiciones y animaciones). */
+  stretch: [number, number];
+  drawnRotation: number;
   vignette: number;
   dip: { color: number; alpha: number } | null;
   textUrl: string | null;

@@ -206,38 +206,43 @@ pub fn blur_rgba_xy(buf: &mut [u8], width: u32, height: u32, sigma_x: f64, sigma
 /// Separación de los canales de color: el rojo se desplaza `d` píxeles a la
 /// izquierda y el azul a la derecha. Se suman en premultiplicado, como los tres
 /// planos que compone el filtro SVG de la vista previa.
+/// La opacidad es la unión de las tres (`1 − ∏(1 − a)`), como al componer los
+/// tres planos con `feComposite` aritmético `k1 = −1, k2 = k3 = 1`: un píxel
+/// semitransparente sin desplazar no se vuelve opaco.
 pub fn rgb_split(buf: &mut [u8], width: u32, height: u32, d: f64) {
     let d = d.round() as i64;
     if d == 0 {
         return;
     }
-    let (w, h) = (width as i64, height as i64);
-    let src = buf.to_vec();
-    let at = |x: i64, y: i64, c: usize| -> (f32, f32) {
-        if x < 0 || x >= w {
-            return (0.0, 0.0);
-        }
-        let i = ((y * w + x) * 4) as usize;
-        let a = src[i + 3] as f32 / 255.0;
-        (src[i + c] as f32 / 255.0 * a, a)
-    };
-    for y in 0..h {
+    let w = width as i64;
+    // El desplazamiento es solo horizontal: cada fila se procesa por separado.
+    let _ = height;
+    parallel_rows(buf, width as usize * 4, |_, row| {
+        let src = row.to_vec();
+        let at = |x: i64, c: usize| -> (f32, f32) {
+            if x < 0 || x >= w {
+                return (0.0, 0.0);
+            }
+            let i = (x * 4) as usize;
+            let a = src[i + 3] as f32 / 255.0;
+            (src[i + c] as f32 / 255.0 * a, a)
+        };
         for x in 0..w {
-            let (r, ar) = at(x + d, y, 0);
-            let (g, ag) = at(x, y, 1);
-            let (b, ab) = at(x - d, y, 2);
-            let a = (ar + ag + ab).min(1.0);
-            let i = ((y * w + x) * 4) as usize;
+            let (r, ar) = at(x + d, 0);
+            let (g, ag) = at(x, 1);
+            let (b, ab) = at(x - d, 2);
+            let a = 1.0 - (1.0 - ar) * (1.0 - ag) * (1.0 - ab);
+            let i = (x * 4) as usize;
             if a <= 0.0 {
-                buf[i..i + 4].copy_from_slice(&[0, 0, 0, 0]);
+                row[i..i + 4].copy_from_slice(&[0, 0, 0, 0]);
                 continue;
             }
             for (c, v) in [r, g, b].into_iter().enumerate() {
-                buf[i + c] = ((v.min(1.0) / a).clamp(0.0, 1.0) * 255.0).round() as u8;
+                row[i + c] = ((v / a).clamp(0.0, 1.0) * 255.0).round() as u8;
             }
-            buf[i + 3] = (a * 255.0).round() as u8;
+            row[i + 3] = (a * 255.0).round() as u8;
         }
-    }
+    });
 }
 
 /// Suma una luz redonda (fusión «trama») al lienzo: `b + a·c·(1 − b)`, con la
@@ -489,6 +494,33 @@ mod tests {
         assert_eq!(at(1), [255, 0, 0], "el rojo, a la izquierda");
         assert_eq!(at(2), [0, 255, 0]);
         assert_eq!(at(3), [0, 0, 255], "el azul, a la derecha");
+        // Un blanco semitransparente uniforme no se vuelve opaco (como el filtro SVG:
+        // opacidad unión, y sobre negro se ve igual de claro).
+        let mut soft: Vec<u8> = (0..5).flat_map(|_| [255, 255, 255, 85]).collect();
+        rgb_split(&mut soft, 5, 1, 1.0);
+        let (c, a) = (soft[8] as f64, soft[11] as f64);
+        assert!(a < 255.0 && a > 85.0, "{a}");
+        assert!((c * a / 255.0 - 85.0).abs() < 2.0, "{c} {a}");
+    }
+
+    #[test]
+    fn large_blurs_use_boxes_and_still_look_gaussian() {
+        // Desviación 20: la media y el pico de un punto difuminado, como la gaussiana.
+        let (w, h) = (161usize, 1usize);
+        let mut a = vec![0.0f32; w];
+        a[80] = 1.0;
+        super::super::text::blur_mask_xy(&mut a, w, h, 20.0, 0.0);
+        let sum: f32 = a.iter().sum();
+        assert!((sum - 1.0).abs() < 0.01, "conserva la energía: {sum}");
+        let peak = 1.0 / (20.0 * (2.0 * std::f32::consts::PI).sqrt());
+        assert!((a[80] - peak).abs() / peak < 0.12, "pico {} frente a {peak}", a[80]);
+        assert!(a[80 + 40] < a[80] * 0.2 && a[80 + 40] > 0.0, "a 2σ ya es poco");
+        // En el borde de una imagen opaca la opacidad queda a la mitad, como con la
+        // gaussiana (lo que una pasada saca fuera vuelve en las siguientes).
+        let mut a = vec![1.0f32; 200];
+        super::super::text::blur_mask_xy(&mut a, 200, 1, 20.0, 0.0);
+        assert!((a[199] - 0.5).abs() < 0.03 && (a[0] - 0.5).abs() < 0.03, "borde {} {}", a[0], a[199]);
+        assert!((a[100] - 1.0).abs() < 0.01);
     }
 
     #[test]
