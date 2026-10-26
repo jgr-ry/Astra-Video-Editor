@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { animate, layoutPresets, DEFAULT_FILL, fillCss, fillT, revealProgress, revealRects, applyChroma, blendChannel, chromaParams, DEFAULT_CHROMA, BLINDS, evalKeys, transformAt, upsertKey, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame } from "./look";
+import { animate, BARS, TRANSITION_GROUPS, layoutPresets, DEFAULT_FILL, fillCss, fillT, revealProgress, revealRects, applyChroma, blendChannel, chromaParams, DEFAULT_CHROMA, BLINDS, evalKeys, transformAt, upsertKey, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame } from "./look";
 
 const apply = (m: number[][], rgb: [number, number, number]) => [0, 1, 2].map((i) => m[i]![0]! * rgb[0] + m[i]![1]! * rgb[1] + m[i]![2]! * rgb[2] + m[i]![4]!);
 
@@ -42,8 +42,11 @@ describe("animaciones y transiciones", () => {
     expect(transitionFrame("wipeRight", 0.25).inRect).toEqual([0, 0, 0.25, 1]);
   });
 
-  it("el catálogo incluye las 32 transiciones del núcleo, sin repetir", () => {
-    expect(new Set(TRANSITIONS.map((t) => t.kind)).size).toBe(32);
+  it("el catálogo incluye las 49 transiciones del núcleo, sin repetir", () => {
+    expect(TRANSITIONS).toHaveLength(49);
+    // Todos los grupos están en el orden de los catálogos.
+    expect(TRANSITIONS.every((t) => TRANSITION_GROUPS.includes(t.group))).toBe(true);
+    expect(new Set(TRANSITIONS.map((t) => t.kind)).size).toBe(49);
   });
 
   it("cada transición empieza en el saliente y termina en el entrante", () => {
@@ -67,7 +70,47 @@ describe("animaciones y transiciones", () => {
       const b = transitionFrame(kind, 1);
       expect([b.inOpacity, b.inOffset.map(z), b.inScale, z(b.inRotation), b.inBlur], kind).toEqual([1, [0, 0], 1, 0, 0]);
       expect(grid.every(([x, y]) => visible(b, x, y)), kind).toBe(true);
+      // Sin efectos en los extremos.
+      expect([a.outStretch, a.outMotionBlur.map(z), z(a.outRgbSplit)], kind).toEqual([[1, 1], [0, 0], 0]);
+      expect([b.inStretch, b.inMotionBlur.map(z), z(b.inRgbSplit)], kind).toEqual([[1, 1], [0, 0], 0]);
+      expect([...a.glows, ...b.glows].every((g) => g.alpha === 0), kind).toBe(true);
     }
+  });
+
+  it("transiciones al estilo CapCut: mismos valores de referencia que el núcleo", () => {
+    // Los mismos casos están en capcut_style_transitions_match_shared_reference_values (style.rs).
+    const sw = transitionFrame("swipeLeft", 0.5);
+    expect(sw.outOffset).toEqual([-0.5, 0]);
+    expect(sw.inOffset).toEqual([0.5, 0]);
+    expect(sw.outMotionBlur[0]).toBeCloseTo(0.1, 9);
+    const gl = transitionFrame("glitch", 0.3);
+    expect(gl.inOffset[0]).toBeCloseTo(-0.01701787453598047, 9);
+    expect(gl.inOffset[1]).toBeCloseTo(0.0001256461140015889, 9);
+    expect(gl.inStretch[0]).toBeCloseTo(0.9934188396602036, 9);
+    expect(gl.inRgbSplit).toBeCloseTo(0.015, 9);
+    expect([gl.outOpacity, gl.inOpacity]).toEqual([1, 0]);
+    const sh = transitionFrame("shake", 0.4);
+    expect(sh.outOffset[0]).toBeCloseTo(0.02526133823288354, 9);
+    expect(sh.outOffset[1]).toBeCloseTo(0.021352394385651008, 9);
+    expect(sh.outRotation).toBeCloseTo(-0.014935092467102, 9);
+    expect(transitionFrame("bounceUp", 0.5).inOffset[1]).toBeCloseTo(-0.08769749999999998, 9);
+    const fl = transitionFrame("flipV", 0.25);
+    expect(fl.outStretch[0]).toBe(1);
+    expect(fl.outStretch[1]).toBeCloseTo(Math.SQRT1_2, 9);
+    expect(fl.outScale).toBeCloseTo(0.925, 9);
+    const ll = transitionFrame("lightLeak", 0.25).glows;
+    expect(ll).toHaveLength(2);
+    expect(ll[0]!.alpha).toBeCloseTo(0.675, 9);
+    expect(ll[0]!.cx).toBeCloseTo(0.15, 9);
+    expect(ll[1]!.cx).toBeCloseTo(0.9, 9);
+    const bars = transitionFrame("bars", 0.5).inPolys!;
+    expect(bars).toHaveLength(BARS);
+    const io = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+    expect(bars[0]![2]![1]).toBeCloseTo(io(0.5 / 0.7), 9);
+    expect(bars[1]![0]![1]).toBeCloseTo(1 - io(0.44 / 0.7), 9);
+    const pz = transitionFrame("punchZoom", 0.75);
+    expect(pz.inScale).toBeCloseTo(1.25 - 0.25 * 0.875, 9);
+    expect(pz.outScale).toBeCloseTo(1.25, 9);
   });
 
   it("transiciones nuevas: mismos valores de referencia que el núcleo", () => {

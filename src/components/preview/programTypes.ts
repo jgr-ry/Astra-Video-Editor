@@ -42,7 +42,10 @@ export interface LayerView {
   opacity: number;
   z: number;
   filter: string | undefined;
-  filterDef: { id: string; matrix: string | null; blur: number } | null;
+  /** Filtro SVG: desenfoque (horizontal y vertical, px), matriz de color y separación de colores (px). */
+  filterDef: { id: string; matrix: string | null; blur: [number, number]; rgb: number } | null;
+  /** Luces de la transición (fondos CSS, fusión «trama»), encima de la capa. */
+  glows: string[];
   vignette: number;
   dip: { color: number; alpha: number } | null;
   textUrl: string | null;

@@ -313,7 +313,24 @@ export type TransitionKind =
   | "doorsOpenV"
   | "boxIn"
   | "wipeDiagonal"
-  | "flash";
+  | "flash"
+  | "swipeLeft"
+  | "swipeRight"
+  | "swipeUp"
+  | "swipeDown"
+  | "glitch"
+  | "rgbSplit"
+  | "shake"
+  | "lightLeak"
+  | "filmBurn"
+  | "bounceUp"
+  | "bounceLeft"
+  | "stretch"
+  | "flipH"
+  | "flipV"
+  | "zoomSpin"
+  | "bars"
+  | "punchZoom";
 
 export interface Transition {
   id: Uuid;

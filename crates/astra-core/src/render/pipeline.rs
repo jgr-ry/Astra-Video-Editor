@@ -487,8 +487,7 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
     // ¿Alguna de sus transiciones la desenfoca? Entonces hay que guardar la imagen sin acabar.
     let blurs = |w: Option<crate::render::plan::TransitionWindow>| {
         w.is_some_and(|w| {
-            let t = transition_frame(w.kind, 0.5, 1.0);
-            t.out_blur > 0.0 || t.in_blur > 0.0
+            transition_frame(w.kind, 0.5, 1.0).processes_image()
         })
     };
     let keep_pre = blurs(seg.tr_in) || blurs(seg.tr_out);
@@ -600,6 +599,11 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
     let (mut dx, mut dy, mut k) = (st.dx, st.dy, st.scale);
     let mut rot = 0.0;
     let (mut blur_out, mut blur_in) = (0.0, 0.0);
+    // Estirado, desenfoque de movimiento y separación de colores de las transiciones.
+    let (mut sx, mut sy) = (1.0, 1.0);
+    let (mut mbx, mut mby) = (0.0f64, 0.0f64);
+    let mut rgb = 0.0;
+    let mut glows = Vec::new();
     let mut clip = None;
     let mut circle = None;
     let mut polys = None;
@@ -612,6 +616,11 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
         k *= t.out_scale;
         rot += t.out_rotation;
         blur_out = t.out_blur;
+        sx *= t.out_stretch.0;
+        sy *= t.out_stretch.1;
+        mbx = mbx.hypot(t.out_motion_blur.0);
+        mby = mby.hypot(t.out_motion_blur.1);
+        rgb += t.out_rgb_split;
         dip = t.dip;
     }
     if let Some(p) = s.tr_in.and_then(|w| w.progress(f).map(|p| (w.kind, p))) {
@@ -622,6 +631,12 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
         k *= t.in_scale;
         rot += t.in_rotation;
         blur_in = t.in_blur;
+        sx *= t.in_stretch.0;
+        sy *= t.in_stretch.1;
+        mbx = mbx.hypot(t.in_motion_blur.0);
+        mby = mby.hypot(t.in_motion_blur.1);
+        rgb += t.in_rgb_split;
+        glows = t.glows;
         let (x0, y0, x1, y1) = t.in_rect;
         if (x0, y0, x1, y1) != (0.0, 0.0, 1.0, 1.0) {
             clip = Some((x0 * cw, y0 * ch, x1 * cw, y1 * ch));
@@ -638,8 +653,8 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
     let placement = Placement {
         cx: cw / 2.0 + (tf.x + dx) * cw,
         cy: ch / 2.0 + (tf.y + dy) * ch,
-        w: layer.base.0 * scale,
-        h: layer.base.1 * scale,
+        w: layer.base.0 * scale * sx,
+        h: layer.base.1 * scale * sy,
         rotation: tf.rotation + rot,
         opacity,
         clip,
@@ -649,16 +664,21 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
     };
     // Desenfoque de la transición, en píxeles de la capa decodificada (como el estático).
     let tr_blur = (blur_out * blur_out + blur_in * blur_in).sqrt();
-    let sigma = tr_blur * ch * layer.dscale;
+    let (sigma_x, sigma_y) = (tr_blur.hypot(mbx) * ch * layer.dscale, tr_blur.hypot(mby) * ch * layer.dscale);
+    let sigma = sigma_x.max(sigma_y);
+    // Separación de colores en píxeles de la capa decodificada (del ancho del cuadro).
+    let rgb_px = rgb * cw * layer.dscale;
+    let effects = sigma >= 0.3 || rgb_px.abs() >= 0.5;
     let (w, h) = (layer.w, layer.h);
     let local_frame = (f - layer.seg.clip_start) as f64;
     let ActiveLayer { source, chroma, lut, post_blur, matrix, vignette, mask, crop, reveal, scratch, reveal_buf, .. } = layer;
     // Aparición progresiva del texto: solo las zonas de los caracteres que ya se ven.
     let rects = reveal.as_ref().and_then(|(r, units)| r.progress(local_frame).map(|p| crate::timeline::style::reveal_rects(units, r.kind, p)));
     // Orden de acabado (igual que la vista previa): clave → LUT → color → desenfoque de la
-    // transición → viñeta → máscara → recorte.
+    // transición → separación de colores → viñeta → máscara → recorte.
     let finish = |buf: &mut Vec<u8>| {
-        layer::blur_rgba(buf, w, h, sigma);
+        layer::blur_rgba_xy(buf, w, h, sigma_x, sigma_y);
+        layer::rgb_split(buf, w, h, rgb_px);
         layer::apply_vignette(buf, w, h, *vignette);
         layer::apply_mask(buf, w, h, mask);
         layer::apply_crop(buf, w, h, crop);
@@ -667,7 +687,7 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
         match source {
             LayerSource::Still { px, pre } => {
                 let src: &[u8] = match pre {
-                    Some(pre) if sigma >= 0.3 => {
+                    Some(pre) if effects => {
                         scratch.clear();
                         scratch.extend_from_slice(pre);
                         finish(scratch);
@@ -684,7 +704,7 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
             }
             LayerSource::Stream(stream) => {
                 let px = stream.next(cancel)?;
-                if chroma.is_some() || lut.is_some() || matrix.is_some() || *vignette > 0.0 || !mask.is_none() || !crop.is_none() || sigma >= 0.3 {
+                if chroma.is_some() || lut.is_some() || matrix.is_some() || *vignette > 0.0 || !mask.is_none() || !crop.is_none() || effects {
                     scratch.clear();
                     scratch.extend_from_slice(px);
                     if let Some(k) = chroma {
@@ -712,6 +732,9 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
     }
     if let Some((color, alpha)) = dip {
         layer::fill(canvas, color, alpha);
+    }
+    for g in &glows {
+        layer::glow(canvas, g);
     }
     Ok(())
 }

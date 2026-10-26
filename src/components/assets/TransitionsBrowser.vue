@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { Plus } from "@lucide/vue";
-import { TRANSITIONS } from "@/lib/look";
+import { TRANSITION_GROUPS, TRANSITIONS } from "@/lib/look";
 import { clipEnd } from "@/lib/timeline";
 import type { TransitionKind } from "@/lib/types";
 import { useTimeline } from "@/stores/timeline";
@@ -10,7 +10,7 @@ import { startDrag } from "@/components/library/useMediaDrag";
 import TransitionThumb from "./TransitionThumb.vue";
 
 const tl = useTimeline();
-const groups = computed(() => [...new Set(TRANSITIONS.map((t) => t.group))]);
+const groups = computed(() => TRANSITION_GROUPS.filter((g) => TRANSITIONS.some((t) => t.group === g)));
 
 /** Corte más cercano al cabezal (en la pista del clip seleccionado, o en cualquiera de vídeo). */
 function nearestCut() {

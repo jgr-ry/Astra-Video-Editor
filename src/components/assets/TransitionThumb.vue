@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
-import { polygonsPath, transitionFrame } from "@/lib/look";
+import { glowCss, polygonsPath, transitionFrame, type TransitionFrame } from "@/lib/look";
 import type { TransitionKind } from "@/lib/types";
 
 // Miniatura animada de una transición: dos planos (A → B) que se mezclan con
@@ -9,7 +9,11 @@ import type { TransitionKind } from "@/lib/types";
 
 const props = defineProps<{ kind: TransitionKind }>();
 const uid = `tt-${Math.random().toString(36).slice(2, 9)}`;
-const p = ref(0.5);
+/** Instante que se muestra en reposo: el centro, salvo donde el centro no dice nada
+ *  (un volteo está de canto, un corte seco ya ha cambiado de plano…). */
+const REST: Partial<Record<TransitionKind, number>> = { flipH: 0.3, flipV: 0.3, glitch: 0.42, stretch: 0.4, punchZoom: 0.4, shake: 0.4 };
+const rest = () => REST[props.kind] ?? 0.5;
+const p = ref(rest());
 let raf = 0;
 let t0 = 0;
 
@@ -28,22 +32,40 @@ function start() {
 
 function stop() {
   cancelAnimationFrame(raf);
-  p.value = 0.5;
+  p.value = rest();
 }
 
 onBeforeUnmount(() => cancelAnimationFrame(raf));
 
 // La miniatura es 16:10; el desenfoque se expresa en fracción de su altura (~70 px).
 const H = 70;
+const W = 112;
 const f = computed(() => transitionFrame(props.kind, p.value, 16 / 10));
+
+/** Filtro CSS aproximado de un lado (la miniatura no necesita la exactitud del monitor). */
+function cssFilter(blur: number, motion: [number, number], rgb: number): string | undefined {
+  const parts: string[] = [];
+  const b = Math.hypot(blur, Math.max(motion[0], motion[1]) * 0.6) * H;
+  if (b > 0.05) parts.push(`blur(${b}px)`);
+  if (rgb > 0) parts.push(`drop-shadow(${-rgb * W}px 0 rgba(255, 0, 0, 0.7)) drop-shadow(${rgb * W}px 0 rgba(0, 255, 255, 0.7))`);
+  return parts.length ? parts.join(" ") : undefined;
+}
+const side = (t: TransitionFrame, which: "out" | "in") => {
+  const o = which === "out";
+  const off = o ? t.outOffset : t.inOffset;
+  const st = o ? t.outStretch : t.inStretch;
+  const sc = o ? t.outScale : t.inScale;
+  return `translate(${off[0] * 100}%, ${off[1] * 100}%) rotate(${o ? t.outRotation : t.inRotation}deg) scale(${sc * st[0]}, ${sc * st[1]})`;
+};
 const out = computed(() => {
   const t = f.value;
   return {
     opacity: t.outOpacity,
-    transform: `translate(${t.outOffset[0] * 100}%, ${t.outOffset[1] * 100}%) rotate(${t.outRotation}deg) scale(${t.outScale})`,
-    filter: t.outBlur > 0 ? `blur(${t.outBlur * H}px)` : undefined,
+    transform: side(t, "out"),
+    filter: cssFilter(t.outBlur, t.outMotionBlur, t.outRgbSplit),
   };
 });
+const glows = computed(() => f.value.glows.filter((g) => g.alpha > 0).map((g) => glowCss(g, W, H)));
 const inn = computed(() => {
   const t = f.value;
   const [x0, y0, x1, y1] = t.inRect;
@@ -52,8 +74,8 @@ const inn = computed(() => {
   if (t.inPolys) clipPath = `url(#${uid})`;
   return {
     opacity: t.inOpacity,
-    transform: `translate(${t.inOffset[0] * 100}%, ${t.inOffset[1] * 100}%) rotate(${t.inRotation}deg) scale(${t.inScale})`,
-    filter: t.inBlur > 0 ? `blur(${t.inBlur * H}px)` : undefined,
+    transform: side(t, "in"),
+    filter: cssFilter(t.inBlur, t.inMotionBlur, t.inRgbSplit),
     clipPath,
   };
 });
@@ -70,6 +92,7 @@ const flash = computed(() => (f.value.flash ? { background: f.value.flash[0] ? "
       <span class="plane b" :style="{ opacity: inn.opacity, transform: inn.transform, filter: inn.filter }"><span class="hill" /></span>
     </span>
     <span v-if="flash" class="dip" :style="flash" />
+    <span v-for="(g, i) in glows" :key="i" class="dip" :style="{ background: g, mixBlendMode: 'screen' }" />
     <svg v-if="polyPath" class="defs" width="0" height="0" aria-hidden="true">
       <clipPath :id="uid" clipPathUnits="objectBoundingBox"><path :d="polyPath" /></clipPath>
     </svg>

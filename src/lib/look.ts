@@ -513,7 +513,54 @@ export interface TransitionFrame {
   dip: [number, number] | null;
   /** Destello sobre el entrante: [color 0–1, opacidad]. */
   flash: [number, number] | null;
+  /** Escala añadida en horizontal y en vertical (estirar, aplastar, voltear). */
+  outStretch: [number, number];
+  inStretch: [number, number];
+  /** Desenfoque de movimiento en horizontal y en vertical (fracción de la altura). */
+  outMotionBlur: [number, number];
+  inMotionBlur: [number, number];
+  /** Separación de colores (rojo a la izquierda, azul a la derecha), en fracción del ancho. */
+  outRgbSplit: number;
+  inRgbSplit: number;
+  /** Luces sumadas encima (fusión «trama»), sobre el entrante. */
+  glows: Glow[];
 }
+
+/** Mancha de luz redonda (igual que `Glow` en timeline/style.rs). */
+export interface Glow {
+  /** Color (0–1). */
+  color: [number, number, number];
+  alpha: number;
+  /** Centro en fracciones del cuadro y radio en fracción de su altura. */
+  cx: number;
+  cy: number;
+  radius: number;
+}
+
+/** Fondo CSS de una luz en un cuadro de `fw`×`fh` px (degradado lineal del color a transparente). */
+export function glowCss(g: Glow, fw: number, fh: number): string {
+  const [r, gg, b] = g.color.map((c) => Math.round(c * 255));
+  return `radial-gradient(circle ${g.radius * fh}px at ${g.cx * fw}px ${g.cy * fh}px, rgba(${r}, ${gg}, ${b}, ${g.alpha}) 0, rgba(${r}, ${gg}, ${b}, 0) ${g.radius * fh}px)`;
+}
+
+/** Algún lado necesita procesar la imagen (desenfoques o separación de colores). */
+export const processesImage = (t: TransitionFrame) =>
+  t.outBlur > 0 || t.inBlur > 0 || t.outMotionBlur.some((v) => v !== 0) || t.inMotionBlur.some((v) => v !== 0) || t.outRgbSplit !== 0 || t.inRgbSplit !== 0;
+
+/** Rebote al llegar (igual que `ease_out_back`). */
+const easeOutBack = (t: number) => {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  const c1 = 1.70158;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+};
+
+/** Temblor determinista (igual que `jitter`). */
+const jitter = (p: number, seed: number) => clamp(Math.sin(p * 97 + seed) * Math.cos(p * 41 + seed * 1.7), -1, 1);
+
+/** Número de barras de la transición «Barras». */
+export const BARS = 6;
 
 const easeInOut = (t: number) => {
   const x = clamp(t, 0, 1);
@@ -547,9 +594,18 @@ export function transitionFrame(kind: TransitionKind, progress: number, aspect =
     inPolys: null,
     dip: null,
     flash: null,
+    outStretch: [1, 1],
+    inStretch: [1, 1],
+    outMotionBlur: [0, 0],
+    inMotionBlur: [0, 0],
+    outRgbSplit: 0,
+    inRgbSplit: 0,
+    glows: [],
   };
   const e = easeOut(p);
   const io = easeInOut(p);
+  const env = 1 - Math.abs(2 * p - 1);
+  const cut = p >= 0.5 ? 1 : 0;
   switch (kind) {
     case "dissolve":
       f.inOpacity = p;
@@ -690,6 +746,125 @@ export function transitionFrame(kind: TransitionKind, progress: number, aspect =
       f.inOpacity = smoothstep(0.45, 0.55, p);
       f.flash = [1, Math.max(0, 1 - Math.abs(2 * p - 1))];
       break;
+    case "swipeLeft":
+    case "swipeRight":
+    case "swipeUp":
+    case "swipeDown": {
+      const mb = 0.1 * 4 * p * (1 - p);
+      const [dir, blur]: [[number, number], [number, number]] =
+        kind === "swipeLeft" ? [[-1, 0], [mb, 0]] : kind === "swipeRight" ? [[1, 0], [mb, 0]] : kind === "swipeUp" ? [[0, -1], [0, mb]] : [[0, 1], [0, mb]];
+      f.outOffset = [dir[0] * io + 0, dir[1] * io + 0];
+      f.inOffset = [-dir[0] * (1 - io) + 0, -dir[1] * (1 - io) + 0];
+      f.outMotionBlur = blur;
+      f.inMotionBlur = [...blur];
+      break;
+    }
+    case "glitch": {
+      const off: [number, number] = [0.04 * env * jitter(p, 0), 0.015 * env * jitter(p, 2.3)];
+      const stretch: [number, number] = [1 + 0.06 * env * jitter(p, 5.1), 1];
+      f.outOffset = off;
+      f.inOffset = [...off];
+      f.outStretch = stretch;
+      f.inStretch = [...stretch];
+      f.outRgbSplit = 0.025 * env;
+      f.inRgbSplit = 0.025 * env;
+      f.outOpacity = 1 - cut;
+      f.inOpacity = cut;
+      break;
+    }
+    case "rgbSplit":
+      f.inOpacity = smoothstep(0.3, 0.7, p);
+      f.outRgbSplit = 0.03 * env;
+      f.inRgbSplit = 0.03 * env;
+      f.outScale = 1 + 0.06 * env;
+      f.inScale = 1 + 0.06 * env;
+      break;
+    case "shake": {
+      const off: [number, number] = [0.05 * env * jitter(p, 1), 0.035 * env * jitter(p, 3.7)];
+      const rot = 3 * env * jitter(p, 7.9);
+      f.outOffset = off;
+      f.inOffset = [...off];
+      f.outRotation = rot;
+      f.inRotation = rot;
+      f.outScale = 1 + 0.08 * env;
+      f.inScale = 1 + 0.08 * env;
+      f.outBlur = 0.006 * env;
+      f.inBlur = 0.006 * env;
+      f.inOpacity = smoothstep(0.45, 0.55, p);
+      break;
+    }
+    case "lightLeak": {
+      const a = 4 * p * (1 - p);
+      f.inOpacity = smoothstep(0.25, 0.75, p);
+      f.glows = [
+        { color: [1, 0.55, 0.2], alpha: 0.9 * a, cx: -0.2 + 1.4 * p, cy: 0.3, radius: 0.9 },
+        { color: [1, 0.85, 0.45], alpha: 0.8 * a, cx: 1.2 - 1.2 * p, cy: 0.75, radius: 0.7 },
+      ];
+      break;
+    }
+    case "filmBurn":
+      f.inOpacity = smoothstep(0.45, 0.55, p);
+      f.glows = [
+        { color: [1, 0.45, 0.1], alpha: Math.min(1, 2 * env), cx: 0.1, cy: 0.9, radius: 0.3 + 1.8 * env },
+        { color: [1, 0.95, 0.8], alpha: env * env, cx: 0.1, cy: 0.9, radius: 0.2 + 1.2 * env },
+      ];
+      break;
+    case "bounceUp":
+      f.inOffset = [0, 1 - easeOutBack(p)];
+      break;
+    case "bounceLeft":
+      f.inOffset = [1 - easeOutBack(p), 0];
+      break;
+    case "stretch":
+      f.outStretch = [1 + 2 * io, 1];
+      f.outOpacity = 1 - smoothstep(0.3, 0.6, p);
+      f.inStretch = [3 - 2 * io, 1];
+      f.inOpacity = smoothstep(0.35, 0.7, p);
+      f.outMotionBlur = [0.04 * env, 0];
+      f.inMotionBlur = [0.04 * env, 0];
+      break;
+    case "flipH":
+    case "flipV": {
+      const c = Math.abs(Math.cos(Math.PI * p));
+      const squash: [number, number] = kind === "flipH" ? [c, 1] : [1, c];
+      f.outStretch = squash;
+      f.inStretch = [...squash];
+      f.outScale = 1 - 0.15 * env;
+      f.inScale = 1 - 0.15 * env;
+      f.outOpacity = 1 - cut;
+      f.inOpacity = cut;
+      break;
+    }
+    case "zoomSpin":
+      f.outScale = 1 + 0.8 * io;
+      f.outRotation = 120 * io;
+      f.outBlur = 0.02 * env;
+      f.outOpacity = 1 - smoothstep(0.4, 0.6, p);
+      f.inScale = 1.8 - 0.8 * io;
+      f.inRotation = -120 * (1 - io) + 0;
+      f.inBlur = 0.02 * env;
+      f.inOpacity = smoothstep(0.4, 0.6, p);
+      break;
+    case "bars": {
+      const polys: Polygon[] = [];
+      for (let i = 0; i < BARS; i++) {
+        const t = easeInOut((p - i * 0.06) / 0.7);
+        if (t <= 0) continue;
+        const [x0, x1] = [i / BARS, (i + 1) / BARS];
+        const [y0, y1] = i % 2 === 0 ? [0, t] : [1 - t, 1];
+        polys.push([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+      }
+      f.inPolys = polys;
+      break;
+    }
+    case "punchZoom":
+      f.outScale = 1 + 0.25 * smoothstep(0, 0.5, p);
+      f.inScale = 1.25 - 0.25 * Math.max(0, easeOut((p - 0.5) * 2)) * cut;
+      f.outBlur = 0.012 * env;
+      f.inBlur = 0.012 * env;
+      f.outOpacity = 1 - cut;
+      f.inOpacity = cut;
+      break;
   }
   return f;
 }
@@ -729,6 +904,7 @@ export const TRANSITIONS: Array<{ kind: TransitionKind; label: string; group: st
   { kind: "clockWipe", label: "Reloj", group: "Cortinillas" },
   { kind: "blindsH", label: "Persianas horizontales", group: "Cortinillas" },
   { kind: "blindsV", label: "Persianas verticales", group: "Cortinillas" },
+  { kind: "bars", label: "Barras", group: "Cortinillas" },
   { kind: "iris", label: "Iris", group: "Formas" },
   { kind: "diamond", label: "Rombo", group: "Formas" },
   { kind: "boxIn", label: "Caja", group: "Formas" },
@@ -748,7 +924,26 @@ export const TRANSITIONS: Array<{ kind: TransitionKind; label: string; group: st
   { kind: "zoomOut", label: "Alejar", group: "Zoom y giro" },
   { kind: "crossZoom", label: "Zoom cruzado", group: "Zoom y giro" },
   { kind: "spin", label: "Giro", group: "Zoom y giro" },
+  { kind: "zoomSpin", label: "Zoom con giro", group: "Zoom y giro" },
+  { kind: "punchZoom", label: "Zoom de impacto", group: "Zoom y giro" },
+  { kind: "swipeLeft", label: "Barrido a la izquierda", group: "Dinámicas" },
+  { kind: "swipeRight", label: "Barrido a la derecha", group: "Dinámicas" },
+  { kind: "swipeUp", label: "Barrido hacia arriba", group: "Dinámicas" },
+  { kind: "swipeDown", label: "Barrido hacia abajo", group: "Dinámicas" },
+  { kind: "bounceUp", label: "Rebote desde abajo", group: "Dinámicas" },
+  { kind: "bounceLeft", label: "Rebote lateral", group: "Dinámicas" },
+  { kind: "stretch", label: "Estirar", group: "Dinámicas" },
+  { kind: "flipH", label: "Voltear", group: "Dinámicas" },
+  { kind: "flipV", label: "Voltear en vertical", group: "Dinámicas" },
+  { kind: "glitch", label: "Fallo digital", group: "Efectos" },
+  { kind: "rgbSplit", label: "Aberración cromática", group: "Efectos" },
+  { kind: "shake", label: "Sacudida", group: "Efectos" },
+  { kind: "lightLeak", label: "Fuga de luz", group: "Efectos" },
+  { kind: "filmBurn", label: "Quemado de película", group: "Efectos" },
 ];
+
+/** Orden de los grupos en los catálogos: primero las dinámicas, como en los editores de móvil. */
+export const TRANSITION_GROUPS = ["Dinámicas", "Efectos", "Zoom y giro", "Fundidos", "Movimiento", "Cortinillas", "Formas"];
 
 export const transitionLabel = (k: TransitionKind) => TRANSITIONS.find((t) => t.kind === k)?.label ?? k;
 

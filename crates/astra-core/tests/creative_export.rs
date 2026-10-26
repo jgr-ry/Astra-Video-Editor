@@ -442,3 +442,47 @@ fn audio_crossfades_mix_both_clips_with_constant_power() {
     assert!((ratio(hi(1.23, 1.27), full_hi) - (std::f64::consts::PI / 8.0).cos()).abs() < 0.06, "{}", ratio(hi(1.23, 1.27), full_hi));
     assert!((ratio(lo(1.20, 1.30), full_lo) - (std::f64::consts::PI / 8.0).sin()).abs() < 0.08, "{}", ratio(lo(1.20, 1.30), full_lo));
 }
+
+#[test]
+fn capcut_style_transitions_are_exported_like_the_preview() {
+    let (env, ids) = setup(&["red_2s.mp4", "blue_2s.mp4", "greenscreen_2s.mp4"]);
+    let a = add(&env, ids[0], 0, Some(30), None);
+    let b = add(&env, ids[1], 30, Some(30), Some(500_000));
+    let c = add(&env, ids[0], 60, Some(30), Some(500_000));
+    let d = add(&env, ids[1], 90, Some(30), Some(500_000));
+    let tr = |l, r, kind| env.editor.timeline_edit(TimelineOp::AddTransition { left_clip_id: l, right_clip_id: r, kind, frames: 20 }).unwrap();
+    tr(a, b, TransitionKind::SwipeLeft);
+    tr(b, c, TransitionKind::LightLeak);
+    tr(c, d, TransitionKind::FlipH);
+    let out = export(&env, ExportFormat::Mp4H264);
+    // Barrido al 52,5 %: el rojo sale por la izquierda y el corte, en x ≈ 137, está
+    // desenfocado solo en horizontal (los dos colores mezclados en el borde).
+    let f = frame(&out, 30);
+    assert!(near(px(&f, 40, 90), RED, 16), "{:?}", px(&f, 40, 90));
+    assert!(near(px(&f, 280, 90), BLUE, 16), "{:?}", px(&f, 280, 90));
+    // (Cada clip se desenfoca por separado, como en la vista previa: en el borde los
+    // dos quedan medio transparentes sobre el fondo negro.)
+    let edge = px(&f, 137, 90);
+    assert!(edge[0] > 40 && edge[2] > 40 && edge[0] < 180 && edge[2] < 180, "borde mezclado {edge:?}");
+    assert!(near(px(&f, 137, 10), edge, 12), "igual arriba que en medio: el desenfoque no es vertical");
+    // Fuga de luz: una mancha cálida (mucho verde y rojo) sobre la mezcla de azul y rojo.
+    let f = frame(&out, 60);
+    let lit = px(&f, 171, 54);
+    assert!(lit[1] > 120 && lit[0] > 200, "luz {lit:?}");
+    // Volteo al 22,5 %: el rojo, aplastado en horizontal, deja negro a los lados.
+    let f = frame(&out, 84);
+    assert!(near(px(&f, 10, 90), [0, 0, 0], 16), "{:?}", px(&f, 10, 90));
+    assert!(near(px(&f, 160, 90), RED, 16), "{:?}", px(&f, 160, 90));
+
+    // Separación de colores: en el centro del fundido entre dos clips de pantalla verde con
+    // un recuadro blanco, el rojo se va a la izquierda del recuadro y el azul a la derecha.
+    let (env, ids) = setup(&["greenscreen_2s.mp4"]);
+    let a = add(&env, ids[0], 0, Some(30), None);
+    let b = add(&env, ids[0], 30, Some(30), Some(500_000));
+    env.editor.timeline_edit(TimelineOp::AddTransition { left_clip_id: a, right_clip_id: b, kind: TransitionKind::RgbSplit, frames: 20 }).unwrap();
+    let f = frame(&export(&env, ExportFormat::Mp4H264), 30);
+    let left = px(&f, 113, 90);
+    let right = px(&f, 207, 90);
+    assert!(left[0] > 200 && left[1] > 200 && left[2] < 60, "amarillo a la izquierda {left:?}");
+    assert!(right[0] < 60 && right[1] > 200 && right[2] > 200, "cian a la derecha {right:?}");
+}

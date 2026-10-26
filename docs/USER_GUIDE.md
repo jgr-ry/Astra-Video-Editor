@@ -69,9 +69,17 @@ En la parte superior izquierda, junto a **Medios**, hay tres pestañas más:
   (con un botón para intercambiarlos) y el ángulo del degradado lineal. Como cualquier capa,
   admite posición, escala, opacidad, recorte, máscaras, fusión y fotogramas clave: con un
   fondo recortado tienes una barra de color para un rótulo.
-- **Transiciones**: arrastra una sobre el corte entre dos clips. Hay 32: fundidos, cortinillas,
-  formas, movimiento, zoom y giro. Pasa el ratón por encima de una para verla en movimiento.
-  Para cambiar su tipo o su duración, selecciónala (el distintivo sobre el corte) y usa el inspector.
+- **Transiciones**: arrastra una sobre el corte entre dos clips. Hay 49, en grupos:
+  - **Dinámicas**: barridos con desenfoque de movimiento en las cuatro direcciones, rebotes,
+    estirar y voltear (en horizontal o en vertical);
+  - **Efectos**: fallo digital, aberración cromática (separación de colores), sacudida de
+    cámara, fuga de luz y quemado de película;
+  - **Zoom y giro**, **Fundidos**, **Movimiento**, **Cortinillas** y **Formas**.
+
+  Pasa el ratón por encima de una para verla en movimiento. Para cambiar su tipo o su
+  duración, selecciónala (el distintivo sobre el corte) y usa el inspector; **Aplicar a
+  todos los cortes** pone la misma transición, con la misma duración, en todos los cortes
+  de las pistas de vídeo (se deshace en un paso).
 - **Efectos**: arrastra un filtro sobre un clip para aplicarlo (o selecciona el clip y haz clic).
   En **Composición** están la imagen en imagen (el clip pequeño en una esquina, con el mismo
   margen por los cuatro lados), la pantalla dividida (mitad izquierda o derecha, recortando

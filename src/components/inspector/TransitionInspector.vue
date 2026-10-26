@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { Trash2 } from "@lucide/vue";
-import { TRANSITIONS } from "@/lib/look";
+import { TRANSITION_GROUPS, TRANSITIONS } from "@/lib/look";
 import { useTimeline } from "@/stores/timeline";
+import type { Clip, TimelineOp } from "@/lib/types";
 import TransitionThumb from "@/components/assets/TransitionThumb.vue";
 import SliderField from "./SliderField.vue";
 
@@ -20,11 +21,44 @@ const found = computed(() => {
   return null;
 });
 
-const groups = computed(() => [...new Set(TRANSITIONS.map((t) => t.group))]);
+const groups = computed(() => TRANSITION_GROUPS.filter((g) => TRANSITIONS.some((t) => t.group === g)));
 
 function setKind(kind: (typeof TRANSITIONS)[number]["kind"]) {
   const f = found.value;
   if (f) void tl.edit({ op: "updateTransition", transitionId: f.tr.id, kind }, { select: false });
+}
+
+/** Cortes (dos clips seguidos) de las pistas desbloqueadas del mismo tipo que la transición. */
+const cuts = computed(() => {
+  const f = found.value;
+  if (!f) return [];
+  const kind = f.audio ? "audio" : "video";
+  const out: Array<{ left: Clip; right: Clip }> = [];
+  for (const t of tl.timeline.tracks) {
+    if (t.kind !== kind || t.locked) continue;
+    const clips = [...t.clips].sort((a, b) => a.start - b.start);
+    for (let i = 0; i + 1 < clips.length; i++) {
+      if (clips[i]!.start + clips[i]!.duration === clips[i + 1]!.start) out.push({ left: clips[i]!, right: clips[i + 1]! });
+    }
+  }
+  return out;
+});
+
+/** La misma transición (tipo y duración) en todos los cortes, en un paso de deshacer. */
+async function applyToAll() {
+  const f = found.value;
+  if (!f) return;
+  const ops: TimelineOp[] = cuts.value.map(({ left, right }) => ({
+    op: "addTransition",
+    leftClipId: left.id,
+    rightClipId: right.id,
+    kind: f.tr.kind,
+    frames: Math.max(2, Math.min(f.tr.frames, 2 * Math.min(left.duration, right.duration))),
+  }));
+  // Una operación compuesta admite hasta 100 pasos.
+  for (let i = 0; i < ops.length; i += 100) {
+    await tl.edit({ op: "batch", ops: ops.slice(i, i + 100), label: "Transición en todos los cortes" }, { select: false });
+  }
 }
 
 function setSeconds(s: number) {
@@ -50,6 +84,17 @@ function setSeconds(s: number) {
         Fundido cruzado de potencia constante, centrado en el corte: un sonido baja mientras el otro sube sin bache de volumen. Si a un clip le falta material, en esa parte hay silencio.
       </p>
       <p v-else class="hint faint">Está centrada en el corte. Si un clip no tiene material de sobra, se congela su primer o último fotograma.</p>
+    </section>
+    <section class="group">
+      <button
+        type="button"
+        class="btn small"
+        :disabled="cuts.length < 2"
+        :title="found.audio ? 'Pone este fundido cruzado en todos los cortes de las pistas de audio' : 'Pone esta transición, con esta duración, en todos los cortes de las pistas de vídeo'"
+        @click="applyToAll"
+      >
+        Aplicar a todos los cortes ({{ cuts.length }})
+      </button>
     </section>
     <section v-for="g in found.audio ? [] : groups" :key="g" class="group">
       <h3>{{ g }}</h3>

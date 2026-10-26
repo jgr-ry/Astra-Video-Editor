@@ -99,37 +99,59 @@ impl Mask {
 
 /// Desenfoque gaussiano separable de una máscara (bordes recortados a cero).
 pub fn blur_mask(a: &mut [f32], w: usize, h: usize, sigma: f32) {
-    if sigma < 0.3 || w == 0 || h == 0 {
-        return;
+    blur_mask_xy(a, w, h, sigma, sigma);
+}
+
+/// Núcleo gaussiano normalizado de desviación `sigma` (vacío si no hace falta desenfocar).
+fn gaussian(sigma: f32) -> (i32, Vec<f32>) {
+    if sigma < 0.3 {
+        return (0, Vec::new());
     }
     let r = (sigma * 3.0).ceil() as i32;
     let kernel: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
     let sum: f32 = kernel.iter().sum();
-    let kernel: Vec<f32> = kernel.iter().map(|k| k / sum).collect();
-    let mut tmp = vec![0.0f32; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let mut acc = 0.0;
-            for (k, kv) in kernel.iter().enumerate() {
-                let sx = x as i32 + k as i32 - r;
-                if sx >= 0 && (sx as usize) < w {
-                    acc += a[y * w + sx as usize] * kv;
-                }
-            }
-            tmp[y * w + x] = acc;
-        }
+    (r, kernel.iter().map(|k| k / sum).collect())
+}
+
+/// Desenfoque gaussiano con una desviación distinta en horizontal y en vertical
+/// (desenfoque de movimiento, como `feGaussianBlur stdDeviation="x y"` de SVG).
+pub fn blur_mask_xy(a: &mut [f32], w: usize, h: usize, sigma_x: f32, sigma_y: f32) {
+    if w == 0 || h == 0 {
+        return;
     }
-    for y in 0..h {
-        for x in 0..w {
-            let mut acc = 0.0;
-            for (k, kv) in kernel.iter().enumerate() {
-                let sy = y as i32 + k as i32 - r;
-                if sy >= 0 && (sy as usize) < h {
-                    acc += tmp[sy as usize * w + x] * kv;
+    let (rx, kx) = gaussian(sigma_x);
+    if !kx.is_empty() {
+        let mut tmp = vec![0.0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let mut acc = 0.0;
+                for (k, kv) in kx.iter().enumerate() {
+                    let sx = x as i32 + k as i32 - rx;
+                    if sx >= 0 && (sx as usize) < w {
+                        acc += a[y * w + sx as usize] * kv;
+                    }
                 }
+                tmp[y * w + x] = acc;
             }
-            a[y * w + x] = acc;
         }
+        a.copy_from_slice(&tmp);
+    }
+    let (ry, ky) = gaussian(sigma_y);
+    if !ky.is_empty() {
+        let mut tmp = vec![0.0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let mut acc = 0.0;
+                for (k, kv) in ky.iter().enumerate() {
+                    let sy = y as i32 + k as i32 - ry;
+                    if sy >= 0 && (sy as usize) < h {
+                        acc += a[sy as usize * w + x] * kv;
+                    }
+                }
+                tmp[y * w + x] = acc;
+            }
+        }
+        a.copy_from_slice(&tmp);
     }
 }
 

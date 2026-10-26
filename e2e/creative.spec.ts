@@ -71,7 +71,9 @@ test("transición arrastrada al corte y editada en el inspector", async ({ page 
   await addWithPlus(page, "Plano VP9.webm");
   await addWithPlus(page, "Vertical VP9.webm");
   await page.getByRole("tab", { name: "Transiciones" }).click();
-  const from = (await page.locator(".transitions .card", { hasText: "Fundido encadenado" }).boundingBox())!;
+  const dissolve = page.locator(".transitions .card", { hasText: "Fundido encadenado" });
+  await dissolve.scrollIntoViewIfNeeded();
+  const from = (await dissolve.boundingBox())!;
   const clips = page.locator(".row.video .clip");
   const second = (await clips.nth(1).boundingBox())!;
   await page.mouse.move(from.x + 20, from.y + 20);
@@ -128,9 +130,11 @@ test("transiciones con forma y desenfoque en el monitor", async ({ page }) => {
   await addWithPlus(page, "Plano VP9.webm");
   await addWithPlus(page, "Vertical VP9.webm");
   await page.getByRole("tab", { name: "Transiciones" }).click();
-  await expect(page.locator(".transitions .card")).toHaveCount(32);
+  await expect(page.locator(".transitions .card")).toHaveCount(49);
   await page.screenshot({ path: resolve(SHOTS, "transitions-browser.png") });
-  const from = (await page.locator(".transitions .card", { hasText: "Reloj" }).boundingBox())!;
+  const clock = page.locator(".transitions .card", { hasText: "Reloj" });
+  await clock.scrollIntoViewIfNeeded();
+  const from = (await clock.boundingBox())!;
   const second = (await page.locator(".row.video .clip").nth(1).boundingBox())!;
   await page.mouse.move(from.x + 20, from.y + 20);
   await page.mouse.down();
@@ -243,4 +247,53 @@ test("imagen en imagen y copiar los efectos de un clip a otro", async ({ page })
   // Un solo paso de deshacer.
   await page.keyboard.press("Control+z");
   await expect.poll(async () => (await videoTracks())[0]!.clips[1]!.look?.transform).toBeUndefined();
+});
+
+test("transiciones dinámicas: fallo digital y fuga de luz en el monitor", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  await addWithPlus(page, "Vertical VP9.webm");
+  await page.getByRole("tab", { name: "Transiciones" }).click();
+  // Los grupos dinámicos van primero en el catálogo.
+  await expect(page.locator(".transitions h3").first()).toHaveText("Dinámicas");
+  const from = (await page.locator(".transitions .card", { hasText: "Fallo digital" }).boundingBox())!;
+  const second = (await page.locator(".row.video .clip").nth(1).boundingBox())!;
+  await page.mouse.move(from.x + 20, from.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 60, from.y + 40, { steps: 3 });
+  await page.mouse.move(second.x + 2, second.y + second.height / 2, { steps: 12 });
+  await page.mouse.up();
+  await expect.poll(async () => (await videoTracks())[0]!.transitions?.[0]?.kind).toBe("glitch");
+  // Justo antes del corte: separación de colores (desplazamientos en el filtro SVG).
+  const ruler = (await page.locator(".timeline .ruler").boundingBox())!;
+  await page.mouse.click(second.x - 3, ruler.y + ruler.height / 2);
+  await expect(page.locator(".program filter feOffset").first()).toBeAttached();
+  await page.screenshot({ path: resolve(SHOTS, "transition-glitch.png") });
+  // Fuga de luz: luces cálidas fusionadas en modo trama encima.
+  await page.locator(".timeline .transition").click();
+  await page.locator(".transition-inspector .kind", { hasText: "Fuga de luz" }).click();
+  await expect.poll(async () => (await videoTracks())[0]!.transitions![0]!.kind).toBe("lightLeak");
+  await expect(page.locator(".program .glow")).toHaveCount(2);
+  await expect(page.locator(".program .glow").first()).toHaveCSS("mix-blend-mode", "screen");
+  await page.screenshot({ path: resolve(SHOTS, "transition-light-leak.png") });
+  // Voltear: el clip se aplasta en horizontal.
+  await page.locator(".transition-inspector .kind", { hasText: "Voltear en vertical" }).click();
+  await page.locator(".transition-inspector .kind", { hasText: /^Voltear$/ }).click();
+  await expect.poll(async () => (await videoTracks())[0]!.transitions![0]!.kind).toBe("flipH");
+});
+
+test("aplicar una transición a todos los cortes", async ({ page }) => {
+  for (const n of ["Plano VP9.webm", "Vertical VP9.webm", "Plano VP9.webm"]) await addWithPlus(page, n);
+  await expect(page.locator(".row.video .clip")).toHaveCount(3);
+  const [a, b] = (await videoTracks())[0]!.clips;
+  await fetch(`${CORE}/invoke/timeline_edit`, {
+    method: "POST",
+    body: JSON.stringify({ op: { op: "addTransition", leftClipId: a!.id, rightClipId: b!.id, kind: "swipeLeft", frames: 12 } }),
+  });
+  await expect(page.locator(".timeline .transition")).toHaveCount(1);
+  await page.locator(".timeline .transition").click();
+  await page.locator(".transition-inspector").getByRole("button", { name: /Aplicar a todos los cortes \(2\)/ }).click();
+  await expect.poll(async () => (await videoTracks())[0]!.transitions?.map((t) => `${t.kind}:${t.frames}`)).toEqual(["swipeLeft:12", "swipeLeft:12"]);
+  // Un solo paso de deshacer.
+  await page.keyboard.press("Control+z");
+  await expect.poll(async () => (await videoTracks())[0]!.transitions?.length).toBe(1);
 });

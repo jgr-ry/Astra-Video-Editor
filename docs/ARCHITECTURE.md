@@ -52,6 +52,15 @@ recursos derivados en la caché, nombrados por la huella del archivo
 (XXH3-128 del tamaño + primer y último MiB). Se comparten entre proyectos y se pueden
 borrar sin perder nada.
 
+**Transiciones.** `transition_frame` (Rust) y `transitionFrame` (TS) devuelven, para cada
+lado, opacidad, desplazamiento, escala, estirado (escala distinta en horizontal y vertical),
+giro, desenfoque, desenfoque de movimiento (gaussiano con desviación distinta en cada eje,
+como `feGaussianBlur stdDeviation="x y"`) y separación de colores (rojo a la izquierda y azul
+a la derecha, sumados en premultiplicado como los tres planos del filtro SVG), además de
+máscaras (rectángulo, círculo, polígonos), fundidos de color y luces redondas fusionadas en
+modo trama (`radial-gradient` + `mix-blend-mode: screen` en la vista previa). Los valores de
+referencia se comprueban en las dos implementaciones.
+
 **LUT 3D.** El núcleo lee el `.cube` (`render/lut.rs`) y lo cuantiza a 8 bits; la
 vista previa recibe esa misma tabla y la sube como textura (las rebanadas de azul en una
 cuadrícula), y el sombreador interpola rojo y verde con el filtro lineal de la textura y el

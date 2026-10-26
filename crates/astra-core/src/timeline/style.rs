@@ -430,11 +430,40 @@ pub enum TransitionKind {
     WipeDiagonal,
     /// Destello blanco en el corte.
     Flash,
+    /// Barrido empujando con desenfoque de movimiento en la dirección del barrido.
+    SwipeLeft,
+    SwipeRight,
+    SwipeUp,
+    SwipeDown,
+    /// Fallo digital: sacudidas, separación de colores y corte en el centro.
+    Glitch,
+    /// Fundido con separación de los canales de color (aberración cromática).
+    RgbSplit,
+    /// Sacudida de cámara que crece hasta el corte y se calma después.
+    Shake,
+    /// Fuga de luz: manchas de luz cálida que cruzan el cuadro mientras se funde.
+    LightLeak,
+    /// Quemado de película: una luz naranja que lo cubre todo desde una esquina.
+    FilmBurn,
+    /// El entrante llega desde abajo o desde la derecha con un pequeño rebote.
+    BounceUp,
+    BounceLeft,
+    /// El saliente se estira hacia los lados y el entrante vuelve a su forma.
+    Stretch,
+    /// Volteo como una tarjeta, en horizontal o en vertical.
+    FlipH,
+    FlipV,
+    /// Zoom con giro y desenfoque.
+    ZoomSpin,
+    /// Barras verticales que entran alternando desde arriba y desde abajo.
+    Bars,
+    /// Zoom de impacto en el corte.
+    PunchZoom,
 }
 
 impl TransitionKind {
     /// Todas las transiciones (para pruebas y catálogos).
-    pub const ALL: [TransitionKind; 32] = [
+    pub const ALL: [TransitionKind; 49] = [
         Self::Dissolve,
         Self::DipToBlack,
         Self::DipToWhite,
@@ -467,6 +496,23 @@ impl TransitionKind {
         Self::BoxIn,
         Self::WipeDiagonal,
         Self::Flash,
+        Self::SwipeLeft,
+        Self::SwipeRight,
+        Self::SwipeUp,
+        Self::SwipeDown,
+        Self::Glitch,
+        Self::RgbSplit,
+        Self::Shake,
+        Self::LightLeak,
+        Self::FilmBurn,
+        Self::BounceUp,
+        Self::BounceLeft,
+        Self::Stretch,
+        Self::FlipH,
+        Self::FlipV,
+        Self::ZoomSpin,
+        Self::Bars,
+        Self::PunchZoom,
     ];
 }
 
@@ -521,7 +567,78 @@ pub struct TransitionFrame {
     pub dip: Option<(f64, f64)>,
     /// Destello sobre el entrante: (color 0–1, opacidad).
     pub flash: Option<(f64, f64)>,
+    /// Escala añadida en horizontal y en vertical (estirar, aplastar, voltear).
+    pub out_stretch: (f64, f64),
+    pub in_stretch: (f64, f64),
+    /// Desenfoque de movimiento (solo en horizontal y en vertical), en fracción de la altura.
+    pub out_motion_blur: (f64, f64),
+    pub in_motion_blur: (f64, f64),
+    /// Separación de los canales de color: el rojo se desplaza a la izquierda y el
+    /// azul a la derecha, en fracción del ancho del cuadro.
+    pub out_rgb_split: f64,
+    pub in_rgb_split: f64,
+    /// Luces que se suman encima (fusión «trama»), sobre el entrante.
+    pub glows: Vec<Glow>,
 }
+
+/// Mancha de luz redonda que se desvanece hacia fuera (como un `radial-gradient`
+/// de CSS de un color a transparente), fusionada en modo trama.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Glow {
+    /// Color (0–1).
+    pub color: (f64, f64, f64),
+    /// Opacidad en el centro (0–1).
+    pub alpha: f64,
+    /// Centro, en fracciones del cuadro.
+    pub cx: f64,
+    pub cy: f64,
+    /// Radio, en fracción de la altura del cuadro.
+    pub radius: f64,
+}
+
+impl Glow {
+    /// Opacidad a una distancia `d` del centro (en las mismas unidades que el radio).
+    pub fn alpha_at(&self, d: f64) -> f64 {
+        if self.radius <= 0.0 {
+            return 0.0;
+        }
+        (self.alpha * (1.0 - d / self.radius)).clamp(0.0, 1.0)
+    }
+}
+
+impl TransitionFrame {
+    /// Algún lado necesita procesar la imagen (desenfoques o separación de colores).
+    pub fn processes_image(&self) -> bool {
+        self.out_blur > 0.0
+            || self.in_blur > 0.0
+            || self.out_motion_blur != (0.0, 0.0)
+            || self.in_motion_blur != (0.0, 0.0)
+            || self.out_rgb_split != 0.0
+            || self.in_rgb_split != 0.0
+    }
+}
+
+/// Rebote al llegar («back out»): se pasa un poco y vuelve.
+fn ease_out_back(t: f64) -> f64 {
+    // Extremos exactos (la fórmula deja restos de coma flotante).
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let c1 = 1.70158;
+    let c3 = c1 + 1.0;
+    1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
+}
+
+/// Temblor determinista (el mismo en la vista previa y en la exportación), entre −1 y 1.
+fn jitter(p: f64, seed: f64) -> f64 {
+    ((p * 97.0 + seed).sin() * (p * 41.0 + seed * 1.7).cos()).clamp(-1.0, 1.0)
+}
+
+/// Número de barras de la transición «Barras».
+pub const BARS: usize = 6;
 
 /// Curva suave de entrada y salida (cúbica).
 fn ease_in_out(t: f64) -> f64 {
@@ -563,8 +680,19 @@ pub fn transition_frame(kind: TransitionKind, p: f64, aspect: f64) -> Transition
         in_polys: None,
         dip: None,
         flash: None,
+        out_stretch: (1.0, 1.0),
+        in_stretch: (1.0, 1.0),
+        out_motion_blur: (0.0, 0.0),
+        in_motion_blur: (0.0, 0.0),
+        out_rgb_split: 0.0,
+        in_rgb_split: 0.0,
+        glows: Vec::new(),
     };
     let e = ease_out(p);
+    // Sube hasta el centro de la transición y baja después (0 en los extremos).
+    let env = 1.0 - (2.0 * p - 1.0).abs();
+    // Corte seco en el centro.
+    let cut = if p >= 0.5 { 1.0 } else { 0.0 };
     let io = ease_in_out(p);
     match kind {
         TransitionKind::Dissolve => f.in_opacity = p,
@@ -681,6 +809,124 @@ pub fn transition_frame(kind: TransitionKind, p: f64, aspect: f64) -> Transition
         TransitionKind::Flash => {
             f.in_opacity = smoothstep(0.45, 0.55, p);
             f.flash = Some((1.0, (1.0 - (2.0 * p - 1.0).abs()).max(0.0)));
+        }
+        TransitionKind::SwipeLeft | TransitionKind::SwipeRight | TransitionKind::SwipeUp | TransitionKind::SwipeDown => {
+            let mb = 0.1 * 4.0 * p * (1.0 - p);
+            let (dir, blur) = match kind {
+                TransitionKind::SwipeLeft => ((-1.0, 0.0), (mb, 0.0)),
+                TransitionKind::SwipeRight => ((1.0, 0.0), (mb, 0.0)),
+                TransitionKind::SwipeUp => ((0.0, -1.0), (0.0, mb)),
+                _ => ((0.0, 1.0), (0.0, mb)),
+            };
+            f.out_offset = (dir.0 * io, dir.1 * io);
+            f.in_offset = (-dir.0 * (1.0 - io), -dir.1 * (1.0 - io));
+            f.out_motion_blur = blur;
+            f.in_motion_blur = blur;
+        }
+        TransitionKind::Glitch => {
+            let (jx, jy, js) = (jitter(p, 0.0), jitter(p, 2.3), jitter(p, 5.1));
+            let off = (0.04 * env * jx, 0.015 * env * jy);
+            let stretch = (1.0 + 0.06 * env * js, 1.0);
+            f.out_offset = off;
+            f.in_offset = off;
+            f.out_stretch = stretch;
+            f.in_stretch = stretch;
+            f.out_rgb_split = 0.025 * env;
+            f.in_rgb_split = 0.025 * env;
+            f.out_opacity = 1.0 - cut;
+            f.in_opacity = cut;
+        }
+        TransitionKind::RgbSplit => {
+            f.in_opacity = smoothstep(0.3, 0.7, p);
+            f.out_rgb_split = 0.03 * env;
+            f.in_rgb_split = 0.03 * env;
+            f.out_scale = 1.0 + 0.06 * env;
+            f.in_scale = 1.0 + 0.06 * env;
+        }
+        TransitionKind::Shake => {
+            let off = (0.05 * env * jitter(p, 1.0), 0.035 * env * jitter(p, 3.7));
+            let rot = 3.0 * env * jitter(p, 7.9);
+            f.out_offset = off;
+            f.in_offset = off;
+            f.out_rotation = rot;
+            f.in_rotation = rot;
+            f.out_scale = 1.0 + 0.08 * env;
+            f.in_scale = 1.0 + 0.08 * env;
+            f.out_blur = 0.006 * env;
+            f.in_blur = 0.006 * env;
+            f.in_opacity = smoothstep(0.45, 0.55, p);
+        }
+        TransitionKind::LightLeak => {
+            // Parábola en vez de seno: exactamente cero en los dos extremos.
+            let a = 4.0 * p * (1.0 - p);
+            f.in_opacity = smoothstep(0.25, 0.75, p);
+            f.glows = vec![
+                Glow { color: (1.0, 0.55, 0.2), alpha: 0.9 * a, cx: -0.2 + 1.4 * p, cy: 0.3, radius: 0.9 },
+                Glow { color: (1.0, 0.85, 0.45), alpha: 0.8 * a, cx: 1.2 - 1.2 * p, cy: 0.75, radius: 0.7 },
+            ];
+        }
+        TransitionKind::FilmBurn => {
+            f.in_opacity = smoothstep(0.45, 0.55, p);
+            f.glows = vec![
+                Glow { color: (1.0, 0.45, 0.1), alpha: (2.0 * env).min(1.0), cx: 0.1, cy: 0.9, radius: 0.3 + 1.8 * env },
+                Glow { color: (1.0, 0.95, 0.8), alpha: env * env, cx: 0.1, cy: 0.9, radius: 0.2 + 1.2 * env },
+            ];
+        }
+        TransitionKind::BounceUp => f.in_offset = (0.0, 1.0 - ease_out_back(p)),
+        TransitionKind::BounceLeft => f.in_offset = (1.0 - ease_out_back(p), 0.0),
+        TransitionKind::Stretch => {
+            f.out_stretch = (1.0 + 2.0 * io, 1.0);
+            f.out_opacity = 1.0 - smoothstep(0.3, 0.6, p);
+            f.in_stretch = (3.0 - 2.0 * io, 1.0);
+            f.in_opacity = smoothstep(0.35, 0.7, p);
+            f.out_motion_blur = (0.04 * env, 0.0);
+            f.in_motion_blur = (0.04 * env, 0.0);
+        }
+        TransitionKind::FlipH | TransitionKind::FlipV => {
+            // Media vuelta: el saliente se pliega hasta el centro y el entrante se despliega.
+            let c = (PI * p).cos().abs();
+            let squash = if kind == TransitionKind::FlipH { (c, 1.0) } else { (1.0, c) };
+            f.out_stretch = squash;
+            f.in_stretch = squash;
+            f.out_scale = 1.0 - 0.15 * env;
+            f.in_scale = 1.0 - 0.15 * env;
+            f.out_opacity = 1.0 - cut;
+            f.in_opacity = cut;
+        }
+        TransitionKind::ZoomSpin => {
+            f.out_scale = 1.0 + 0.8 * io;
+            f.out_rotation = 120.0 * io;
+            f.out_blur = 0.02 * env;
+            f.out_opacity = 1.0 - smoothstep(0.4, 0.6, p);
+            f.in_scale = 1.8 - 0.8 * io;
+            f.in_rotation = -120.0 * (1.0 - io);
+            f.in_blur = 0.02 * env;
+            f.in_opacity = smoothstep(0.4, 0.6, p);
+        }
+        TransitionKind::Bars => {
+            let n = BARS as f64;
+            f.in_polys = Some(
+                (0..BARS)
+                    .filter_map(|i| {
+                        // Cada barra empieza un poco después que la anterior.
+                        let t = ease_in_out((p - i as f64 * 0.06) / 0.7);
+                        if t <= 0.0 {
+                            return None;
+                        }
+                        let (x0, x1) = (i as f64 / n, (i + 1) as f64 / n);
+                        let (y0, y1) = if i % 2 == 0 { (0.0, t) } else { (1.0 - t, 1.0) };
+                        Some(vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+                    })
+                    .collect(),
+            );
+        }
+        TransitionKind::PunchZoom => {
+            f.out_scale = 1.0 + 0.25 * smoothstep(0.0, 0.5, p);
+            f.in_scale = 1.25 - 0.25 * ease_out((p - 0.5) * 2.0).max(0.0) * cut;
+            f.out_blur = 0.012 * env;
+            f.in_blur = 0.012 * env;
+            f.out_opacity = 1.0 - cut;
+            f.in_opacity = cut;
         }
     }
     f
@@ -1489,12 +1735,16 @@ mod tests {
             let a = transition_frame(kind, 0.0, 16.0 / 9.0);
             assert_eq!((a.out_opacity, a.out_offset, a.out_scale, a.out_rotation, a.out_blur), (1.0, (0.0, 0.0), 1.0, 0.0, 0.0), "{kind:?}: el saliente intacto al empezar");
             assert!(a.dip.is_none_or(|d| d.1 == 0.0) && a.flash.is_none_or(|d| d.1 == 0.0), "{kind:?}");
+            assert_eq!((a.out_stretch, a.out_motion_blur, a.out_rgb_split), ((1.0, 1.0), (0.0, 0.0), 0.0), "{kind:?}: sin efectos al empezar");
+            assert!(a.glows.iter().all(|g| g.alpha == 0.0), "{kind:?}: sin luces al empezar");
             let hidden = a.in_offset.0.abs() >= 1.0 || a.in_offset.1.abs() >= 1.0 || a.in_scale <= 0.05 && a.in_opacity <= 0.0 || grid.iter().all(|&(x, y)| !in_visible(&a, x, y));
             assert!(hidden, "{kind:?}: el entrante no se ve al empezar");
             let b = transition_frame(kind, 1.0, 16.0 / 9.0);
             assert_eq!((b.in_opacity, b.in_offset, b.in_scale, b.in_rotation, b.in_blur), (1.0, (0.0, 0.0), 1.0, 0.0, 0.0), "{kind:?}: el entrante en su sitio al terminar");
             assert!(grid.iter().all(|&(x, y)| in_visible(&b, x, y)), "{kind:?}: el entrante cubre todo al terminar");
             assert!(b.flash.is_none_or(|d| d.1 == 0.0), "{kind:?}");
+            assert_eq!((b.in_stretch, b.in_motion_blur, b.in_rgb_split), ((1.0, 1.0), (0.0, 0.0), 0.0), "{kind:?}: sin efectos al terminar");
+            assert!(b.glows.iter().all(|g| g.alpha == 0.0), "{kind:?}: sin luces al terminar");
         }
     }
 
@@ -1515,6 +1765,37 @@ mod tests {
         assert_eq!(fl.flash, Some((1.0, 1.0)));
         let w = transition_frame(TransitionKind::WhipLeft, 0.5, 1.0);
         assert!((w.out_offset.0 + 0.5).abs() < 1e-9 && (w.in_blur - 0.04).abs() < 1e-9);
+    }
+
+    #[test]
+    fn capcut_style_transitions_match_shared_reference_values() {
+        // Los mismos casos están en src/lib/look.test.ts.
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let sw = transition_frame(TransitionKind::SwipeLeft, 0.5, 16.0 / 9.0);
+        assert_eq!((sw.out_offset, sw.in_offset), ((-0.5, 0.0), (0.5, 0.0)));
+        assert!(near(sw.out_motion_blur.0, 0.1) && sw.out_motion_blur.1 == 0.0 && sw.in_motion_blur == sw.out_motion_blur);
+        let gl = transition_frame(TransitionKind::Glitch, 0.3, 16.0 / 9.0);
+        assert!(near(gl.in_offset.0, -0.01701787453598047) && near(gl.in_offset.1, 0.0001256461140015889), "{:?}", gl.in_offset);
+        assert!(near(gl.in_stretch.0, 0.9934188396602036) && near(gl.in_rgb_split, 0.015));
+        assert_eq!((gl.out_opacity, gl.in_opacity), (1.0, 0.0), "corte seco en el centro");
+        let sh = transition_frame(TransitionKind::Shake, 0.4, 16.0 / 9.0);
+        assert!(near(sh.out_offset.0, 0.02526133823288354) && near(sh.out_offset.1, 0.021352394385651008) && near(sh.out_rotation, -0.014935092467102));
+        let bo = transition_frame(TransitionKind::BounceUp, 0.5, 16.0 / 9.0);
+        assert!(near(bo.in_offset.1, -0.08769749999999998), "se pasa un poco: {:?}", bo.in_offset);
+        let fl = transition_frame(TransitionKind::FlipV, 0.25, 16.0 / 9.0);
+        assert!(near(fl.out_stretch.1, std::f64::consts::FRAC_1_SQRT_2) && fl.out_stretch.0 == 1.0 && near(fl.out_scale, 0.925));
+        let ll = transition_frame(TransitionKind::LightLeak, 0.25, 16.0 / 9.0);
+        assert_eq!(ll.glows.len(), 2);
+        assert!(near(ll.glows[0].alpha, 0.675) && near(ll.glows[0].cx, 0.15) && near(ll.glows[1].cx, 0.9));
+        let bars = transition_frame(TransitionKind::Bars, 0.5, 16.0 / 9.0).in_polys.unwrap();
+        assert_eq!(bars.len(), BARS);
+        let t0 = ease_in_out(0.5 / 0.7);
+        assert!(near(bars[0][2].1, t0) && near(bars[1][0].1, 1.0 - ease_in_out(0.44 / 0.7)));
+        let pz = transition_frame(TransitionKind::PunchZoom, 0.75, 16.0 / 9.0);
+        assert!(near(pz.in_scale, 1.25 - 0.25 * 0.875) && near(pz.out_scale, 1.25));
+        // Luz: opacidad entera en el centro y cero en el radio.
+        let g = Glow { color: (1.0, 1.0, 1.0), alpha: 0.8, cx: 0.5, cy: 0.5, radius: 0.4 };
+        assert!(near(g.alpha_at(0.0), 0.8) && near(g.alpha_at(0.2), 0.4) && g.alpha_at(0.5) == 0.0);
     }
 
     #[test]

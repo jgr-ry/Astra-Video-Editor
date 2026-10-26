@@ -51,10 +51,13 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
   palabra a palabra o línea a línea.
 - **Fondos** de color liso o degradado (lineal con ángulo, o radial), con ocho
   preajustes; se colocan detrás de todo y se editan en el inspector.
-- **32 transiciones**: fundidos (encadenado, a negro, a blanco, desenfocado, destello),
-  cortinillas (laterales, diagonal, reloj, persianas), formas (iris, rombo, caja, abrir),
-  movimiento (empujar, deslizar, barrido rápido) y zoom y giro (zoom, alejar, zoom cruzado,
-  giro); se arrastran al corte entre dos clips y se editan en el inspector.
+- **49 transiciones**, con las dinámicas de los editores de móvil: barridos con desenfoque
+  de movimiento, rebotes, estirar, voltear, zoom de impacto y zoom con giro; efectos (fallo
+  digital, aberración cromática, sacudida, fuga de luz, quemado de película); fundidos
+  (encadenado, a negro, a blanco, desenfocado, destello); cortinillas (laterales, diagonal,
+  reloj, persianas, barras); formas (iris, rombo, caja, abrir); movimiento (empujar, deslizar,
+  barrido rápido) y zoom y giro. Se arrastran al corte, se editan en el inspector y se pueden
+  **aplicar a todos los cortes** de una vez.
 - **Fotogramas clave** de posición, escala, giro, opacidad y volumen, con curva suave,
   lineal o mantener; se crean con el rombo de cada propiedad o arrastrando en el monitor, y
   se marcan sobre el clip.

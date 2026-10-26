@@ -168,7 +168,12 @@ pub fn keep_rects(dst: &mut Vec<u8>, src: &[u8], width: u32, height: u32, rects:
 
 /// Desenfoque gaussiano de una imagen RGBA (en premultiplicado, para no oscurecer bordes).
 pub fn blur_rgba(buf: &mut [u8], width: u32, height: u32, sigma: f64) {
-    if sigma < 0.3 {
+    blur_rgba_xy(buf, width, height, sigma, sigma);
+}
+
+/// Desenfoque con desviaciones distintas en horizontal y en vertical (en píxeles).
+pub fn blur_rgba_xy(buf: &mut [u8], width: u32, height: u32, sigma_x: f64, sigma_y: f64) {
+    if sigma_x < 0.3 && sigma_y < 0.3 {
         return;
     }
     let (w, h) = (width as usize, height as usize);
@@ -182,7 +187,7 @@ pub fn blur_rgba(buf: &mut [u8], width: u32, height: u32, sigma: f64) {
     }
     std::thread::scope(|s| {
         for p in planes.iter_mut() {
-            s.spawn(move || super::text::blur_mask(p, w, h, sigma as f32));
+            s.spawn(move || super::text::blur_mask_xy(p, w, h, sigma_x as f32, sigma_y as f32));
         }
     });
     for (i, px) in buf.chunks_exact_mut(4).enumerate() {
@@ -196,6 +201,69 @@ pub fn blur_rgba(buf: &mut [u8], width: u32, height: u32, sigma: f64) {
         }
         px[3] = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
     }
+}
+
+/// Separación de los canales de color: el rojo se desplaza `d` píxeles a la
+/// izquierda y el azul a la derecha. Se suman en premultiplicado, como los tres
+/// planos que compone el filtro SVG de la vista previa.
+pub fn rgb_split(buf: &mut [u8], width: u32, height: u32, d: f64) {
+    let d = d.round() as i64;
+    if d == 0 {
+        return;
+    }
+    let (w, h) = (width as i64, height as i64);
+    let src = buf.to_vec();
+    let at = |x: i64, y: i64, c: usize| -> (f32, f32) {
+        if x < 0 || x >= w {
+            return (0.0, 0.0);
+        }
+        let i = ((y * w + x) * 4) as usize;
+        let a = src[i + 3] as f32 / 255.0;
+        (src[i + c] as f32 / 255.0 * a, a)
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let (r, ar) = at(x + d, y, 0);
+            let (g, ag) = at(x, y, 1);
+            let (b, ab) = at(x - d, y, 2);
+            let a = (ar + ag + ab).min(1.0);
+            let i = ((y * w + x) * 4) as usize;
+            if a <= 0.0 {
+                buf[i..i + 4].copy_from_slice(&[0, 0, 0, 0]);
+                continue;
+            }
+            for (c, v) in [r, g, b].into_iter().enumerate() {
+                buf[i + c] = ((v.min(1.0) / a).clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+            buf[i + 3] = (a * 255.0).round() as u8;
+        }
+    }
+}
+
+/// Suma una luz redonda (fusión «trama») al lienzo: `b + a·c·(1 − b)`, con la
+/// opacidad bajando en línea recta desde el centro hasta el radio.
+pub fn glow(canvas: &mut Canvas, g: &crate::timeline::style::Glow) {
+    if g.alpha <= 0.0 || g.radius <= 0.0 {
+        return;
+    }
+    let (cw, ch) = (canvas.width as f64, canvas.height as f64);
+    let (cx, cy) = (g.cx * cw, g.cy * ch);
+    let col = [g.color.0 as f32, g.color.1 as f32, g.color.2 as f32];
+    let width = canvas.width as usize;
+    parallel_rows(&mut canvas.data, width * 4, |y, row| {
+        let dy = y as f64 + 0.5 - cy;
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let dx = x as f64 + 0.5 - cx;
+            let a = g.alpha_at((dx * dx + dy * dy).sqrt() / ch) as f32;
+            if a <= 0.0 {
+                continue;
+            }
+            for c in 0..3 {
+                let b = px[c] as f32 / 255.0;
+                px[c] = ((b + a * col[c] * (1.0 - b)).clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+    });
 }
 
 /// Voltea una imagen RGBA.
@@ -411,6 +479,47 @@ pub fn fill(canvas: &mut Canvas, color: f64, alpha: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rgb_split_moves_red_left_and_blue_right() {
+        // Una columna blanca en x = 2 de una imagen negra de 5×1.
+        let mut px: Vec<u8> = (0..5).flat_map(|x| if x == 2 { [255, 255, 255, 255] } else { [0, 0, 0, 255] }).collect();
+        rgb_split(&mut px, 5, 1, 1.0);
+        let at = |x: usize| [px[x * 4], px[x * 4 + 1], px[x * 4 + 2]];
+        assert_eq!(at(1), [255, 0, 0], "el rojo, a la izquierda");
+        assert_eq!(at(2), [0, 255, 0]);
+        assert_eq!(at(3), [0, 0, 255], "el azul, a la derecha");
+    }
+
+    #[test]
+    fn glows_screen_onto_the_canvas() {
+        let mut c = Canvas::new(10, 10);
+        for p in c.data.chunks_exact_mut(4) {
+            p.copy_from_slice(&[128, 0, 255, 255]);
+        }
+        let g = crate::timeline::style::Glow { color: (1.0, 0.5, 0.0), alpha: 1.0, cx: 0.55, cy: 0.55, radius: 10.0 };
+        glow(&mut c, &g);
+        // En el centro (5, 5): b + a·c·(1 − b).
+        let i = (5 * 10 + 5) * 4;
+        let b = 128.0 / 255.0;
+        assert_eq!(c.data[i], ((b + (1.0 - b)) * 255.0f64).round() as u8);
+        assert_eq!(c.data[i + 1], (0.5f64 * 255.0).round() as u8);
+        assert_eq!(c.data[i + 2], 255, "el blanco no se pasa");
+    }
+
+    #[test]
+    fn directional_blur_only_spreads_along_its_axis() {
+        // Un punto blanco en el centro de una imagen negra de 21×21.
+        let mut px = vec![0u8; 21 * 21 * 4];
+        for p in px.chunks_exact_mut(4) {
+            p[3] = 255;
+        }
+        let c = (10 * 21 + 10) * 4;
+        px[c..c + 3].copy_from_slice(&[255, 255, 255]);
+        blur_rgba_xy(&mut px, 21, 21, 3.0, 0.0);
+        assert!(px[(10 * 21 + 13) * 4] > 0, "se extiende en horizontal");
+        assert_eq!(px[(13 * 21 + 10) * 4], 0, "no en vertical");
+    }
     use crate::timeline::style::ColorAdjust;
 
     fn at(c: &Canvas, x: u32, y: u32) -> [u8; 4] {
