@@ -308,6 +308,35 @@ pub enum AnimKind {
     Zoom,
     /// Acercamiento lento durante todo el clip (efecto Ken Burns).
     KenBurns,
+    /// Gira media vuelta mientras crece y aparece.
+    Rotate,
+    /// Crece desde pequeño pasándose un poco y vuelve (rebote).
+    Bounce,
+    /// Aparece desde desenfocado.
+    BlurIn,
+    /// Se balancea como un péndulo hasta quedarse quieto.
+    Swing,
+    /// Cae desde arriba y rebota al llegar.
+    Drop,
+    /// Entra desde la izquierda con desenfoque de movimiento.
+    SwipeIn,
+    /// Llega estirado en horizontal y recupera su forma.
+    StretchIn,
+    /// Se despliega como una tarjeta que se voltea.
+    Flip,
+    /// Remolino: una vuelta entera mientras crece desde el centro.
+    Spiral,
+    /// Tiembla hasta quedarse quieto.
+    Shake,
+    /// Fallo digital: separación de colores y saltos que se calman.
+    Glitch,
+}
+
+impl AnimKind {
+    /// La animación procesa la imagen en cada fotograma (desenfoques o separación de colores).
+    pub fn processes_image(self) -> bool {
+        matches!(self, AnimKind::BlurIn | AnimKind::SwipeIn | AnimKind::Glitch)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
@@ -325,6 +354,34 @@ pub struct AnimatedState {
     pub dx: f64,
     pub dy: f64,
     pub scale: f64,
+    /// Giro añadido, en grados.
+    pub rotation: f64,
+    /// Desenfoque añadido, en fracción de la altura del cuadro.
+    pub blur: f64,
+    /// Desenfoque de movimiento en horizontal y en vertical.
+    pub motion_blur: (f64, f64),
+    /// Escala añadida en horizontal y en vertical.
+    pub stretch: (f64, f64),
+    /// Separación de colores, en fracción del ancho del cuadro.
+    pub rgb_split: f64,
+}
+
+/// Caída con botes al llegar («bounce out»).
+fn ease_out_bounce(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    let (n1, d1) = (7.5625, 2.75);
+    if t < 1.0 / d1 {
+        n1 * t * t
+    } else if t < 2.0 / d1 {
+        let t = t - 1.5 / d1;
+        n1 * t * t + 0.75
+    } else if t < 2.5 / d1 {
+        let t = t - 2.25 / d1;
+        n1 * t * t + 0.9375
+    } else {
+        let t = t - 2.625 / d1;
+        n1 * t * t + 0.984375
+    }
 }
 
 /// Curva suave de 0 a 1 (`ease-out` cúbica).
@@ -336,7 +393,7 @@ fn ease_out(t: f64) -> f64 {
 /// Opacidad y movimiento de las animaciones y fundidos de un clip.
 /// `local` es el fotograma dentro del clip (0 = primero) y `duration` su duración.
 pub fn animate(local: f64, duration: f64, fade_in: i64, fade_out: i64, anim_in: Animation, anim_out: Animation) -> AnimatedState {
-    let mut st = AnimatedState { opacity: 1.0, dx: 0.0, dy: 0.0, scale: 1.0 };
+    let mut st = AnimatedState { opacity: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, rotation: 0.0, blur: 0.0, motion_blur: (0.0, 0.0), stretch: (1.0, 1.0), rgb_split: 0.0 };
     let pos = local + 0.5; // centro del fotograma
     if fade_in > 0 && pos < fade_in as f64 {
         st.opacity *= (pos / fade_in as f64).clamp(0.0, 1.0);
@@ -357,6 +414,53 @@ pub fn animate(local: f64, duration: f64, fade_in: i64, fade_out: i64, anim_in: 
             AnimKind::Zoom => {
                 st.scale *= 0.6 + 0.4 * e;
                 st.opacity *= e;
+            }
+            AnimKind::Rotate => {
+                st.rotation -= 180.0 * (1.0 - e);
+                st.scale *= 0.5 + 0.5 * e;
+                st.opacity *= e;
+            }
+            AnimKind::Bounce => {
+                st.scale *= 0.3 + 0.7 * ease_out_back(p);
+                st.opacity *= (3.0 * p).min(1.0);
+            }
+            AnimKind::BlurIn => {
+                st.blur = st.blur.hypot(0.04 * (1.0 - e));
+                st.opacity *= e;
+            }
+            AnimKind::Swing => {
+                st.rotation += 20.0 * (1.0 - p).powi(2) * (3.0 * std::f64::consts::PI * p).cos();
+                st.opacity *= (3.0 * p).min(1.0);
+            }
+            AnimKind::Drop => st.dy -= 1.0 - ease_out_bounce(p),
+            AnimKind::SwipeIn => {
+                st.dx -= 1.0 - e;
+                st.motion_blur.0 = st.motion_blur.0.hypot(0.08 * (1.0 - e));
+            }
+            AnimKind::StretchIn => {
+                st.stretch.0 *= 1.0 + 1.5 * (1.0 - e);
+                st.opacity *= e;
+            }
+            AnimKind::Flip => {
+                st.stretch.0 *= (std::f64::consts::FRAC_PI_2 * p.clamp(0.0, 1.0)).sin();
+                st.opacity *= (4.0 * p).min(1.0);
+            }
+            AnimKind::Spiral => {
+                st.rotation -= 360.0 * (1.0 - e);
+                st.scale *= e.max(0.01);
+                st.opacity *= e;
+            }
+            AnimKind::Shake => {
+                let q = (1.0 - p).clamp(0.0, 1.0);
+                st.dx += 0.04 * q * jitter(p, 1.0);
+                st.dy += 0.03 * q * jitter(p, 3.7);
+                st.opacity *= (3.0 * p).min(1.0);
+            }
+            AnimKind::Glitch => {
+                let q = (1.0 - p).clamp(0.0, 1.0);
+                st.dx += 0.03 * q * jitter(p, 0.0);
+                st.rgb_split += 0.03 * q;
+                st.opacity *= (4.0 * p).min(1.0);
             }
         }
     };
@@ -1765,6 +1869,47 @@ mod tests {
         assert_eq!(fl.flash, Some((1.0, 1.0)));
         let w = transition_frame(TransitionKind::WhipLeft, 0.5, 1.0);
         assert!((w.out_offset.0 + 0.5).abs() < 1e-9 && (w.in_blur - 0.04).abs() < 1e-9);
+    }
+
+    #[test]
+    fn clip_animations_end_in_place_and_match_shared_reference_values() {
+        // Los mismos casos están en src/lib/look.test.ts.
+        let kinds = [
+            AnimKind::Rotate,
+            AnimKind::Bounce,
+            AnimKind::BlurIn,
+            AnimKind::Swing,
+            AnimKind::Drop,
+            AnimKind::SwipeIn,
+            AnimKind::StretchIn,
+            AnimKind::Flip,
+            AnimKind::Spiral,
+            AnimKind::Shake,
+            AnimKind::Glitch,
+        ];
+        let none = Animation { kind: AnimKind::None, frames: 0 };
+        for kind in kinds {
+            let a = Animation { kind, frames: 30 };
+            // Pasada la animación de entrada, el clip está tal cual.
+            let s = animate(40.0, 100.0, 0, 0, a, none);
+            assert_eq!((s.opacity, s.dx, s.dy, s.scale, s.rotation, s.blur), (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), "{kind:?}");
+            assert_eq!((s.motion_blur, s.stretch, s.rgb_split), ((0.0, 0.0), (1.0, 1.0), 0.0), "{kind:?}");
+            // Al empezar la entrada (y al acabar la salida) el clip no se ve o está fuera.
+            let first = animate(-0.5, 100.0, 0, 0, a, none);
+            let hidden = |s: &AnimatedState| s.opacity <= 0.0 || s.dx.abs() >= 1.0 || s.dy.abs() >= 1.0 || s.stretch.0 <= 0.0;
+            assert!(hidden(&first), "{kind:?}: se ve al empezar {first:?}");
+            let last = animate(99.5, 100.0, 0, 0, none, a);
+            assert!(hidden(&last), "{kind:?}: se ve al acabar {last:?}");
+        }
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let at = |kind| animate(9.0, 100.0, 0, 0, Animation { kind, frames: 30 }, none);
+        let r = at(AnimKind::Rotate);
+        assert!(near(r.rotation, -57.43416666666667) && near(r.scale, 0.8404606481481481));
+        assert!(near(at(AnimKind::Bounce).scale, 0.9527686783981482));
+        assert!(near(at(AnimKind::Swing).rotation, -9.223911669669036));
+        assert!(near(at(AnimKind::Drop).dy, -0.24164930555555564));
+        let g = at(AnimKind::Glitch);
+        assert!(near(g.dx, -0.012064361505770251) && near(g.rgb_split, 0.0205));
     }
 
     #[test]

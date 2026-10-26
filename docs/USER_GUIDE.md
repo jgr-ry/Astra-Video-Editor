@@ -81,6 +81,9 @@ En la parte superior izquierda, junto a **Medios**, hay tres pestañas más:
   todos los cortes** pone la misma transición, con la misma duración, en todos los cortes
   de las pistas de vídeo (se deshace en un paso).
 - **Efectos**: arrastra un filtro sobre un clip para aplicarlo (o selecciona el clip y haz clic).
+  Las **Animaciones de entrada** y **de salida** (girar, rebote, desenfocar, balanceo, caída,
+  temblor, fallo digital…) se aplican al principio o al final del clip seleccionado; pasa el
+  ratón por encima para verlas. Su duración se ajusta en la pestaña *Vídeo* del inspector.
   En **Composición** están la imagen en imagen (el clip pequeño en una esquina, con el mismo
   margen por los cuatro lados), la pantalla dividida (mitad izquierda o derecha, recortando
   los lados del clip) y **Pantalla completa** para volver a llenar el cuadro.

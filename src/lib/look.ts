@@ -448,11 +448,29 @@ export interface AnimatedState {
   dx: number;
   dy: number;
   scale: number;
+  /** Giro añadido (grados), desenfoque (fracción de la altura), desenfoque de movimiento,
+   *  estirado y separación de colores (igual que `AnimatedState` en el núcleo). */
+  rotation: number;
+  blur: number;
+  motionBlur: [number, number];
+  stretch: [number, number];
+  rgbSplit: number;
 }
+
+/** Caída con botes al llegar (igual que `ease_out_bounce`). */
+const easeOutBounce = (x: number) => {
+  const t = clamp(x, 0, 1);
+  const n1 = 7.5625;
+  const d1 = 2.75;
+  if (t < 1 / d1) return n1 * t * t;
+  if (t < 2 / d1) return n1 * (t - 1.5 / d1) ** 2 + 0.75;
+  if (t < 2.5 / d1) return n1 * (t - 2.25 / d1) ** 2 + 0.9375;
+  return n1 * (t - 2.625 / d1) ** 2 + 0.984375;
+};
 
 /** Fundidos y animaciones de un clip en el fotograma `local` (0 = primero). */
 export function animate(local: number, duration: number, look: Look): AnimatedState {
-  const st: AnimatedState = { opacity: 1, dx: 0, dy: 0, scale: 1 };
+  const st: AnimatedState = { opacity: 1, dx: 0, dy: 0, scale: 1, rotation: 0, blur: 0, motionBlur: [0, 0], stretch: [1, 1], rgbSplit: 0 };
   const pos = local + 0.5;
   if (look.fadeIn > 0 && pos < look.fadeIn) st.opacity *= clamp(pos / look.fadeIn, 0, 1);
   if (look.fadeOut > 0 && pos > duration - look.fadeOut) st.opacity *= clamp((duration - pos) / look.fadeOut, 0, 1);
@@ -478,6 +496,57 @@ export function animate(local: number, duration: number, look: Look): AnimatedSt
         st.scale *= 0.6 + 0.4 * e;
         st.opacity *= e;
         break;
+      case "rotate":
+        st.rotation -= 180 * (1 - e);
+        st.scale *= 0.5 + 0.5 * e;
+        st.opacity *= e;
+        break;
+      case "bounce":
+        st.scale *= 0.3 + 0.7 * easeOutBack(p);
+        st.opacity *= Math.min(1, 3 * p);
+        break;
+      case "blurIn":
+        st.blur = Math.hypot(st.blur, 0.04 * (1 - e));
+        st.opacity *= e;
+        break;
+      case "swing":
+        st.rotation += 20 * (1 - p) ** 2 * Math.cos(3 * Math.PI * p);
+        st.opacity *= Math.min(1, 3 * p);
+        break;
+      case "drop":
+        st.dy -= 1 - easeOutBounce(p);
+        break;
+      case "swipeIn":
+        st.dx -= 1 - e;
+        st.motionBlur[0] = Math.hypot(st.motionBlur[0], 0.08 * (1 - e));
+        break;
+      case "stretchIn":
+        st.stretch[0] *= 1 + 1.5 * (1 - e);
+        st.opacity *= e;
+        break;
+      case "flip":
+        st.stretch[0] *= Math.sin((Math.PI / 2) * clamp(p, 0, 1));
+        st.opacity *= Math.min(1, 4 * p);
+        break;
+      case "spiral":
+        st.rotation -= 360 * (1 - e);
+        st.scale *= Math.max(e, 0.01);
+        st.opacity *= e;
+        break;
+      case "shake": {
+        const q = clamp(1 - p, 0, 1);
+        st.dx += 0.04 * q * jitter(p, 1);
+        st.dy += 0.03 * q * jitter(p, 3.7);
+        st.opacity *= Math.min(1, 3 * p);
+        break;
+      }
+      case "glitch": {
+        const q = clamp(1 - p, 0, 1);
+        st.dx += 0.03 * q * jitter(p, 0);
+        st.rgbSplit += 0.03 * q;
+        st.opacity *= Math.min(1, 4 * p);
+        break;
+      }
       default:
         break;
     }
@@ -956,6 +1025,17 @@ export const ANIMATIONS: Array<{ kind: AnimKind; label: string }> = [
   { kind: "slideDown", label: "Deslizar desde abajo" },
   { kind: "zoom", label: "Zoom" },
   { kind: "kenBurns", label: "Acercamiento lento (Ken Burns)" },
+  { kind: "rotate", label: "Girar" },
+  { kind: "bounce", label: "Rebote" },
+  { kind: "blurIn", label: "Desenfocar" },
+  { kind: "swing", label: "Balanceo" },
+  { kind: "drop", label: "Caída" },
+  { kind: "swipeIn", label: "Deslizar con desenfoque" },
+  { kind: "stretchIn", label: "Estirar" },
+  { kind: "flip", label: "Voltear" },
+  { kind: "spiral", label: "Remolino" },
+  { kind: "shake", label: "Temblor" },
+  { kind: "glitch", label: "Fallo digital" },
 ];
 
 /** Filtros: combinaciones de ajustes de color con nombre (se pueden retocar después). */

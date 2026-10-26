@@ -160,13 +160,14 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
   const tr = transformAt(look, local);
   let opacity = opacityAt(look, local) * st.opacity;
   let { dx, dy, scale: k } = st;
-  let rot = 0;
+  // Las animaciones de entrada y salida usan las mismas piezas que las transiciones.
+  let rot = st.rotation;
   let blurOut = 0;
   let blurIn = 0;
   // Estirado, desenfoque de movimiento, separación de colores y luces (igual que draw_layer).
-  let [sx, sy] = [1, 1];
-  let [mbx, mby] = [0, 0];
-  let rgb = 0;
+  let [sx, sy] = st.stretch;
+  let [mbx, mby] = st.motionBlur;
+  let rgb = st.rgbSplit;
   let glows: Glow[] = [];
   let clipPath: string | undefined;
   let clipPoly: LayerView["clipPoly"] = null;
@@ -216,7 +217,7 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
   const s = tr.scale * k;
   const color = look.color;
   // Desenfoque estático y de la transición combinados (dos gaussianas seguidas = una de σ² sumadas).
-  const trBlur = Math.hypot(blurOut, blurIn);
+  const trBlur = Math.hypot(blurOut, blurIn, st.blur);
   const blur: [number, number] = [Math.hypot(color.blur, trBlur, mbx) * fh, Math.hypot(color.blur, trBlur, mby) * fh];
   // Separación de colores en píxeles del cuadro, antes de escalar (como en la exportación).
   const rgbPx = Math.round(rgb * fw);

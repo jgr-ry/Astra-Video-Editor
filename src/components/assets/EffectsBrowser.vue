@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { colorMatrix, EFFECTS, FILTERS, layoutPresets, matrixValues, NEUTRAL_COLOR } from "@/lib/look";
-import type { LookData } from "@/lib/types";
+import { ANIMATIONS, colorMatrix, EFFECTS, FILTERS, layoutPresets, matrixValues, NEUTRAL_COLOR } from "@/lib/look";
+import type { AnimKind, LookData } from "@/lib/types";
+import AnimationThumb from "./AnimationThumb.vue";
 import { useTimeline } from "@/stores/timeline";
 import { useNotices } from "@/stores/notices";
 import { useProject } from "@/stores/project";
@@ -17,7 +18,7 @@ interface Item {
   id: string;
   label: string;
   patch: LookData;
-  swatch: { filter?: string; vignette?: number; blur?: number; anim?: string; box?: { left: number; top: number; width: number; height: number } };
+  swatch: { filter?: string; vignette?: number; blur?: number; anim?: string; box?: { left: number; top: number; width: number; height: number }; motion?: { kind: AnimKind; side: "in" | "out" } };
 }
 
 const filters = computed<Item[]>(() =>
@@ -41,6 +42,17 @@ const layouts = computed<Item[]>(() => {
 });
 
 const sec = (s: number) => Math.round(s * tl.fps);
+/** Animaciones de entrada o de salida (una por tipo), con su miniatura animada. */
+const motions = (side: "in" | "out") =>
+  ANIMATIONS.filter((a) => a.kind !== "none" && a.kind !== "kenBurns").map<Item>((a) => ({
+    id: `${side}-${a.kind}`,
+    label: a.label,
+    patch: side === "in" ? { animIn: { kind: a.kind, frames: sec(0.6) } } : { animOut: { kind: a.kind, frames: sec(0.6) } },
+    swatch: { motion: { kind: a.kind, side } },
+  }));
+const animIn = computed(() => motions("in"));
+const animOut = computed(() => motions("out"));
+
 const animations = computed<Item[]>(() => [
   { id: "fade", label: "Aparecer y desaparecer", patch: { animIn: { kind: "fade", frames: sec(0.5) }, animOut: { kind: "fade", frames: sec(0.5) } }, swatch: { anim: "fade" } },
   { id: "slide-l", label: "Entrar desde la izquierda", patch: { animIn: { kind: "slideLeft", frames: sec(0.6) } }, swatch: { anim: "slide-l" } },
@@ -66,7 +78,9 @@ function drag(e: PointerEvent, item: Item) {
 const sections = computed(() => [
   { title: "Filtros", items: filters.value },
   { title: "Efectos", items: effects.value },
-  { title: "Animaciones", items: animations.value },
+  { title: "Animaciones de entrada", items: animIn.value },
+  { title: "Animaciones de salida", items: animOut.value },
+  { title: "Animaciones combinadas", items: animations.value },
   { title: "Composición", items: layouts.value },
 ]);
 </script>
@@ -93,7 +107,8 @@ const sections = computed(() => [
           @pointerdown="drag($event, it)"
           @click="apply(it)"
         >
-          <span v-if="it.swatch.box" class="swatch layout">
+          <AnimationThumb v-if="it.swatch.motion" :kind="it.swatch.motion.kind" :side="it.swatch.motion.side" />
+          <span v-else-if="it.swatch.box" class="swatch layout">
             <span
               class="scene"
               :style="{ left: `${it.swatch.box.left * 100}%`, top: `${it.swatch.box.top * 100}%`, width: `${it.swatch.box.width * 100}%`, height: `${it.swatch.box.height * 100}%` }"

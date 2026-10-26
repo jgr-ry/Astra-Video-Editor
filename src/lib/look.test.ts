@@ -252,3 +252,31 @@ describe("composiciones", () => {
     expect(l.patch.keyframes).toEqual({ x: [], y: [], scale: [] });
   });
 });
+
+describe("animaciones de entrada y salida (mismos casos que el núcleo)", () => {
+  const kinds = ["rotate", "bounce", "blurIn", "swing", "drop", "swipeIn", "stretchIn", "flip", "spiral", "shake", "glitch"] as const;
+  it("terminan con el clip en su sitio y empiezan sin verse", () => {
+    for (const kind of kinds) {
+      const look = lookOf({ animIn: { kind, frames: 30 } });
+      const s = animate(40, 100, look);
+      expect([s.opacity, s.dx + 0, s.dy + 0, s.scale, s.rotation + 0, s.blur], kind).toEqual([1, 0, 0, 1, 0, 0]);
+      expect([s.motionBlur.map((v) => v + 0), s.stretch, s.rgbSplit + 0], kind).toEqual([[0, 0], [1, 1], 0]);
+      const first = animate(-0.5, 100, look);
+      const hidden = first.opacity <= 0 || Math.abs(first.dx) >= 1 || Math.abs(first.dy) >= 1 || first.stretch[0] <= 0;
+      expect(hidden, kind).toBe(true);
+      const out = animate(99.5, 100, lookOf({ animOut: { kind, frames: 30 } }));
+      expect(out.opacity <= 0 || Math.abs(out.dx) >= 1 || Math.abs(out.dy) >= 1 || out.stretch[0] <= 0, kind).toBe(true);
+    }
+  });
+
+  it("coinciden con los valores de referencia", () => {
+    const at = (kind: (typeof kinds)[number]) => animate(9, 100, lookOf({ animIn: { kind, frames: 30 } }));
+    expect(at("rotate").rotation).toBeCloseTo(-57.43416666666667, 9);
+    expect(at("rotate").scale).toBeCloseTo(0.8404606481481481, 9);
+    expect(at("bounce").scale).toBeCloseTo(0.9527686783981482, 9);
+    expect(at("swing").rotation).toBeCloseTo(-9.223911669669036, 9);
+    expect(at("drop").dy).toBeCloseTo(-0.24164930555555564, 9);
+    expect(at("glitch").dx).toBeCloseTo(-0.012064361505770251, 9);
+    expect(at("glitch").rgbSplit).toBeCloseTo(0.0205, 9);
+  });
+});

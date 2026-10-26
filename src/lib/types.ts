@@ -129,7 +129,26 @@ export interface ColorAdjust {
   vignette: number;
 }
 
-export type AnimKind = "none" | "fade" | "slideLeft" | "slideRight" | "slideUp" | "slideDown" | "zoom" | "kenBurns";
+export type AnimKind =
+  | "none"
+  | "fade"
+  | "slideLeft"
+  | "slideRight"
+  | "slideUp"
+  | "slideDown"
+  | "zoom"
+  | "kenBurns"
+  | "rotate"
+  | "bounce"
+  | "blurIn"
+  | "swing"
+  | "drop"
+  | "swipeIn"
+  | "stretchIn"
+  | "flip"
+  | "spiral"
+  | "shake"
+  | "glitch";
 
 export interface Animation {
   kind: AnimKind;

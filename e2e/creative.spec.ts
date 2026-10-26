@@ -255,7 +255,9 @@ test("transiciones dinámicas: fallo digital y fuga de luz en el monitor", async
   await page.getByRole("tab", { name: "Transiciones" }).click();
   // Los grupos dinámicos van primero en el catálogo.
   await expect(page.locator(".transitions h3").first()).toHaveText("Dinámicas");
-  const from = (await page.locator(".transitions .card", { hasText: "Fallo digital" }).boundingBox())!;
+  const glitch = page.locator(".transitions .card", { hasText: "Fallo digital" });
+  await glitch.scrollIntoViewIfNeeded();
+  const from = (await glitch.boundingBox())!;
   const second = (await page.locator(".row.video .clip").nth(1).boundingBox())!;
   await page.mouse.move(from.x + 20, from.y + 20);
   await page.mouse.down();
@@ -296,4 +298,23 @@ test("aplicar una transición a todos los cortes", async ({ page }) => {
   // Un solo paso de deshacer.
   await page.keyboard.press("Control+z");
   await expect.poll(async () => (await videoTracks())[0]!.transitions?.length).toBe(1);
+});
+
+test("animaciones de entrada y salida desde el panel de efectos", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  await page.locator(".row.video .clip").first().click();
+  await page.getByRole("tab", { name: "Efectos" }).click();
+  await page.getByRole("button", { name: "Animaciones de entrada: Rebote" }).click();
+  await page.getByRole("button", { name: "Animaciones de salida: Remolino" }).click();
+  await expect.poll(async () => {
+    const l = (await videoTracks())[0]!.clips[0]!.look;
+    return `${l?.animIn?.kind}/${l?.animOut?.kind}`;
+  }).toBe("bounce/spiral");
+  // Al principio del clip, el monitor lo muestra más pequeño (está rebotando).
+  const clip = (await page.locator(".row.video .clip").first().boundingBox())!;
+  const ruler = (await page.locator(".timeline .ruler").boundingBox())!;
+  await page.mouse.click(clip.x + 2, ruler.y + ruler.height / 2);
+  await expect.poll(async () => (await page.locator(".program .clipbox.shown .layer").getAttribute("style")) ?? "").toMatch(/scale\(0\.[0-9]/);
+  await page.locator(".effects").getByRole("heading", { name: "Animaciones de entrada" }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: resolve(SHOTS, "animations.png") });
 });

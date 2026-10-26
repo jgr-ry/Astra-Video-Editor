@@ -486,3 +486,26 @@ fn capcut_style_transitions_are_exported_like_the_preview() {
     assert!(left[0] > 200 && left[1] > 200 && left[2] < 60, "amarillo a la izquierda {left:?}");
     assert!(right[0] < 60 && right[1] > 200 && right[2] > 200, "cian a la derecha {right:?}");
 }
+
+#[test]
+fn new_clip_animations_are_exported() {
+    let (env, ids) = setup(&["red_2s.mp4", "greenscreen_2s.mp4"]);
+    let a = add(&env, ids[0], 0, Some(60), None);
+    let b = add(&env, ids[1], 60, Some(60), None);
+    let look = |clip, patch: serde_json::Value| env.editor.timeline_edit(TimelineOp::UpdateLook { clip_ids: vec![clip], patch, label: None }).unwrap();
+    look(a, json!({ "animIn": { "kind": "rotate", "frames": 30 } }));
+    look(b, json!({ "animIn": { "kind": "blurIn", "frames": 30 } }));
+    let out = export(&env, ExportFormat::Mp4H264);
+    // Girar: a los 9 fotogramas está girado ~57° y más pequeño: las esquinas, negras.
+    let f = frame(&out, 9);
+    assert!(near(px(&f, 5, 5), [0, 0, 0], 20), "{:?}", px(&f, 5, 5));
+    // (Y aún medio transparente: aparece a la vez que gira.)
+    let c = px(&f, 160, 90);
+    assert!(c[0] > 100 && c[1] < 50 && c[2] < 50, "{c:?}");
+    assert!(near(px(&frame(&out, 40), 5, 5), RED, 16), "en su sitio al terminar");
+    // Desenfocar: al principio, el borde del recuadro blanco está difuminado; al final, nítido.
+    let edge = |f: &[u8]| px(f, 122, 90)[0];
+    let soft = edge(&frame(&out, 63));
+    let sharp = edge(&frame(&out, 100));
+    assert!(soft < sharp - 40, "borde difuminado {soft} frente a {sharp}");
+}

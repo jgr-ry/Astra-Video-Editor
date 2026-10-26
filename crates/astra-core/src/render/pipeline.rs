@@ -490,7 +490,7 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
             transition_frame(w.kind, 0.5, 1.0).processes_image()
         })
     };
-    let keep_pre = blurs(seg.tr_in) || blurs(seg.tr_out);
+    let keep_pre = blurs(seg.tr_in) || blurs(seg.tr_out) || look.anim_in.kind.processes_image() || look.anim_out.kind.processes_image();
     // Clave, desenfoque tras la clave y color.
     let prepare_still = |px: &mut Vec<u8>, w: u32, h: u32| {
         if let Some(k) = &chroma {
@@ -597,12 +597,13 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
     let tf = look.transform_at(local);
     let mut opacity = look.opacity_at(local) * st.opacity;
     let (mut dx, mut dy, mut k) = (st.dx, st.dy, st.scale);
-    let mut rot = 0.0;
+    // Las animaciones de entrada y salida usan las mismas piezas que las transiciones.
+    let mut rot = st.rotation;
     let (mut blur_out, mut blur_in) = (0.0, 0.0);
-    // Estirado, desenfoque de movimiento y separación de colores de las transiciones.
-    let (mut sx, mut sy) = (1.0, 1.0);
-    let (mut mbx, mut mby) = (0.0f64, 0.0f64);
-    let mut rgb = 0.0;
+    // Estirado, desenfoque de movimiento y separación de colores.
+    let (mut sx, mut sy) = st.stretch;
+    let (mut mbx, mut mby) = st.motion_blur;
+    let mut rgb = st.rgb_split;
     let mut glows = Vec::new();
     let mut clip = None;
     let mut circle = None;
@@ -663,7 +664,7 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
         blend: look.blend,
     };
     // Desenfoque de la transición, en píxeles de la capa decodificada (como el estático).
-    let tr_blur = (blur_out * blur_out + blur_in * blur_in).sqrt();
+    let tr_blur = (blur_out * blur_out + blur_in * blur_in + st.blur * st.blur).sqrt();
     let (sigma_x, sigma_y) = (tr_blur.hypot(mbx) * ch * layer.dscale, tr_blur.hypot(mby) * ch * layer.dscale);
     let sigma = sigma_x.max(sigma_y);
     // Separación de colores en píxeles de la capa decodificada (del ancho del cuadro).
