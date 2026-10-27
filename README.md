@@ -71,6 +71,8 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
   la misma interpolación trilineal en WebGL y en la exportación), ajustes de brillo,
   contraste, saturación, temperatura, matiz, tono y sepia, **ruedas de color** de etalonaje
   (sombras, medios tonos y luces), desenfoque y viñeta.
+- **Efectos de vídeo** que duran todo el clip (temblor, fallo digital, aberración, pulso de
+  zoom, latido, desenfoque pulsante, parpadeo, flotar, balanceo), con intensidad y rapidez.
 - **Animaciones** de entrada y salida (aparecer, deslizar, zoom, girar, rebote, desenfocar,
   balanceo, caída, deslizar con desenfoque, estirar, voltear, remolino, temblor, fallo
   digital) con miniaturas animadas, Ken Burns y fundidos.

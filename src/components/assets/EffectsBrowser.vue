@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { ANIMATIONS, colorMatrix, EFFECTS, FILTERS, layoutPresets, matrixValues, NEUTRAL_COLOR } from "@/lib/look";
-import type { AnimKind, LookData } from "@/lib/types";
+import { ANIMATIONS, CLIP_EFFECTS, colorMatrix, EFFECTS, FILTERS, layoutPresets, matrixValues, NEUTRAL_COLOR } from "@/lib/look";
+import type { AnimKind, EffectKind, LookData } from "@/lib/types";
 import AnimationThumb from "./AnimationThumb.vue";
+import EffectThumb from "./EffectThumb.vue";
 import { useTimeline } from "@/stores/timeline";
 import { useNotices } from "@/stores/notices";
 import { useProject } from "@/stores/project";
@@ -18,7 +19,7 @@ interface Item {
   id: string;
   label: string;
   patch: LookData;
-  swatch: { filter?: string; vignette?: number; blur?: number; anim?: string; box?: { left: number; top: number; width: number; height: number }; motion?: { kind: AnimKind; side: "in" | "out" } };
+  swatch: { filter?: string; vignette?: number; blur?: number; anim?: string; box?: { left: number; top: number; width: number; height: number }; motion?: { kind: AnimKind; side: "in" | "out" }; effect?: EffectKind };
 }
 
 const filters = computed<Item[]>(() =>
@@ -34,6 +35,12 @@ const filters = computed<Item[]>(() =>
 const effects = computed<Item[]>(() =>
   EFFECTS.map((e) => ({ id: e.id, label: e.label, patch: { color: e.color }, swatch: { filter: e.color.hue ? `hue-rotate(${e.color.hue}deg)` : undefined, vignette: e.color.vignette, blur: e.color.blur } })),
 );
+
+/** Efectos de vídeo que duran todo el clip (temblor, pulso…), con su miniatura animada. */
+const clipEffects = computed<Item[]>(() => [
+  ...CLIP_EFFECTS.map<Item>((e) => ({ id: `fx-${e.kind}`, label: e.label, patch: { effect: { kind: e.kind, intensity: 0.8, speed: 1 } }, swatch: { effect: e.kind } })),
+  { id: "fx-none", label: "Sin efecto", patch: { effect: null }, swatch: {} },
+]);
 
 const project = useProject();
 const layouts = computed<Item[]>(() => {
@@ -78,6 +85,7 @@ function drag(e: PointerEvent, item: Item) {
 const sections = computed(() => [
   { title: "Filtros", items: filters.value },
   { title: "Efectos", items: effects.value },
+  { title: "Efectos de vídeo", items: clipEffects.value },
   { title: "Animaciones de entrada", items: animIn.value },
   { title: "Animaciones de salida", items: animOut.value },
   { title: "Animaciones combinadas", items: animations.value },
@@ -108,6 +116,7 @@ const sections = computed(() => [
           @click="apply(it)"
         >
           <AnimationThumb v-if="it.swatch.motion" :kind="it.swatch.motion.kind" :side="it.swatch.motion.side" />
+          <EffectThumb v-else-if="it.swatch.effect" :kind="it.swatch.effect" />
           <span v-else-if="it.swatch.box" class="swatch layout">
             <span
               class="scene"

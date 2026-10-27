@@ -1,6 +1,6 @@
-import type { ColorWheels } from "./types";
+import type { ColorWheels, EffectKind } from "./types";
 import { describe, expect, it } from "vitest";
-import { animate, BARS, TRANSITION_GROUPS, layoutPresets, DEFAULT_FILL, fillCss, fillT, revealProgress, revealRects, applyChroma, blendChannel, chromaParams, DEFAULT_CHROMA, BLINDS, evalKeys, transformAt, upsertKey, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame, wheelTransfer, wheelApply, wheelsNeutral, NEUTRAL_WHEELS } from "./look";
+import { animate, BARS, TRANSITION_GROUPS, layoutPresets, DEFAULT_FILL, fillCss, fillT, revealProgress, revealRects, applyChroma, blendChannel, chromaParams, DEFAULT_CHROMA, BLINDS, evalKeys, transformAt, upsertKey, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame, wheelTransfer, wheelApply, wheelsNeutral, NEUTRAL_WHEELS, applyEffect, CLIP_EFFECTS, mergeLook, type AnimatedState } from "./look";
 
 const apply = (m: number[][], rgb: [number, number, number]) => [0, 1, 2].map((i) => m[i]![0]! * rgb[0] + m[i]![1]! * rgb[1] + m[i]![2]! * rgb[2] + m[i]![4]!);
 
@@ -306,5 +306,43 @@ describe("ruedas de color", () => {
     expect(wheelsNeutral(undefined)).toBe(true);
     expect(wheelsNeutral(NEUTRAL_WHEELS)).toBe(true);
     expect(wheelsNeutral(w)).toBe(false);
+  });
+});
+
+describe("efectos de vídeo", () => {
+  const neutral = (): AnimatedState => ({ opacity: 1, dx: 0, dy: 0, scale: 1, rotation: 0, blur: 0, motionBlur: [0, 0], stretch: [1, 1], rgbSplit: 0 });
+  const at = (kind: EffectKind, t: number) => {
+    const st = neutral();
+    applyEffect(st, { kind, intensity: 0.8, speed: 1 }, t);
+    return st;
+  };
+  it("coinciden con los valores de referencia del núcleo (ClipEffect::apply)", () => {
+    const s = at("shake", 0.37);
+    expect(s.dx).toBeCloseTo(0.005870721907204586, 12);
+    expect(s.dy).toBeCloseTo(-0.004282502540314004, 12);
+    expect(s.rotation).toBeCloseTo(1.0171010204956459, 12);
+    expect(s.scale).toBeCloseTo(1.032, 12);
+    const g = at("glitch", 0.05);
+    expect(g.dx).toBeCloseTo(-0.00846206063877689, 12);
+    expect(g.stretch[0]).toBeCloseTo(0.9887172524816308, 12);
+    expect(g.rgbSplit).toBeCloseTo(0.010441373759184594, 12);
+    expect(at("glitch", 0.3)).toEqual(neutral());
+    expect(at("zoomPulse", 0.6).scale).toBeCloseTo(1.0129213771516579, 12);
+    expect(at("heartbeat", 0.1).scale).toBeCloseTo(1.040902969624544, 12);
+    expect(at("flicker", 0.3).opacity).toBeCloseTo(0.8863104404264819, 12);
+    const f = at("float", 1.3);
+    expect(f.dy).toBeCloseTo(-0.0015039988027716516, 12);
+    expect(f.rotation).toBeCloseTo(0.6442463085688974, 12);
+    expect(CLIP_EFFECTS).toHaveLength(9);
+  });
+});
+
+describe("parches de las ruedas de color", () => {
+  it("cambiar una rueda conserva las otras de cada clip", () => {
+    const base = { color: { wheels: { lift: [0.1, 0, 0] as [number, number, number], gain: [1, 1, 0.8] as [number, number, number] } } };
+    const merged = mergeLook(base, { color: { wheels: { gamma: [1.2, 1, 1] } } });
+    expect(merged.color!.wheels).toEqual({ lift: [0.1, 0, 0], gain: [1, 1, 0.8], gamma: [1.2, 1, 1] });
+    expect(wheelsNeutral({ gamma: [1, 1, 1] })).toBe(true);
+    expect(wheelsNeutral({ gamma: [1.1, 1, 1] })).toBe(false);
   });
 });

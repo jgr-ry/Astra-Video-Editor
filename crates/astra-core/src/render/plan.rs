@@ -113,6 +113,8 @@ pub struct VideoSegment {
     pub curve: Option<CurveTiming>,
     /// Fotogramas por segundo del medio (para decodificarlo entero con curva).
     pub source_fps: Option<f64>,
+    /// Fotogramas por segundo del proyecto (para los efectos, que van en segundos).
+    pub fps: f64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -362,6 +364,7 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
                 tr_out,
                 lut,
                 curve,
+                fps: tb.rate.as_f64(),
                 source_fps: media_item.and_then(|m| m.info.video.as_ref()).and_then(|v| v.frame_rate.or(v.nominal_frame_rate)).map(|r| r.as_f64()).filter(|r| r.is_finite() && *r > 0.0),
             });
         }

@@ -78,9 +78,9 @@ const WHEELS = [
   { key: "gain", label: "Luces", neutral: 1, range: 0.3, levelRange: 0.6, log: false },
 ] as const;
 const WHEEL_LABEL = { lift: "Sombras", gamma: "Medios tonos", gain: "Luces" } as const;
-const withWheel = (key: keyof ColorWheels, v: [number, number, number]): ColorWheels => ({ ...wheels.value, [key]: v });
-const previewWheel = (key: keyof ColorWheels, v: [number, number, number]) => preview({ wheels: withWheel(key, v) });
-const commitWheel = (key: keyof ColorWheels, v: [number, number, number]) => commit({ wheels: withWheel(key, v) }, `Rueda de color: ${WHEEL_LABEL[key]}`);
+// Solo la rueda que cambia: con varios clips, cada uno conserva sus otras dos ruedas.
+const previewWheel = (key: keyof ColorWheels, v: [number, number, number]) => preview({ wheels: { [key]: v } });
+const commitWheel = (key: keyof ColorWheels, v: [number, number, number]) => commit({ wheels: { [key]: v } }, `Rueda de color: ${WHEEL_LABEL[key]}`);
 
 const changed = computed(() => hasColor(color.value) || color.value.blur > 0 || color.value.vignette > 0);
 

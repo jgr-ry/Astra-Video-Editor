@@ -134,8 +134,8 @@ export interface ColorAdjust {
   sepia: number;
   blur: number;
   vignette: number;
-  /** Ruedas de color (se omite si son neutras). */
-  wheels?: ColorWheels;
+  /** Ruedas de color (se omite si son neutras; un parche puede traer solo alguna). */
+  wheels?: Partial<ColorWheels>;
 }
 
 export type AnimKind =
@@ -234,6 +234,16 @@ export interface LutTable {
   rgb: number[];
 }
 
+/** Efectos de vídeo que duran todo el clip (style.rs, `EffectKind`). */
+export type EffectKind = "shake" | "glitch" | "rgbPulse" | "zoomPulse" | "heartbeat" | "blurPulse" | "flicker" | "float" | "swing";
+
+/** Efecto aplicado a un clip: intensidad (0–1) y rapidez (1 = normal). */
+export interface ClipEffect {
+  kind: EffectKind;
+  intensity: number;
+  speed: number;
+}
+
 export interface LookData {
   lut?: LutRef | null;
   crop?: Partial<Crop>;
@@ -249,6 +259,7 @@ export interface LookData {
   animIn?: Partial<Animation>;
   animOut?: Partial<Animation>;
   mask?: Partial<Mask>;
+  effect?: ClipEffect | null;
 }
 
 /** Aspecto con todos los valores (ver `lookOf`). */
@@ -267,6 +278,7 @@ export interface Look {
   animIn: Animation;
   animOut: Animation;
   mask: Mask;
+  effect: ClipEffect | null;
 }
 
 export type TextAlign = "left" | "center" | "right";

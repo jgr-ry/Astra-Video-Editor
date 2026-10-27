@@ -200,8 +200,9 @@ impl Varispeed {
     }
 
     /// Añade muestras del medio y deja en `out` las de salida que ya se pueden calcular.
-    /// Acelerado, cada muestra es la media de su tramo (si no, los agudos se doblarían
-    /// en sonidos que no existen); a velocidad normal o menor, se interpola.
+    /// Acelerado, cada muestra es la media de su tramo de la señal interpolada (si no,
+    /// los agudos se doblarían en sonidos que no existen); a velocidad normal o menor,
+    /// se interpola.
     fn push(&mut self, input: &[f32], out: &mut Vec<f32>) {
         let ch = self.channels;
         self.src.extend_from_slice(input);
@@ -210,15 +211,24 @@ impl Varispeed {
         loop {
             let (pos, step) = self.window(self.done);
             if step > 1.0 {
-                let (lo, hi) = ((pos - step / 2.0).max(0.0).ceil() as usize, (pos + step / 2.0).floor() as usize);
-                if hi + 1 >= have {
+                // Integral exacta de la recta entre cada par de muestras, con los bordes
+                // del tramo pesados por lo que ocupan.
+                let (a, b) = ((pos - step / 2.0).max(0.0), pos + step / 2.0);
+                let (first, last) = ((a.floor() as usize).max(self.base), b.floor() as usize);
+                if last + 1 >= have || b <= a {
                     break;
                 }
-                let lo = lo.clamp(self.base, hi);
-                let n = (hi - lo + 1) as f32;
                 for c in 0..ch {
-                    let sum: f32 = (lo..=hi).map(|i| self.src[(i - self.base) * ch + c]).sum();
-                    out.push(sum / n);
+                    let at = |i: usize| self.src[(i - self.base) * ch + c] as f64;
+                    let mut acc = 0.0;
+                    for k in first..=last {
+                        let (t0, t1) = ((a - k as f64).max(0.0), (b - k as f64).min(1.0));
+                        if t1 > t0 {
+                            let (s0, s1) = (at(k), at(k + 1));
+                            acc += (t1 - t0) * s0 + (s1 - s0) * (t1 * t1 - t0 * t0) / 2.0;
+                        }
+                    }
+                    out.push((acc / (b - a)) as f32);
                 }
             } else {
                 let i = pos.floor() as usize;
@@ -729,7 +739,11 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
             transition_frame(w.kind, 0.5, 1.0).processes_image()
         })
     };
-    let keep_pre = blurs(seg.tr_in) || blurs(seg.tr_out) || look.anim_in.kind.processes_image() || look.anim_out.kind.processes_image();
+    let keep_pre = blurs(seg.tr_in)
+        || blurs(seg.tr_out)
+        || look.anim_in.kind.processes_image()
+        || look.anim_out.kind.processes_image()
+        || look.effect.is_some_and(|e| e.kind.processes_image());
     // Clave, desenfoque tras la clave y color.
     let prepare_still = |px: &mut Vec<u8>, w: u32, h: u32| {
         if let Some(k) = &chroma {
@@ -832,7 +846,10 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
     let s = &layer.seg;
     let look = &s.look;
     let local = (f - s.clip_start) as f64;
-    let st = animate(local, s.clip_duration as f64, look.fade_in, look.fade_out, look.anim_in, look.anim_out);
+    let mut st = animate(local, s.clip_duration as f64, look.fade_in, look.fade_out, look.anim_in, look.anim_out);
+    if let Some(e) = look.effect {
+        e.apply(&mut st, (local + 0.5) / s.fps);
+    }
     let tf = look.transform_at(local);
     let mut opacity = look.opacity_at(local) * st.opacity;
     let (mut dx, mut dy, mut k) = (st.dx, st.dy, st.scale);
@@ -1152,6 +1169,40 @@ mod tests {
         use crate::timeline::{speed::SpeedCurve, TimeBase};
         let timing = super::super::plan::CurveTiming { curve: SpeedCurve::new(preset), tb: TimeBase::new(Rational::integer(30)), source_in_us: 0, duration: 90, speed, clip_offset: 0 };
         Selector { timing, rate: 30.0, first: 0, received: 0, emitted: 0, kept: None }
+    }
+
+    #[test]
+    fn varispeed_keeps_a_tone_clean_when_speeding_up() {
+        use crate::timeline::{speed::SpeedCurve, speed::SpeedPreset, TimeBase};
+        // En su primer 42 %, «Salto» va a velocidad constante: 1,3× con esta media.
+        let area = 0.42 + 2.0 * 0.08 * 2.5 + 0.42;
+        let timing = super::super::plan::CurveTiming { curve: SpeedCurve::new(SpeedPreset::JumpCut), tb: TimeBase::new(Rational::integer(30)), source_in_us: 0, duration: 300, speed: 1.3 * area, clip_offset: 0 };
+        let sr = 48_000.0;
+        let src: Vec<f32> = (0..96_000).map(|i| (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / sr).sin() as f32).collect();
+        let mut v = Varispeed { timing, start_us: 0, channels: 1, sample_rate: sr, frames_per_sample: 30.0 / sr, src: Vec::new(), base: 0, done: 0 };
+        let mut out = Vec::new();
+        let mut all = Vec::new();
+        for chunk in src.chunks(4096) {
+            v.push(chunk, &mut out);
+            all.extend_from_slice(&out);
+        }
+        // Medio segundo a 1300 Hz: se ajusta la mejor senoide y se mide lo que sobra.
+        let s = &all[2_000..26_000];
+        let w = 2.0 * std::f64::consts::PI * 1300.0 / sr;
+        let (mut c, mut sn) = (0.0, 0.0);
+        for (i, &x) in s.iter().enumerate() {
+            c += x as f64 * (w * i as f64).cos();
+            sn += x as f64 * (w * i as f64).sin();
+        }
+        let (c, sn) = (2.0 * c / s.len() as f64, 2.0 * sn / s.len() as f64);
+        let (mut sig, mut err) = (0.0, 0.0);
+        for (i, &x) in s.iter().enumerate() {
+            let fit = c * (w * i as f64).cos() + sn * (w * i as f64).sin();
+            sig += fit * fit;
+            err += (x as f64 - fit).powi(2);
+        }
+        let snr = 10.0 * (sig / err).log10();
+        assert!(snr > 40.0, "relación señal/ruido {snr:.1} dB");
     }
 
     #[test]

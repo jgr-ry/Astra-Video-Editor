@@ -101,7 +101,9 @@ Selecciona un clip y usa las pestañas de la derecha:
 
 - **Vídeo**: posición, escala, rotación, volteo, opacidad, encuadre (ajustar, rellenar, estirar),
   recorte de los bordes, máscara rectangular o elíptica, velocidad (de 0,1× a 16×), fundidos y animaciones de entrada
-  y salida. En **Velocidad › Curva** eliges una rampa (Montaje, Héroe, Bala, Salto, Entrada
+  y salida, y un **efecto** continuo (temblor, fallo digital, aberración, pulso de zoom,
+  latido, desenfoque pulsante, parpadeo, flotar o balanceo) con su intensidad y su rapidez;
+  también se aplican con un clic desde **Efectos › Efectos de vídeo**. En **Velocidad › Curva** eliges una rampa (Montaje, Héroe, Bala, Salto, Entrada
   rápida, Salida rápida, Frenar, Acelerar): el clip acelera y frena siguiendo el dibujo, dura
   lo mismo y recorre el mismo tramo del medio (la velocidad elegida pasa a ser la media). El
   sonido cambia de tono con la velocidad, como un disco. Puedes recortar, dividir o rodar el

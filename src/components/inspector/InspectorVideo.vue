@@ -4,7 +4,7 @@ import { ChevronLeft, ChevronRight, FlipHorizontal2, FlipVertical2, RotateCcw } 
 import type { AnimKind, BlendMode, ChromaKey, Clip, Ease, KeyProp, LookData, MaskShape, SpeedPreset, Track } from "@/lib/types";
 import { curveRange as rangeOf, SPEED_PRESETS } from "@/lib/speed";
 import SpeedCurveGraph from "./SpeedCurveGraph.vue";
-import { ANIMATIONS, BLEND_MODES, chromaParams, DEFAULT_CHROMA, DEFAULT_MASK, keyAt, lookOf, NEUTRAL_TRANSFORM, opacityAt, transformAt, upsertKey } from "@/lib/look";
+import { ANIMATIONS, CLIP_EFFECTS, BLEND_MODES, chromaParams, DEFAULT_CHROMA, DEFAULT_MASK, keyAt, lookOf, NEUTRAL_TRANSFORM, opacityAt, transformAt, upsertKey } from "@/lib/look";
 import { mediaIdOf, textOf } from "@/lib/timeline";
 import { formatTimecode } from "@/lib/timecode";
 import { useTimeline } from "@/stores/timeline";
@@ -64,6 +64,13 @@ function setEase(ease: Ease) {
   const keyframes: LookData["keyframes"] = {};
   for (const { prop, key } of keysHere.value) keyframes[prop] = upsertKey(look.value.keyframes[prop], f, key!.value, ease);
   void commit({ keyframes }, "Curva de animación");
+}
+
+// --- Efecto de vídeo ---
+function setEffect(kind: string) {
+  const e = CLIP_EFFECTS.find((x) => x.kind === kind);
+  const cur = look.value.effect;
+  void commit({ effect: e ? { kind: e.kind, intensity: cur?.intensity ?? 0.8, speed: cur?.speed ?? 1 } : null }, e ? `Efecto: ${e.label}` : "Quitar efecto");
 }
 
 // --- Velocidad ---
@@ -499,6 +506,47 @@ function resetComposition() {
         unit=" s"
         @commit="(v) => commit({ animOut: { frames: secToFrames(v) } }, 'Animación')"
       />
+    </section>
+
+    <section class="group">
+      <h3>Efecto</h3>
+      <div class="row">
+        <span class="row-label">Tipo</span>
+        <select class="select" aria-label="Efecto de vídeo" :value="look.effect?.kind ?? ''" @change="setEffect(($event.target as HTMLSelectElement).value)">
+          <option value="">Sin efecto</option>
+          <option v-for="e in CLIP_EFFECTS" :key="e.kind" :value="e.kind" :title="e.hint">{{ e.label }}</option>
+        </select>
+      </div>
+      <template v-if="look.effect">
+        <SliderField
+          label="Intensidad"
+          :model-value="look.effect.intensity"
+          :min="0"
+          :max="1"
+          :step="0.01"
+          :neutral="0.8"
+          :to-display="(v) => v * 100"
+          :from-display="(v) => v / 100"
+          unit=" %"
+          @preview="(v) => preview({ effect: { ...look.effect!, intensity: v } })"
+          @commit="(v) => commit({ effect: { ...look.effect!, intensity: v } }, 'Intensidad del efecto')"
+        />
+        <SliderField
+          label="Rapidez"
+          :model-value="Math.log2(look.effect.speed)"
+          :min="-2"
+          :max="2"
+          :step="0.01"
+          :neutral="0"
+          :to-display="(v) => Math.pow(2, v)"
+          :from-display="(v) => Math.log2(Math.min(4, Math.max(0.25, v)))"
+          :decimals="2"
+          unit="×"
+          @preview="(v) => preview({ effect: { ...look.effect!, speed: Math.pow(2, v) } })"
+          @commit="(v) => commit({ effect: { ...look.effect!, speed: Math.round(Math.pow(2, v) * 100) / 100 } }, 'Rapidez del efecto')"
+        />
+      </template>
+      <p class="hint faint">Dura todo el clip y se suma a la animación y a las transiciones.</p>
     </section>
   </div>
 </template>

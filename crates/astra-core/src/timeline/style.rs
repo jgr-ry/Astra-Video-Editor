@@ -1776,6 +1776,105 @@ pub struct Look {
     /// LUT 3D del proyecto que se aplica al clip (tras la clave y antes del color).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lut: Option<LutRef>,
+    /// Efecto continuo (temblor, pulso, fallo digital…) durante todo el clip.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effect: Option<ClipEffect>,
+}
+
+/// Efectos de vídeo que duran todo el clip, como los de los editores de móvil.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EffectKind {
+    /// Cámara en mano nerviosa.
+    Shake,
+    /// Ráfagas de fallo digital: saltos, estirones y separación de colores.
+    Glitch,
+    /// Separación de colores que va y viene.
+    RgbPulse,
+    /// Golpes de zoom a ritmo (dos por segundo a velocidad normal).
+    ZoomPulse,
+    /// Latido doble.
+    Heartbeat,
+    /// Desenfoque que va y viene.
+    BlurPulse,
+    /// Parpadeo como de luz que falla.
+    Flicker,
+    /// Flota suavemente.
+    Float,
+    /// Se balancea a un lado y a otro.
+    Swing,
+}
+
+impl EffectKind {
+    pub const ALL: [EffectKind; 9] = [
+        Self::Shake,
+        Self::Glitch,
+        Self::RgbPulse,
+        Self::ZoomPulse,
+        Self::Heartbeat,
+        Self::BlurPulse,
+        Self::Flicker,
+        Self::Float,
+        Self::Swing,
+    ];
+
+    /// `true` si desenfoca o separa colores (la imagen tiene que procesarse entera).
+    pub fn processes_image(self) -> bool {
+        matches!(self, Self::Glitch | Self::RgbPulse | Self::BlurPulse)
+    }
+}
+
+/// Efecto aplicado a un clip: intensidad (0–1) y rapidez (1 = normal).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipEffect {
+    pub kind: EffectKind,
+    #[serde(default = "full_intensity")]
+    pub intensity: f64,
+    #[serde(default = "full_intensity")]
+    pub speed: f64,
+}
+
+impl ClipEffect {
+    /// Suma el efecto al estado animado en el segundo `t` desde el inicio del clip.
+    pub fn apply(&self, st: &mut AnimatedState, t: f64) {
+        use std::f64::consts::TAU;
+        let i = self.intensity.clamp(0.0, 1.0);
+        let t = t * self.speed.clamp(0.1, 8.0);
+        match self.kind {
+            EffectKind::Shake => {
+                // Cambia unas doce veces por segundo, como una cámara en mano.
+                let k = (t * 12.0).floor();
+                st.dx += 0.02 * i * jitter(k, 1.0);
+                st.dy += 0.02 * i * jitter(k, 2.0);
+                st.rotation += 1.5 * i * jitter(k, 3.0);
+                st.scale *= 1.0 + 0.04 * i;
+            }
+            EffectKind::Glitch => {
+                // Una ráfaga corta cada dos tercios de segundo.
+                if (t * 1.5).fract() < 0.18 {
+                    let k = jitter((t * 24.0).floor(), 4.0);
+                    st.dx += 0.03 * i * k;
+                    st.rgb_split += 0.006 * i + 0.02 * i * k.abs();
+                    st.stretch.0 *= 1.0 + 0.04 * i * k;
+                }
+            }
+            EffectKind::RgbPulse => st.rgb_split += 0.012 * i * (0.5 + 0.5 * (TAU * 1.2 * t).sin()),
+            EffectKind::ZoomPulse => st.scale *= 1.0 + 0.08 * i * (-8.0 * (t * 2.0).fract()).exp(),
+            EffectKind::Heartbeat => {
+                let p = (t * 1.2).fract();
+                let bump = |c: f64| (-((p - c) / 0.05).powi(2)).exp();
+                st.scale *= 1.0 + 0.06 * i * (bump(0.1) + 0.6 * bump(0.3));
+            }
+            EffectKind::BlurPulse => st.blur = st.blur.hypot(0.01 * i * (0.5 - 0.5 * (TAU * 0.8 * t).cos())),
+            EffectKind::Flicker => st.opacity *= 1.0 - 0.5 * i * jitter((t * 15.0).floor(), 5.0).max(0.0),
+            EffectKind::Float => {
+                st.dy += 0.015 * i * (TAU * 0.4 * t).sin();
+                st.rotation += i * (TAU * 0.27 * t).sin();
+            }
+            EffectKind::Swing => st.rotation += 4.0 * i * (TAU * 0.5 * t).sin(),
+        }
+    }
 }
 
 /// Una LUT de la lista del proyecto aplicada a un clip.
@@ -1817,6 +1916,7 @@ impl Default for Look {
             blend: BlendMode::Normal,
             chroma: None,
             lut: None,
+            effect: None,
         }
     }
 }
@@ -1861,6 +1961,15 @@ impl Look {
             && ok(c.vignette, 0.0, 1.0))
         {
             return Err("Un ajuste de color está fuera de rango.".into());
+        }
+        let w = &c.wheels;
+        if !(w.lift.iter().all(|&v| ok(v, -1.0, 1.0)) && w.gamma.iter().all(|&v| ok(v, 0.2, 5.0)) && w.gain.iter().all(|&v| ok(v, 0.0, 4.0))) {
+            return Err("Una rueda de color está fuera de rango.".into());
+        }
+        if let Some(e) = &self.effect {
+            if !(ok(e.intensity, 0.0, 1.0) && ok(e.speed, 0.1, 8.0)) {
+                return Err("La intensidad del efecto debe estar entre 0 y 100 % y su rapidez entre 0,1× y 8×.".into());
+            }
         }
         let cr = &self.crop;
         if !(ok(cr.left, 0.0, 0.95) && ok(cr.right, 0.0, 0.95) && ok(cr.top, 0.0, 0.95) && ok(cr.bottom, 0.0, 0.95)) || cr.left + cr.right > 0.95 || cr.top + cr.bottom > 0.95 {
@@ -2083,6 +2192,32 @@ mod tests {
         assert!((db(mag(hp, 400.0, sr)) + 3.0103).abs() < 0.01 && mag(hp, 10.0, sr) < 0.001);
         let lp = Biquad { kind: BiquadKind::Lowpass, freq: 3000.0, q: std::f64::consts::FRAC_1_SQRT_2, gain: 0.0 }.coefficients(sr);
         assert!((db(mag(lp, 3000.0, sr)) + 3.0103).abs() < 0.01 && db(mag(lp, 20.0, sr)).abs() < 0.001);
+    }
+
+    #[test]
+    fn clip_effects_match_shared_reference_values() {
+        // Los mismos valores se comprueban en src/lib/look.test.ts.
+        let neutral = AnimatedState { opacity: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, rotation: 0.0, blur: 0.0, motion_blur: (0.0, 0.0), stretch: (1.0, 1.0), rgb_split: 0.0 };
+        let at = |kind, t: f64| {
+            let mut st = neutral;
+            ClipEffect { kind, intensity: 0.8, speed: 1.0 }.apply(&mut st, t);
+            st
+        };
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        let s = at(EffectKind::Shake, 0.37);
+        assert!(close(s.dx, 0.005870721907204586) && close(s.dy, -0.004282502540314004) && close(s.rotation, 1.0171010204956459) && close(s.scale, 1.032));
+        let g = at(EffectKind::Glitch, 0.05);
+        assert!(close(g.dx, -0.00846206063877689) && close(g.stretch.0, 0.9887172524816308) && close(g.rgb_split, 0.010441373759184594));
+        assert_eq!(at(EffectKind::Glitch, 0.3), neutral, "entre ráfagas, nada");
+        assert!(close(at(EffectKind::ZoomPulse, 0.6).scale, 1.0129213771516579));
+        assert!(close(at(EffectKind::Heartbeat, 0.1).scale, 1.040902969624544));
+        assert!(close(at(EffectKind::Flicker, 0.3).opacity, 0.8863104404264819));
+        let f = at(EffectKind::Float, 1.3);
+        assert!(close(f.dy, -0.0015039988027716516) && close(f.rotation, 0.6442463085688974));
+        // Sin intensidad no hace nada.
+        let mut st = neutral;
+        ClipEffect { kind: EffectKind::Shake, intensity: 0.0, speed: 1.0 }.apply(&mut st, 0.37);
+        assert_eq!(st, neutral);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { wheelJoin, wheelSplit, type Rgb } from "@/lib/colorWheel";
 
 // Rueda de color de etalonaje: el punto desplaza el color (hacia el tono al que
@@ -36,34 +36,47 @@ function pointAt(e: PointerEvent) {
   const r = wheel.value!.getBoundingClientRect();
   return { x: ((e.clientX - r.left) / r.width) * 2 - 1, y: ((e.clientY - r.top) / r.height) * 2 - 1 };
 }
-let dragging = false;
+// El punto se arrastra de forma relativa (no salta al sitio del clic); con Mayús, a un
+// cuarto de la velocidad. Un clic sin mover no cambia nada.
+let drag: { p0: { x: number; y: number }; s0: { level: number; x: number; y: number }; fine: number; moved: boolean } | null = null;
 function down(e: PointerEvent) {
   (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-  dragging = true;
-  move(e);
+  drag = { p0: pointAt(e), s0: { ...shown.value }, fine: e.shiftKey ? 0.25 : 1, moved: false };
 }
 function move(e: PointerEvent) {
-  if (!dragging) return;
+  if (!drag) return;
   const p = pointAt(e);
-  // Mayús: movimiento fino.
-  const s = shown.value;
   const fine = e.shiftKey ? 0.25 : 1;
-  let x = fine === 1 ? p.x : s.x + (p.x - s.x) * fine;
-  let y = fine === 1 ? p.y : s.y + (p.y - s.y) * fine;
+  if (fine !== drag.fine) {
+    // Al pulsar o soltar Mayús a mitad, se sigue desde donde está el punto.
+    drag = { ...drag, p0: p, s0: { ...shown.value }, fine };
+  }
+  if (Math.hypot(p.x - drag.p0.x, p.y - drag.p0.y) > 0.01) drag.moved = true;
+  if (!drag.moved) return;
+  let x = drag.s0.x + (p.x - drag.p0.x) * fine;
+  let y = drag.s0.y + (p.y - drag.p0.y) * fine;
   const r = Math.hypot(x, y);
   if (r > 1) {
     x /= r;
     y /= r;
   }
-  live.value = { level: s.level, x, y };
-  emit("preview", join(s.level, x, y));
+  live.value = { level: drag.s0.level, x, y };
+  emit("preview", join(drag.s0.level, x, y));
 }
 function up() {
-  if (!dragging) return;
-  dragging = false;
-  if (live.value) emit("commit", join(live.value.level, live.value.x, live.value.y));
-  live.value = null;
+  if (!drag) return;
+  const moved = drag.moved;
+  drag = null;
+  if (moved && live.value) emit("commit", join(live.value.level, live.value.x, live.value.y));
+  else live.value = null;
 }
+// Cuando llega el valor confirmado, deja de mostrarse el provisional.
+watch(
+  () => props.modelValue,
+  () => {
+    if (!drag) live.value = null;
+  },
+);
 function onLevel(e: Event, done: boolean) {
   const level = Number((e.target as HTMLInputElement).value);
   const s = shown.value;
@@ -85,8 +98,13 @@ function nudge(e: KeyboardEvent) {
   const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
   if (!d) return;
   e.preventDefault();
-  const s = state.value;
-  emit("commit", join(s.level, s.x + d[0]!, s.y + d[1]!));
+  // Desde lo que se ve (con la flecha pulsada, el núcleo aún no ha respondido).
+  const s = shown.value;
+  let [x, y] = [s.x + d[0]!, s.y + d[1]!];
+  const r = Math.hypot(x, y);
+  if (r > 1) [x, y] = [x / r, y / r];
+  live.value = { level: s.level, x, y };
+  emit("commit", join(s.level, x, y));
 }
 const levelText = computed(() => {
   const v = props.log ? 2 ** (base.value + shown.value.level) : props.neutral + shown.value.level;

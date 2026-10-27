@@ -2,7 +2,7 @@
 // la exportación (crates/astra-core/src/timeline/style.rs y render/layer.rs);
 // las pruebas de ambos lados comparten valores de referencia.
 
-import type { Animation, AnimKind, BlendMode, Fill, Reveal, RevealKind, RevealUnit, ChromaKey, ColorAdjust, ColorWheels, Ease, Fit, Key, KeyProp, Keyframes, Look, LookData, Mask, TextSpec, Transform, TransitionKind } from "./types";
+import type { Animation, AnimKind, BlendMode, ClipEffect, EffectKind, Fill, Reveal, RevealKind, RevealUnit, ChromaKey, ColorAdjust, ColorWheels, Ease, Fit, Key, KeyProp, Keyframes, Look, LookData, Mask, TextSpec, Transform, TransitionKind } from "./types";
 
 export const NEUTRAL_TRANSFORM: Transform = { x: 0, y: 0, scale: 1, rotation: 0, flipH: false, flipV: false };
 export const NEUTRAL_COLOR: ColorAdjust = { brightness: 1, contrast: 1, saturation: 1, temperature: 0, tint: 0, hue: 0, sepia: 0, blur: 0, vignette: 0 };
@@ -14,7 +14,15 @@ export function mergeLook(base: LookData | undefined, patch: LookData): LookData
   const out: LookData = { ...base };
   for (const [k, v] of Object.entries(patch) as Array<[keyof LookData, unknown]>) {
     const cur = out[k];
-    (out as Record<string, unknown>)[k] = v && typeof v === "object" && cur && typeof cur === "object" ? { ...cur, ...v } : v;
+    let merged = v && typeof v === "object" && cur && typeof cur === "object" ? { ...cur, ...v } : v;
+    // Las ruedas de color van un nivel más abajo (cada rueda por su lado).
+    if (k === "color" && merged && typeof merged === "object") {
+      const c = merged as Partial<ColorAdjust>;
+      const before = (cur as Partial<ColorAdjust> | undefined)?.wheels;
+      const patchW = (v as Partial<ColorAdjust>).wheels;
+      if (before && patchW) merged = { ...c, wheels: { ...before, ...patchW } };
+    }
+    (out as Record<string, unknown>)[k] = merged;
   }
   return out;
 }
@@ -241,6 +249,7 @@ export function lookOf(d: LookData | undefined): Look {
     animIn: { ...NO_ANIM, ...d?.animIn },
     animOut: { ...NO_ANIM, ...d?.animOut },
     mask: { ...DEFAULT_MASK, ...d?.mask },
+    effect: d?.effect ? { ...d.effect, intensity: d.effect.intensity ?? 1, speed: d.effect.speed ?? 1 } : null,
   };
 }
 
@@ -289,10 +298,11 @@ export function maskImage(m: Mask, aspect: number): string | null {
 export const NEUTRAL_WHEELS: ColorWheels = { lift: [0, 0, 0], gamma: [1, 1, 1], gain: [1, 1, 1] };
 
 /** Ruedas de color de un ajuste (neutras si no hay). */
-export const wheelsOf = (c: ColorAdjust): ColorWheels => ({ ...NEUTRAL_WHEELS, ...c.wheels });
+export const wheelsOf = (c: Partial<ColorAdjust>): ColorWheels => ({ ...NEUTRAL_WHEELS, ...c.wheels });
 
-export function wheelsNeutral(w: ColorWheels | undefined): boolean {
-  return !w || (["lift", "gamma", "gain"] as const).every((k) => w[k].every((v, i) => v === NEUTRAL_WHEELS[k][i]));
+export function wheelsNeutral(w: Partial<ColorWheels> | undefined): boolean {
+  const full = { ...NEUTRAL_WHEELS, ...w };
+  return (["lift", "gamma", "gain"] as const).every((k) => full[k].every((v, i) => v === NEUTRAL_WHEELS[k][i]));
 }
 
 /** Pendiente, ordenada y exponente de un canal (igual que `ColorWheels::transfer`). */
@@ -1219,3 +1229,72 @@ export const TITLE_PRESETS: Array<{ id: string; label: string; text: Partial<Tex
     look: { animIn: { kind: "slideDown", frames: 20 } },
   },
 ];
+
+// --- Efectos de vídeo (igual que `ClipEffect::apply` en style.rs) ---
+
+/** Catálogo de efectos de vídeo continuos, en el orden en que se ofrecen. */
+export const CLIP_EFFECTS: { kind: EffectKind; label: string; hint: string }[] = [
+  { kind: "shake", label: "Temblor", hint: "Cámara en mano nerviosa" },
+  { kind: "glitch", label: "Fallo digital", hint: "Ráfagas de saltos y colores separados" },
+  { kind: "rgbPulse", label: "Aberración", hint: "Colores que se separan y se juntan" },
+  { kind: "zoomPulse", label: "Pulso de zoom", hint: "Golpes de zoom a ritmo (120 por minuto)" },
+  { kind: "heartbeat", label: "Latido", hint: "Un latido doble que se repite" },
+  { kind: "blurPulse", label: "Desenfoque pulsante", hint: "Se desenfoca y se enfoca" },
+  { kind: "flicker", label: "Parpadeo", hint: "Como una luz que falla" },
+  { kind: "float", label: "Flotar", hint: "Sube, baja y se inclina suavemente" },
+  { kind: "swing", label: "Balanceo", hint: "Se balancea a un lado y a otro" },
+];
+
+/** Suma un efecto al estado animado en el segundo `t` desde el inicio del clip. */
+export function applyEffect(st: AnimatedState, e: ClipEffect, t: number): void {
+  const TAU = 2 * Math.PI;
+  const i = clamp(e.intensity, 0, 1);
+  t *= clamp(e.speed, 0.1, 8);
+  const fract = (v: number) => v - Math.floor(v);
+  switch (e.kind) {
+    case "shake": {
+      const k = Math.floor(t * 12);
+      st.dx += 0.02 * i * jitter(k, 1);
+      st.dy += 0.02 * i * jitter(k, 2);
+      st.rotation += 1.5 * i * jitter(k, 3);
+      st.scale *= 1 + 0.04 * i;
+      break;
+    }
+    case "glitch":
+      if (fract(t * 1.5) < 0.18) {
+        const k = jitter(Math.floor(t * 24), 4);
+        st.dx += 0.03 * i * k;
+        st.rgbSplit += 0.006 * i + 0.02 * i * Math.abs(k);
+        st.stretch = [st.stretch[0] * (1 + 0.04 * i * k), st.stretch[1]];
+      }
+      break;
+    case "rgbPulse":
+      st.rgbSplit += 0.012 * i * (0.5 + 0.5 * Math.sin(TAU * 1.2 * t));
+      break;
+    case "zoomPulse":
+      st.scale *= 1 + 0.08 * i * Math.exp(-8 * fract(t * 2));
+      break;
+    case "heartbeat": {
+      const p = fract(t * 1.2);
+      const bump = (c: number) => Math.exp(-(((p - c) / 0.05) ** 2));
+      st.scale *= 1 + 0.06 * i * (bump(0.1) + 0.6 * bump(0.3));
+      break;
+    }
+    case "blurPulse":
+      st.blur = Math.hypot(st.blur, 0.01 * i * (0.5 - 0.5 * Math.cos(TAU * 0.8 * t)));
+      break;
+    case "flicker":
+      st.opacity *= 1 - 0.5 * i * Math.max(0, jitter(Math.floor(t * 15), 5));
+      break;
+    case "float":
+      st.dy += 0.015 * i * Math.sin(TAU * 0.4 * t);
+      st.rotation += i * Math.sin(TAU * 0.27 * t);
+      break;
+    case "swing":
+      st.rotation += 4 * i * Math.sin(TAU * 0.5 * t);
+      break;
+  }
+}
+
+/** `true` si el efecto desenfoca o separa colores. */
+export const effectProcessesImage = (k: EffectKind) => k === "glitch" || k === "rgbPulse" || k === "blurPulse";

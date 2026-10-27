@@ -170,12 +170,36 @@ test("ruedas de color: teñir las sombras y restablecer", async ({ page }) => {
   const lift = (await videoTracks())[0]!.clips[0]!.look!.color!.wheels!.lift;
   expect(lift[1]).toBeLessThan(0);
   expect(Math.abs(lift[0] + lift[1] + lift[2])).toBeLessThan(1e-3);
-  // El monitor aplica la misma recta y potencia por canal.
-  await expect(page.locator(".program filter feComponentTransfer")).toHaveCount(2);
+  // El monitor aplica la misma tabla por canal que la exportación.
+  await expect(page.locator(".program filter feComponentTransfer")).toHaveCount(1);
+  await expect(page.locator(".program filter feFuncR")).toHaveAttribute("type", "table");
   await page.screenshot({ path: resolve(SHOTS, "color-wheels.png") });
   await inspector.getByRole("button", { name: "Restablecer ruedas de color" }).click();
   await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.look?.color?.wheels ?? null).toBeNull();
   await expect(page.locator(".program filter feComponentTransfer")).toHaveCount(0);
+});
+
+test("efectos de vídeo: aplicar desde el panel y ajustarlos en el inspector", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  const clip = page.locator(".row.video .clip").first();
+  await seekInto(page, clip);
+  await clip.click();
+  await page.getByRole("tab", { name: "Efectos" }).click();
+  const card = page.getByRole("button", { name: "Efectos de vídeo: Fallo digital" });
+  await card.scrollIntoViewIfNeeded();
+  await card.click();
+  await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.look?.effect?.kind).toBe("glitch");
+  const inspector = page.locator(".inspector");
+  await inspector.getByRole("tab", { name: "Vídeo" }).click();
+  const select = inspector.getByRole("combobox", { name: "Efecto de vídeo" });
+  await select.scrollIntoViewIfNeeded();
+  await expect(select).toHaveValue("glitch");
+  await select.selectOption("swing");
+  await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.look?.effect?.kind).toBe("swing");
+  expect((await videoTracks())[0]!.clips[0]!.look?.effect?.intensity).toBeCloseTo(0.8, 6);
+  await page.screenshot({ path: resolve(SHOTS, "clip-effects.png") });
+  await select.selectOption("");
+  await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.look?.effect ?? null).toBeNull();
 });
 
 test("transiciones con forma y desenfoque en el monitor", async ({ page }) => {

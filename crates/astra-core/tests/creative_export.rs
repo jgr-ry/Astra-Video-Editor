@@ -140,6 +140,25 @@ fn color_wheels_are_exported_like_the_preview() {
 }
 
 #[test]
+fn clip_effects_are_exported() {
+    let (env, ids) = setup(&["red_2s.mp4"]);
+    let clip = add(&env, ids[0], 0, Some(30), None);
+    // Mitad de tamaño (160×90 en el centro) con pulso de zoom: dos golpes por segundo.
+    env.editor
+        .timeline_edit(TimelineOp::UpdateLook {
+            clip_ids: vec![clip],
+            patch: json!({ "transform": { "scale": 0.5 }, "effect": { "kind": "zoomPulse", "intensity": 1.0, "speed": 1.0 } }),
+            label: None,
+        })
+        .unwrap();
+    let out = export(&env, ExportFormat::Mp4H264);
+    // Al empezar el golpe el clip crece un 6 % y su borde izquierdo pasa de x = 80 a x ≈ 75;
+    // casi al final del golpe vuelve a su tamaño.
+    assert!(near(px(&frame(&out, 0), 77, 90), RED, 24), "{:?}", px(&frame(&out, 0), 77, 90));
+    assert!(near(px(&frame(&out, 14), 77, 90), [0, 0, 0], 16), "{:?}", px(&frame(&out, 14), 77, 90));
+}
+
+#[test]
 fn text_and_speed_are_exported() {
     let (env, ids) = setup(&["blue_2s.mp4"]);
     let clip = add(&env, ids[0], 0, None, None);
