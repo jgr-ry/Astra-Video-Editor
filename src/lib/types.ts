@@ -117,6 +117,13 @@ export interface Transform {
   flipV: boolean;
 }
 
+/** Ruedas de color por canal (R, G, B): elevación, gamma y ganancia. */
+export interface ColorWheels {
+  lift: [number, number, number];
+  gamma: [number, number, number];
+  gain: [number, number, number];
+}
+
 export interface ColorAdjust {
   brightness: number;
   contrast: number;
@@ -127,6 +134,8 @@ export interface ColorAdjust {
   sepia: number;
   blur: number;
   vignette: number;
+  /** Ruedas de color (se omite si son neutras). */
+  wheels?: ColorWheels;
 }
 
 export type AnimKind =

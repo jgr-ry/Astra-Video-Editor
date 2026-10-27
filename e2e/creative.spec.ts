@@ -151,6 +151,33 @@ test("curvas de velocidad: elegir una, verla y quitarla", async ({ page }) => {
   await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.playbackRate)).toBe(1);
 });
 
+test("ruedas de color: teñir las sombras y restablecer", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  const clip = page.locator(".row.video .clip").first();
+  await seekInto(page, clip);
+  await clip.click();
+  const inspector = page.locator(".inspector");
+  await inspector.getByRole("tab", { name: "Color" }).click();
+  const shadows = inspector.getByRole("slider", { name: "Sombras: color" });
+  await shadows.scrollIntoViewIfNeeded();
+  const b = (await shadows.boundingBox())!;
+  // Del centro hacia arriba (rojo).
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height * 0.1, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.look?.color?.wheels?.lift[0] ?? 0).toBeGreaterThan(0.08);
+  const lift = (await videoTracks())[0]!.clips[0]!.look!.color!.wheels!.lift;
+  expect(lift[1]).toBeLessThan(0);
+  expect(Math.abs(lift[0] + lift[1] + lift[2])).toBeLessThan(1e-3);
+  // El monitor aplica la misma recta y potencia por canal.
+  await expect(page.locator(".program filter feComponentTransfer")).toHaveCount(2);
+  await page.screenshot({ path: resolve(SHOTS, "color-wheels.png") });
+  await inspector.getByRole("button", { name: "Restablecer ruedas de color" }).click();
+  await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.look?.color?.wheels ?? null).toBeNull();
+  await expect(page.locator(".program filter feComponentTransfer")).toHaveCount(0);
+});
+
 test("transiciones con forma y desenfoque en el monitor", async ({ page }) => {
   await addWithPlus(page, "Plano VP9.webm");
   await addWithPlus(page, "Vertical VP9.webm");

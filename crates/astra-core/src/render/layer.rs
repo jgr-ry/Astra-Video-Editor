@@ -73,6 +73,44 @@ pub fn apply_color(buf: &mut [u8], width: u32, m: &ColorMatrix) {
     });
 }
 
+/// Corrección de color de una capa: la matriz de ajustes y, después, las ruedas de color
+/// (tablas por canal), en el mismo orden que el filtro de la vista previa.
+pub struct Grade {
+    matrix: Option<ColorMatrix>,
+    wheels: Option<Box<[[u8; 256]; 3]>>,
+}
+
+impl Grade {
+    pub fn of(c: &crate::timeline::style::ColorAdjust) -> Option<Self> {
+        let matrix = c.has_color().then(|| c.matrix());
+        let wheels = (!c.wheels.is_neutral()).then(|| {
+            let mut t = Box::new([[0u8; 256]; 3]);
+            for (ch, table) in t.iter_mut().enumerate() {
+                for (v, slot) in table.iter_mut().enumerate() {
+                    *slot = (c.wheels.apply(ch, v as f64 / 255.0) * 255.0).round() as u8;
+                }
+            }
+            t
+        });
+        (matrix.is_some() || wheels.is_some()).then_some(Self { matrix, wheels })
+    }
+
+    pub fn apply(&self, buf: &mut [u8], width: u32) {
+        if let Some(m) = &self.matrix {
+            apply_color(buf, width, m);
+        }
+        if let Some(t) = &self.wheels {
+            parallel_rows(buf, width as usize * 4, |_, row| {
+                for px in row.chunks_exact_mut(4) {
+                    for c in 0..3 {
+                        px[c] = t[c][px[c] as usize];
+                    }
+                }
+            });
+        }
+    }
+}
+
 /// Clave de color: quita el color clave (alfa) y su reflejo en el sujeto.
 pub fn apply_chroma(buf: &mut [u8], width: u32, key: &ChromaParams) {
     parallel_rows(buf, width as usize * 4, |_, row| {

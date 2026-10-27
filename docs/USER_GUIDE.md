@@ -111,7 +111,9 @@ Selecciona un clip y usa las pestañas de la derecha:
   que dan un estilo de color de cine o convierten el perfil «log» de una cámara) y regula su
   **intensidad**. La LUT se aplica antes de los ajustes de color, así que puedes corregir
   encima. Las LUT importadas quedan en el proyecto para usarlas en otros clips y viajan con él
-  al **recopilar medios**.
+  al **recopilar medios**. Las **ruedas de color** (Sombras, Medios, Luces) tiñen cada zona de
+  luminosidad: arrastra el punto hacia un color (con Mayús, más fino; con las flechas, a
+  pasos) y usa la barra de debajo para subir o bajar su nivel. Doble clic deja la rueda neutra.
 - **Audio**: volumen (hasta +12 dB), fundidos de sonido, **fundidos cruzados** entre dos clips
   seguidos de una pista de audio (clic derecho → *Fundido cruzado con el siguiente*, o arrastra
   cualquier transición al corte; su duración se cambia en el inspector), **ecualizador** con preajustes

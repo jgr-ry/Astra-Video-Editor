@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { curveIntegral, curveProgress, curveRelativeSpeed, curveRoomAfter, curveRoomBefore, presetPoints, reshapeClip, SPEED_PRESETS, sourceUsAt, speedAt } from "./speed";
+import { curveIntegral, curveProgress, curveRange, curveRelativeSpeed, curveRoomAfter, curveRoomBefore, presetPoints, reshapeClip, SPEED_PRESETS, sourceUsAt, speedAt } from "./speed";
 import { sourceSecondsAt, trimBounds } from "./timeline";
 import type { Clip, MediaItem, SpeedCurve, Timeline } from "./types";
 
@@ -65,5 +65,13 @@ describe("recortar con curva", () => {
     for (const f of [0, 10, 39]) expect(sourceUsAt(left, f, R)).toBeCloseTo(sourceUsAt(c, f, R), 0);
     for (const f of [40, 60, 89]) expect(sourceUsAt(right, f - 40, R)).toBeCloseTo(sourceUsAt(c, f, R), 0);
     expect(speedAt(right, 10)).toBeCloseTo(speedAt(c, 50), 6);
+  });
+});
+
+describe("rango de una curva", () => {
+  it("usa los vértices de la ventana, como SpeedCurve::range", () => {
+    const [lo, hi] = curveRange({ preset: "montage", from: 0.2, to: 0.7 });
+    expect(lo).toBeCloseTo(0.4838709677419355, 12);
+    expect(hi).toBeCloseTo(1.774193548387097, 12);
   });
 });

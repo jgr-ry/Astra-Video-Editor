@@ -73,11 +73,54 @@ pub struct ColorAdjust {
     pub blur: f64,
     /// Viñeta: oscurecimiento de los bordes, 0–1.
     pub vignette: f64,
+    /// Ruedas de color (sombras, medios tonos y luces), después de los ajustes.
+    #[serde(skip_serializing_if = "ColorWheels::is_neutral")]
+    pub wheels: ColorWheels,
 }
 
 impl Default for ColorAdjust {
     fn default() -> Self {
-        Self { brightness: 1.0, contrast: 1.0, saturation: 1.0, temperature: 0.0, tint: 0.0, hue: 0.0, sepia: 0.0, blur: 0.0, vignette: 0.0 }
+        Self { brightness: 1.0, contrast: 1.0, saturation: 1.0, temperature: 0.0, tint: 0.0, hue: 0.0, sepia: 0.0, blur: 0.0, vignette: 0.0, wheels: ColorWheels::default() }
+    }
+}
+
+/// Ruedas de color por canal (R, G, B), como las de los programas de etalonaje:
+/// `salida = (ganancia · (entrada + elevación · (1 − entrada)))^(1 / gamma)`.
+/// La elevación aclara u oscurece sobre todo las sombras, la gamma los medios tonos y
+/// la ganancia las luces. Es una recta y una potencia por canal, lo mismo que dos
+/// `feComponentTransfer` (lineal y gamma) en la vista previa.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ColorWheels {
+    pub lift: [f64; 3],
+    pub gamma: [f64; 3],
+    pub gain: [f64; 3],
+}
+
+impl Default for ColorWheels {
+    fn default() -> Self {
+        Self { lift: [0.0; 3], gamma: [1.0; 3], gain: [1.0; 3] }
+    }
+}
+
+impl ColorWheels {
+    pub fn is_neutral(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Pendiente, ordenada y exponente del canal `c` (0 = R, 1 = G, 2 = B).
+    pub fn transfer(&self, c: usize) -> (f64, f64, f64) {
+        let lift = self.lift[c].clamp(-1.0, 1.0);
+        let gain = self.gain[c].clamp(0.0, 4.0);
+        let gamma = self.gamma[c].clamp(0.2, 5.0);
+        (gain * (1.0 - lift), gain * lift, 1.0 / gamma)
+    }
+
+    /// Valor de salida (0–1) del canal `c` para una entrada en 0–1, con los recortes a
+    /// 0–1 que hace el navegador entre un paso del filtro y el siguiente.
+    pub fn apply(&self, c: usize, v: f64) -> f64 {
+        let (slope, intercept, exponent) = self.transfer(c);
+        (slope * v + intercept).clamp(0.0, 1.0).powf(exponent)
     }
 }
 
@@ -115,7 +158,8 @@ impl ColorAdjust {
         *self == Self::default()
     }
 
-    /// `true` si hay que tocar los colores (sin contar desenfoque y viñeta).
+    /// `true` si hay que tocar los colores con la matriz (sin contar desenfoque, viñeta
+    /// ni ruedas de color).
     pub fn has_color(&self) -> bool {
         let n = Self::default();
         self.brightness != n.brightness
@@ -1344,6 +1388,43 @@ pub struct Biquad {
     pub gain: f64,
 }
 
+impl Biquad {
+    /// Coeficientes normalizados `[b0, b1, b2, a1, a2]` («Audio EQ Cookbook», las mismas
+    /// fórmulas que los filtros de FFmpeg de `EqPreset::ffmpeg_chain`).
+    pub fn coefficients(&self, sample_rate: f64) -> [f64; 5] {
+        let w0 = 2.0 * std::f64::consts::PI * (self.freq / sample_rate).clamp(1e-6, 0.4999);
+        let (sin, cos) = w0.sin_cos();
+        let a = 10f64.powf(self.gain / 40.0);
+        let (b, d) = match self.kind {
+            BiquadKind::Lowpass | BiquadKind::Highpass | BiquadKind::Peaking => {
+                let alpha = sin / (2.0 * self.q.max(1e-6));
+                match self.kind {
+                    BiquadKind::Lowpass => ([(1.0 - cos) / 2.0, 1.0 - cos, (1.0 - cos) / 2.0], [1.0 + alpha, -2.0 * cos, 1.0 - alpha]),
+                    BiquadKind::Highpass => ([(1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0], [1.0 + alpha, -2.0 * cos, 1.0 - alpha]),
+                    _ => ([1.0 + alpha * a, -2.0 * cos, 1.0 - alpha * a], [1.0 + alpha / a, -2.0 * cos, 1.0 - alpha / a]),
+                }
+            }
+            BiquadKind::Lowshelf | BiquadKind::Highshelf => {
+                // Pendiente S = 1, como en Web Audio y en la cadena de FFmpeg.
+                let alpha = sin / 2.0 * std::f64::consts::SQRT_2;
+                let k = 2.0 * a.sqrt() * alpha;
+                if self.kind == BiquadKind::Lowshelf {
+                    (
+                        [a * ((a + 1.0) - (a - 1.0) * cos + k), 2.0 * a * ((a - 1.0) - (a + 1.0) * cos), a * ((a + 1.0) - (a - 1.0) * cos - k)],
+                        [(a + 1.0) + (a - 1.0) * cos + k, -2.0 * ((a - 1.0) + (a + 1.0) * cos), (a + 1.0) + (a - 1.0) * cos - k],
+                    )
+                } else {
+                    (
+                        [a * ((a + 1.0) + (a - 1.0) * cos + k), -2.0 * a * ((a - 1.0) + (a + 1.0) * cos), a * ((a + 1.0) + (a - 1.0) * cos - k)],
+                        [(a + 1.0) - (a - 1.0) * cos + k, 2.0 * ((a - 1.0) - (a + 1.0) * cos), (a + 1.0) - (a - 1.0) * cos - k],
+                    )
+                }
+            }
+        };
+        [b[0] / d[0], b[1] / d[0], b[2] / d[0], d[1] / d[0], d[2] / d[0]]
+    }
+}
+
 const fn bq(kind: BiquadKind, freq: f64, q: f64, gain: f64) -> Biquad {
     Biquad { kind, freq, q, gain }
 }
@@ -1976,6 +2057,50 @@ mod tests {
         assert!(near(at(AnimKind::Drop).dy, -0.24164930555555564));
         let g = at(AnimKind::Glitch);
         assert!(near(g.dx, -0.012064361505770251) && near(g.rgb_split, 0.0205));
+    }
+
+    #[test]
+    fn eq_biquads_have_the_expected_response() {
+        // |H(e^{jw})| de unos coeficientes [b0, b1, b2, a1, a2].
+        let mag = |k: [f64; 5], f: f64, sr: f64| {
+            let w = 2.0 * std::f64::consts::PI * f / sr;
+            let z1 = (w.cos(), -w.sin());
+            let z2 = ((2.0 * w).cos(), -(2.0 * w).sin());
+            let num = (k[0] + k[1] * z1.0 + k[2] * z2.0, k[1] * z1.1 + k[2] * z2.1);
+            let den = (1.0 + k[3] * z1.0 + k[4] * z2.0, k[3] * z1.1 + k[4] * z2.1);
+            num.0.hypot(num.1) / den.0.hypot(den.1)
+        };
+        let db = |m: f64| 20.0 * m.log10();
+        let sr = 48_000.0;
+        let peak = Biquad { kind: BiquadKind::Peaking, freq: 3000.0, q: 1.0, gain: 4.0 }.coefficients(sr);
+        assert!((db(mag(peak, 3000.0, sr)) - 4.0).abs() < 1e-9 && db(mag(peak, 50.0, sr)).abs() < 0.05);
+        let low = Biquad { kind: BiquadKind::Lowshelf, freq: 120.0, q: 0.7, gain: 6.0 }.coefficients(sr);
+        assert!((db(mag(low, 1.0, sr)) - 6.0).abs() < 0.01 && db(mag(low, 10_000.0, sr)).abs() < 0.05);
+        assert!((db(mag(low, 120.0, sr)) - 3.0).abs() < 0.05, "a mitad de ganancia en la frecuencia del estante");
+        let high = Biquad { kind: BiquadKind::Highshelf, freq: 6000.0, q: 0.7, gain: 5.0 }.coefficients(sr);
+        assert!((db(mag(high, 23_900.0, sr)) - 5.0).abs() < 0.05 && db(mag(high, 100.0, sr)).abs() < 0.05);
+        let hp = Biquad { kind: BiquadKind::Highpass, freq: 400.0, q: std::f64::consts::FRAC_1_SQRT_2, gain: 0.0 }.coefficients(sr);
+        assert!((db(mag(hp, 400.0, sr)) + 3.0103).abs() < 0.01 && mag(hp, 10.0, sr) < 0.001);
+        let lp = Biquad { kind: BiquadKind::Lowpass, freq: 3000.0, q: std::f64::consts::FRAC_1_SQRT_2, gain: 0.0 }.coefficients(sr);
+        assert!((db(mag(lp, 3000.0, sr)) + 3.0103).abs() < 0.01 && db(mag(lp, 20.0, sr)).abs() < 0.001);
+    }
+
+    #[test]
+    fn color_wheels_match_shared_reference_values() {
+        // Los mismos valores se comprueban en src/lib/look.test.ts.
+        let w = ColorWheels { lift: [0.1, 0.0, -0.05], gamma: [1.2, 1.0, 0.8], gain: [1.1, 0.9, 1.0] };
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        let (s, i, e) = w.transfer(0);
+        assert!(close(s, 0.9900000000000001) && close(i, 0.11000000000000001) && close(e, 0.8333333333333334));
+        assert!(close(w.apply(0, 0.3), 0.47278316937950327));
+        assert!(close(w.apply(1, 0.7), 0.63));
+        assert!(close(w.apply(2, 0.02), 0.0));
+        assert!(close(w.apply(2, 0.5), 0.3943365313847017));
+        // Neutras: no cambian nada y no se guardan en el proyecto.
+        let n = ColorWheels::default();
+        assert!((0..=10).all(|v| close(n.apply(1, v as f64 / 10.0), v as f64 / 10.0)));
+        let json = serde_json::to_value(ColorAdjust::default()).unwrap();
+        assert!(json.get("wheels").is_none());
     }
 
     #[test]

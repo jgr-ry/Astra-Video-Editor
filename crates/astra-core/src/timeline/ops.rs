@@ -458,12 +458,13 @@ fn carve(track: &mut Track, start: Frame, end: Frame, tb: TimeBase) {
             right.id = Uuid::new_v4();
             right.link_id = None;
             cut_head(&mut right, end, tb);
-            c.duration = start - cs;
+            // (Con curva de velocidad, la parte que queda conserva su trozo de curva.)
+            c.reshape(tb, 0, start - cs);
             c.link_id = None;
             result.push(c);
             result.push(right);
         } else if cs < start {
-            c.duration = start - cs;
+            c.reshape(tb, 0, start - cs);
             c.link_id = None;
             result.push(c);
         } else {
@@ -1564,6 +1565,12 @@ fn set_speed_curve(tl: &mut Timeline, ids: &[Uuid], preset: Option<super::speed:
             continue; // imágenes, textos y congelados no tienen velocidad
         }
         let c = tl.find_clip_mut(id).expect("existe");
+        // Un trozo de un clip con curva puede tener una media fuera de lo que admite la
+        // velocidad constante: sin curva, se quedaría a una velocidad imposible de elegir.
+        if preset.is_none() && c.speed_curve.is_some() && !(MIN_SPEED..=MAX_SPEED).contains(&c.speed) {
+            let v = format!("{:.2}", c.speed).replace('.', ",");
+            return err(format!("Sin la curva, este clip iría a {v}×; sin curva la velocidad debe estar entre {MIN_SPEED}× y {MAX_SPEED}×. Cambia antes su velocidad."));
+        }
         c.speed_curve = preset.map(super::speed::SpeedCurve::new);
         changed.push(id);
     }

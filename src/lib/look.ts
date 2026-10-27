@@ -2,7 +2,7 @@
 // la exportación (crates/astra-core/src/timeline/style.rs y render/layer.rs);
 // las pruebas de ambos lados comparten valores de referencia.
 
-import type { Animation, AnimKind, BlendMode, Fill, Reveal, RevealKind, RevealUnit, ChromaKey, ColorAdjust, Ease, Fit, Key, KeyProp, Keyframes, Look, LookData, Mask, TextSpec, Transform, TransitionKind } from "./types";
+import type { Animation, AnimKind, BlendMode, Fill, Reveal, RevealKind, RevealUnit, ChromaKey, ColorAdjust, ColorWheels, Ease, Fit, Key, KeyProp, Keyframes, Look, LookData, Mask, TextSpec, Transform, TransitionKind } from "./types";
 
 export const NEUTRAL_TRANSFORM: Transform = { x: 0, y: 0, scale: 1, rotation: 0, flipH: false, flipV: false };
 export const NEUTRAL_COLOR: ColorAdjust = { brightness: 1, contrast: 1, saturation: 1, temperature: 0, tint: 0, hue: 0, sepia: 0, blur: 0, vignette: 0 };
@@ -284,6 +284,29 @@ export function maskImage(m: Mask, aspect: number): string | null {
   if (maskCache.size > 64) maskCache.clear();
   maskCache.set(key, url);
   return url;
+}
+
+export const NEUTRAL_WHEELS: ColorWheels = { lift: [0, 0, 0], gamma: [1, 1, 1], gain: [1, 1, 1] };
+
+/** Ruedas de color de un ajuste (neutras si no hay). */
+export const wheelsOf = (c: ColorAdjust): ColorWheels => ({ ...NEUTRAL_WHEELS, ...c.wheels });
+
+export function wheelsNeutral(w: ColorWheels | undefined): boolean {
+  return !w || (["lift", "gamma", "gain"] as const).every((k) => w[k].every((v, i) => v === NEUTRAL_WHEELS[k][i]));
+}
+
+/** Pendiente, ordenada y exponente de un canal (igual que `ColorWheels::transfer`). */
+export function wheelTransfer(w: ColorWheels, c: 0 | 1 | 2): [number, number, number] {
+  const lift = clamp(w.lift[c], -1, 1);
+  const gain = clamp(w.gain[c], 0, 4);
+  const gamma = clamp(w.gamma[c], 0.2, 5);
+  return [gain * (1 - lift), gain * lift, 1 / gamma];
+}
+
+/** Salida (0–1) de un canal para una entrada en 0–1 (igual que `ColorWheels::apply`). */
+export function wheelApply(w: ColorWheels, c: 0 | 1 | 2, v: number): number {
+  const [slope, intercept, exponent] = wheelTransfer(w, c);
+  return clamp(slope * v + intercept, 0, 1) ** exponent;
 }
 
 export function hasColor(c: ColorAdjust): boolean {

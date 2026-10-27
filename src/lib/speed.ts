@@ -160,3 +160,13 @@ export function reshapeClip(clip: Clip, a: Frame, b: Frame, r: Rational): Pick<C
   }
   return { ...base, sourceInUs: clip.sourceInUs + Math.round(((a * r.den) / r.num) * 1e6 * clip.speed) };
 }
+
+/** Velocidades relativas mínima y máxima dentro de la ventana (como `SpeedCurve::range`). */
+export function curveRange(c: SpeedCurve): [number, number] {
+  const from = c.from ?? 0;
+  const to = c.to ?? 1;
+  const xs = [0, 1];
+  for (const [u] of presetPoints(c.preset)) if (u > from && u < to) xs.push((u - from) / (to - from));
+  const vs = xs.map((x) => curveRelativeSpeed(c, x));
+  return [Math.min(...vs), Math.max(...vs)];
+}

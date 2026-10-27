@@ -1,5 +1,6 @@
+import type { ColorWheels } from "./types";
 import { describe, expect, it } from "vitest";
-import { animate, BARS, TRANSITION_GROUPS, layoutPresets, DEFAULT_FILL, fillCss, fillT, revealProgress, revealRects, applyChroma, blendChannel, chromaParams, DEFAULT_CHROMA, BLINDS, evalKeys, transformAt, upsertKey, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame } from "./look";
+import { animate, BARS, TRANSITION_GROUPS, layoutPresets, DEFAULT_FILL, fillCss, fillT, revealProgress, revealRects, applyChroma, blendChannel, chromaParams, DEFAULT_CHROMA, BLINDS, evalKeys, transformAt, upsertKey, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame, wheelTransfer, wheelApply, wheelsNeutral, NEUTRAL_WHEELS } from "./look";
 
 const apply = (m: number[][], rgb: [number, number, number]) => [0, 1, 2].map((i) => m[i]![0]! * rgb[0] + m[i]![1]! * rgb[1] + m[i]![2]! * rgb[2] + m[i]![4]!);
 
@@ -288,5 +289,22 @@ describe("animaciones de entrada y salida (mismos casos que el núcleo)", () => 
     expect(at("drop").dy).toBeCloseTo(-0.24164930555555564, 9);
     expect(at("glitch").dx).toBeCloseTo(-0.012064361505770251, 9);
     expect(at("glitch").rgbSplit).toBeCloseTo(0.0205, 9);
+  });
+});
+
+describe("ruedas de color", () => {
+  it("coinciden con los valores de referencia del núcleo (ColorWheels)", () => {
+    const w: ColorWheels = { lift: [0.1, 0, -0.05], gamma: [1.2, 1, 0.8], gain: [1.1, 0.9, 1] };
+    const [s, i, e] = wheelTransfer(w, 0);
+    expect(s).toBeCloseTo(0.9900000000000001, 12);
+    expect(i).toBeCloseTo(0.11000000000000001, 12);
+    expect(e).toBeCloseTo(0.8333333333333334, 12);
+    expect(wheelApply(w, 0, 0.3)).toBeCloseTo(0.47278316937950327, 12);
+    expect(wheelApply(w, 1, 0.7)).toBeCloseTo(0.63, 12);
+    expect(wheelApply(w, 2, 0.02)).toBe(0);
+    expect(wheelApply(w, 2, 0.5)).toBeCloseTo(0.3943365313847017, 12);
+    expect(wheelsNeutral(undefined)).toBe(true);
+    expect(wheelsNeutral(NEUTRAL_WHEELS)).toBe(true);
+    expect(wheelsNeutral(w)).toBe(false);
   });
 });

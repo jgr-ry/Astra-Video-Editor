@@ -7,6 +7,7 @@ import { usePlayback } from "@/stores/playback";
 import { useJobs } from "@/stores/jobs";
 import { speedAt } from "@/lib/speed";
 import { audibleClipsAt, audioFadeGain, clipEnd, fillOf, mediaIdOf, sourceSecondsAt, textOf, visualItems, windowProgress, type VisualItem } from "@/lib/timeline";
+import { wheelsNeutral, wheelsOf, wheelTransfer } from "@/lib/look";
 import { animate, BLEND_CSS, fillCss, glowCss, type Glow, revealProgress, revealRects, chromaParams, colorMatrix, evalKeys, fitSize, hasColor, lookOf, maskImage, matrixValues, mergeLook, opacityAt, polygonsPath, transformAt, transitionFrame } from "@/lib/look";
 import { displaySize } from "@/lib/format";
 import { textPreview } from "@/lib/textPreviews";
@@ -222,7 +223,8 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
   const blur: [number, number] = [Math.hypot(color.blur, trBlur, mbx) * fh, Math.hypot(color.blur, trBlur, mby) * fh];
   // Separación de colores en píxeles del cuadro, antes de escalar (como en la exportación).
   const rgbPx = Math.round(rgb * fw);
-  const needsFilter = hasColor(color) || blur[0] > 0 || blur[1] > 0 || rgbPx !== 0;
+  const wheels = wheelsNeutral(color.wheels) ? null : ([0, 1, 2] as const).map((c) => wheelTransfer(wheelsOf(color), c));
+  const needsFilter = hasColor(color) || !!wheels || blur[0] > 0 || blur[1] > 0 || rgbPx !== 0;
   const fid = `lk-${clip.id}`;
   return {
     slot,
@@ -239,7 +241,7 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
     filter: needsFilter ? `url(#${fid})` : undefined,
     // (Volteado, la exportación desplaza el rojo sobre la imagen ya volteada; aquí el
     // filtro va antes del volteo, así que el desplazamiento cambia de sentido.)
-    filterDef: needsFilter ? { id: fid, matrix: hasColor(color) ? matrixValues(colorMatrix(color)) : null, blur, rgb: tr.flipH ? -rgbPx : rgbPx } : null,
+    filterDef: needsFilter ? { id: fid, matrix: hasColor(color) ? matrixValues(colorMatrix(color)) : null, wheels, blur, rgb: tr.flipH ? -rgbPx : rgbPx } : null,
     stretch: [sx, sy],
     drawnRotation: tr.rotation + rot,
     glows: glows.filter((g) => g.alpha > 0).map((g) => glowCss(g, fw, fh)),
@@ -464,6 +466,19 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
           >
             <feGaussianBlur v-if="l.filterDef!.blur[0] > 0 || l.filterDef!.blur[1] > 0" :stdDeviation="`${l.filterDef!.blur[0]} ${l.filterDef!.blur[1]}`" />
             <feColorMatrix v-if="l.filterDef!.matrix" type="matrix" :values="l.filterDef!.matrix" />
+            <template v-if="l.filterDef!.wheels">
+              <!-- Ruedas de color: recta y potencia por canal (como ColorWheels::apply). -->
+              <feComponentTransfer>
+                <feFuncR type="linear" :slope="l.filterDef!.wheels[0]![0]" :intercept="l.filterDef!.wheels[0]![1]" />
+                <feFuncG type="linear" :slope="l.filterDef!.wheels[1]![0]" :intercept="l.filterDef!.wheels[1]![1]" />
+                <feFuncB type="linear" :slope="l.filterDef!.wheels[2]![0]" :intercept="l.filterDef!.wheels[2]![1]" />
+              </feComponentTransfer>
+              <feComponentTransfer>
+                <feFuncR type="gamma" amplitude="1" :exponent="l.filterDef!.wheels[0]![2]" offset="0" />
+                <feFuncG type="gamma" amplitude="1" :exponent="l.filterDef!.wheels[1]![2]" offset="0" />
+                <feFuncB type="gamma" amplitude="1" :exponent="l.filterDef!.wheels[2]![2]" offset="0" />
+              </feComponentTransfer>
+            </template>
             <template v-if="l.filterDef!.rgb">
               <!-- Separación de colores: rojo a la izquierda, azul a la derecha, sumados (como rgb_split). -->
               <feColorMatrix type="saturate" values="1" result="base" />

@@ -169,7 +169,7 @@ const wave = computed(() => {
       <Snowflake v-if="clip.freeze" :size="11" class="ic" />
       <Activity v-if="clip.speedCurve && !clip.freeze" :size="11" class="ic" aria-label="Curva de velocidad" />
       <Gauge v-else-if="clip.speed !== 1 && !clip.freeze" :size="11" class="ic" />
-      <span v-if="clip.speed !== 1 && !clip.freeze" class="badge-speed num">{{ String(Math.round(clip.speed * 100) / 100).replace('.', ',') }}×</span>
+      <span v-if="clip.speed !== 1 && !clip.freeze && !clip.speedCurve" class="badge-speed num">{{ String(Math.round(clip.speed * 100) / 100).replace('.', ',') }}×</span>
       <Sparkles v-if="styled" :size="11" class="ic" />
       <Link2 v-if="clip.linkId" :size="11" class="ic" />
       <VolumeX v-if="clip.muted || (track.kind === 'video' && clip.audioDetached && media?.info.audio)" :size="11" class="ic" />

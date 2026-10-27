@@ -616,3 +616,47 @@ fn speed_curves_keep_the_content_in_place_when_editing() {
     fx.ok(TimelineOp::SetSpeedCurve { clip_ids: vec![v], preset: None });
     assert!(fx.tl.find_clip(v).unwrap().1.speed_curve.is_none());
 }
+
+#[test]
+fn overwriting_part_of_a_curved_clip_keeps_the_rest_in_place() {
+    use super::speed::SpeedPreset;
+    let mut fx = Fx::new();
+    let tb = TimeBase::new(FPS30);
+    let v = fx.add_trimmed(fx.video10, 0, 120, 1_000_000);
+    fx.ok(TimelineOp::SetSpeedCurve { clip_ids: vec![v], preset: Some(SpeedPreset::SlowDown) });
+    let whole = fx.tl.find_clip(v).unwrap().1.clone();
+    // Un clip encima del final y otro en medio (que lo parte en dos).
+    fx.add_trimmed(fx.video10, 80, 60, 0);
+    fx.add_trimmed(fx.video10, 40, 20, 0);
+    let v1 = fx.v1();
+    let track = fx.tl.tracks.iter().find(|t| t.id == v1).unwrap();
+    let left = track.clips.iter().find(|c| c.id == v).unwrap();
+    let mid = track.clips.iter().find(|c| c.start == 60).unwrap();
+    for f in [0.0, 20.0, 39.0] {
+        assert!((left.source_at(tb, f) - whole.source_at(tb, f)).abs() < 2.0, "izquierda en {f}");
+    }
+    for f in [60.0, 70.0, 79.0] {
+        assert!((mid.source_at(tb, f - 60.0) - whole.source_at(tb, f)).abs() < 2.0, "centro en {f}");
+    }
+}
+
+#[test]
+fn removing_a_curve_cannot_leave_an_impossible_constant_speed() {
+    use super::speed::SpeedPreset;
+    let mut fx = Fx::new();
+    let v = fx.add(fx.audio20, 0, PlaceMode::Overwrite);
+    fx.ok(TimelineOp::SetSpeed { clip_ids: vec![v], speed: 8.0 });
+    fx.ok(TimelineOp::SetSpeedCurve { clip_ids: vec![v], preset: Some(SpeedPreset::JumpCut) });
+    let d = fx.tl.find_clip(v).unwrap().1.duration;
+    // El trozo central del salto va mucho más rápido que la media.
+    fx.ok(TimelineOp::Split { frame: d * 47 / 100, clip_ids: None });
+    fx.ok(TimelineOp::Split { frame: d * 53 / 100, clip_ids: None });
+    let mid = fx.tl.tracks.iter().flat_map(|t| t.clips.iter()).find(|c| c.start == d * 47 / 100).unwrap().clone();
+    assert!(mid.speed > 16.0, "{}", mid.speed);
+    let e = fx.run(TimelineOp::SetSpeedCurve { clip_ids: vec![mid.id], preset: None }).unwrap_err().to_string();
+    assert!(e.contains("Sin la curva"), "{e}");
+    // Una ventana desbordada (proyecto manipulado) no pasa la validación.
+    let c = fx.tl.find_clip_mut(mid.id).unwrap();
+    c.speed_curve = Some(super::speed::SpeedCurve { preset: SpeedPreset::Hero, from: -1.7e308, to: 1.7e308 });
+    assert!(fx.tl.validate(&fx.media, TimeBase::new(FPS30)).is_err());
+}

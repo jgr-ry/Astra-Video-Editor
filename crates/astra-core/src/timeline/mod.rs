@@ -573,8 +573,16 @@ impl Timeline {
             // Una imagen congelada no consume material: no se limita a lo que queda del medio.
             if !c.freeze {
                 if let Some(total) = c.media_id().and_then(|id| media.get(&id)).and_then(|l| l.duration_us) {
-                    let max = to.us_to_frames_floor((((total - c.source_in_us).max(0)) as f64 / c.speed).floor() as i64).max(1);
-                    c.duration = c.duration.min(max);
+                    if c.speed_curve.is_some() {
+                        // Con curva se recorta conservando su trozo de curva.
+                        let max = (c.local_at_source(to, (total - c.source_in_us).max(0) as f64).floor() as Frame).max(1);
+                        if max < c.duration {
+                            c.reshape(to, 0, max);
+                        }
+                    } else {
+                        let max = to.us_to_frames_floor((((total - c.source_in_us).max(0)) as f64 / c.speed).floor() as i64).max(1);
+                        c.duration = c.duration.min(max);
+                    }
                 }
             }
             // Fundidos, animaciones y fotogramas clave conservan su duración real.
@@ -645,7 +653,8 @@ impl Timeline {
                 }
                 if let Some(curve) = &c.speed_curve {
                     let (lo, hi) = curve.range();
-                    if !(curve.from.is_finite() && curve.to.is_finite() && curve.to > curve.from) || lo * c.speed < 0.05 || hi * c.speed > 32.0 {
+                    let window_ok = curve.from.is_finite() && curve.to.is_finite() && curve.to > curve.from && curve.from.abs() < 1e6 && curve.to.abs() < 1e6;
+                    if !window_ok || !lo.is_finite() || !hi.is_finite() || lo * c.speed < 0.05 || hi * c.speed > 32.0 {
                         return bad("La curva de velocidad deja el clip demasiado lento o demasiado rápido.".into());
                     }
                 }

@@ -139,12 +139,13 @@ compartidos) define cada curva como una velocidad relativa en tramos rectos con 
 media, así que el tramo de medio sigue siendo `duración × speed`. `Clip::source_at` da el
 momento del medio en cada fotograma (con decimales) y `Clip::reshape` recorta un clip
 conservando el contenido: al dividir o recortar, cada parte se queda con su ventana y su
-nueva media. Al exportar, el vídeo se decodifica entero a la frecuencia del medio y se elige,
-fotograma a fotograma, el que se ve en el centro del fotograma de salida (lo mismo que hace el
-`<video>` de la vista previa); el sonido pasa por un cambio de velocidad variable con
-interpolación lineal (`Varispeed`), que cambia el tono igual que `preservesPitch = false`.
-La ecualización se aplica antes de cambiar la velocidad (en la vista previa, después), una
-diferencia pequeña que se acepta para no decodificar dos veces.
+nueva media. Al exportar se calcula, para cada fotograma de salida, el fotograma del medio que
+se ve en su centro (lo mismo que hace el `<video>` de la vista previa) y un filtro `select` de
+FFmpeg deja pasar solo esos, así los que la curva se salta no se escalan ni se copian. El
+sonido pasa por un cambio de velocidad variable (`Varispeed`) que cambia el tono igual que
+`preservesPitch = false`: interpola a velocidad normal o menor y, acelerado, promedia el tramo
+de medio de cada muestra para que los agudos no se doblen. La ecualización de esos clips se
+hace después, con los mismos biquads en Rust (`Biquad::coefficients`), como en la vista previa.
 
 **Fusión y croma.** Los modos de fusión siguen las fórmulas de Compositing and Blending (lo
 que hace `mix-blend-mode` en la vista previa). La clave de color es un «keyer» de diferencia

@@ -118,6 +118,28 @@ fn transform_color_and_fades_render_like_the_preview() {
 }
 
 #[test]
+fn color_wheels_are_exported_like_the_preview() {
+    use astra_core::timeline::style::ColorWheels;
+    let (env, ids) = setup(&["red_2s.mp4"]);
+    let clip = add(&env, ids[0], 0, Some(30), None);
+    // Sombras más rojas, medios tonos más verdes y luces con menos azul.
+    let wheels = ColorWheels { lift: [0.2, 0.0, 0.0], gamma: [1.0, 1.5, 1.0], gain: [1.0, 1.0, 0.5] };
+    env.editor
+        .timeline_edit(TimelineOp::UpdateLook { clip_ids: vec![clip], patch: json!({ "color": { "wheels": wheels } }), label: None })
+        .unwrap();
+    let saved = env.editor.snapshot().unwrap().project.timeline.find_clip(clip).unwrap().1.look.color.wheels;
+    assert_eq!(saved, wheels);
+    let out = export(&env, ExportFormat::Mp4H264);
+    let c = px(&frame(&out, 15), 160, 90);
+    let want: Vec<i32> = (0..3).map(|k| (wheels.apply(k, RED[k] as f64 / 255.0) * 255.0).round() as i32).collect();
+    for k in 0..3 {
+        assert!((c[k] - want[k]).abs() < 10, "canal {k}: {c:?} frente a {want:?}");
+    }
+    // El verde sube de verdad (de 32 a unos 60) y el azul baja a la mitad.
+    assert!(c[1] > 50 && c[2] < 24, "{c:?}");
+}
+
+#[test]
 fn text_and_speed_are_exported() {
     let (env, ids) = setup(&["blue_2s.mp4"]);
     let clip = add(&env, ids[0], 0, None, None);

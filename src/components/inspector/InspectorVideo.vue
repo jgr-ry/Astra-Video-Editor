@@ -2,7 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { ChevronLeft, ChevronRight, FlipHorizontal2, FlipVertical2, RotateCcw } from "@lucide/vue";
 import type { AnimKind, BlendMode, ChromaKey, Clip, Ease, KeyProp, LookData, MaskShape, SpeedPreset, Track } from "@/lib/types";
-import { curveRelativeSpeed, SPEED_PRESETS } from "@/lib/speed";
+import { curveRange as rangeOf, SPEED_PRESETS } from "@/lib/speed";
 import SpeedCurveGraph from "./SpeedCurveGraph.vue";
 import { ANIMATIONS, BLEND_MODES, chromaParams, DEFAULT_CHROMA, DEFAULT_MASK, keyAt, lookOf, NEUTRAL_TRANSFORM, opacityAt, transformAt, upsertKey } from "@/lib/look";
 import { mediaIdOf, textOf } from "@/lib/timeline";
@@ -89,14 +89,26 @@ const curveAt = computed(() => {
   if (!c || !c.speedCurve || tl.playhead < c.start || tl.playhead >= c.start + c.duration) return null;
   return (tl.playhead - c.start + 0.5) / c.duration;
 });
+const fmtSpeed = (v: number) => (v >= 10 ? v.toFixed(0) : v.toFixed(v >= 1 ? 1 : 2)).replace(".", ",");
 /** Velocidades mínima y máxima del clip con su curva. */
 const curveRange = computed(() => {
   const c = curvable.value[0]?.clip;
   if (!c?.speedCurve) return "";
-  const vs = Array.from({ length: 65 }, (_, i) => curveRelativeSpeed(c.speedCurve!, i / 64) * c.speed);
-  const f = (v: number) => (v >= 10 ? v.toFixed(0) : v.toFixed(v >= 1 ? 1 : 2)).replace(".", ",");
-  return `${f(Math.min(...vs))}× – ${f(Math.max(...vs))}×`;
+  const [lo, hi] = rangeOf(c.speedCurve);
+  return `${fmtSpeed(lo * c.speed)}× – ${fmtSpeed(hi * c.speed)}×`;
 });
+/** Velocidades medias que admite la curva (de 0,05× a 32× en su punto más lento y más rápido). */
+const speedLimits = computed<[number, number]>(() => {
+  let [lo, hi] = [0.1, 16];
+  for (const { clip } of curvable.value) {
+    if (!clip.speedCurve) continue;
+    const [a, b] = rangeOf(clip.speedCurve);
+    lo = Math.max(lo, 0.05 / a);
+    hi = Math.min(hi, 32 / b);
+  }
+  return [lo, hi];
+});
+const speedAllowed = (s: number) => s >= speedLimits.value[0] - 1e-9 && s <= speedLimits.value[1] + 1e-9;
 
 // --- Duraciones en segundos ↔ fotogramas ---
 const secToFrames = (s: number) => Math.round(s * tl.fps);
@@ -371,17 +383,28 @@ function resetComposition() {
     <section v-if="speedable.length" class="group">
       <h3>Velocidad</h3>
       <div class="segmented speeds" role="radiogroup" aria-label="Velocidad">
-        <button v-for="s in SPEEDS" :key="s" type="button" class="num" :aria-pressed="Math.abs(speed - s) < 0.001" @click="setSpeed(s)">{{ String(s).replace(".", ",") }}×</button>
+        <button
+          v-for="s in SPEEDS"
+          :key="s"
+          type="button"
+          class="num"
+          :aria-pressed="Math.abs(speed - s) < 0.001"
+          :disabled="!speedAllowed(s)"
+          :title="speedAllowed(s) ? undefined : 'Con esta curva, el clip iría demasiado lento o demasiado rápido'"
+          @click="setSpeed(s)"
+        >
+          {{ String(s).replace(".", ",") }}×
+        </button>
       </div>
       <SliderField
         label="Personalizada"
         :model-value="Math.log2(speed)"
-        :min="Math.log2(0.1)"
-        :max="Math.log2(16)"
+        :min="Math.log2(speedLimits[0])"
+        :max="Math.log2(speedLimits[1])"
         :step="0.01"
         :neutral="0"
         :to-display="(v) => Math.pow(2, v)"
-        :from-display="(v) => Math.log2(Math.max(0.1, v))"
+        :from-display="(v) => Math.log2(Math.min(speedLimits[1], Math.max(speedLimits[0], v)))"
         :decimals="2"
         unit="×"
         @commit="(v) => setSpeed(Math.pow(2, v))"
@@ -408,7 +431,7 @@ function resetComposition() {
         </div>
         <div v-if="curve" class="curve-now">
           <SpeedCurveGraph :curve="curve" :at="curveAt" :width="252" :height="44" />
-          <p class="hint faint num">De {{ curveRange }} (media {{ String(speed).replace(".", ",") }}×). El tono sube y baja con la velocidad.</p>
+          <p class="hint faint num">De {{ curveRange }} (media {{ fmtSpeed(speed) }}×). El tono sube y baja con la velocidad.</p>
         </div>
       </template>
       <p class="hint faint num">Duración resultante: {{ speedDuration }}.{{ curve ? "" : " El sonido mantiene su tono." }}</p>
