@@ -83,7 +83,8 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
   **medidor de nivel** de audio en el monitor.
 - **Subtítulos**: importar SRT o WebVTT como textos editables y exportarlos como SRT.
 - **Herramientas automáticas** (todo en el equipo, con FFmpeg): normalizar el volumen a
-  una sonoridad objetivo (EBU R128), quitar silencios cerrando los huecos, dividir un
+  una sonoridad objetivo (EBU R128), quitar silencios cerrando los huecos, **marcar el
+  ritmo** de una canción (tempo y pulsos detectados en el equipo) para cortar a tiempo, dividir un
   vídeo por cambios de plano, **reducir el ruido** de fondo (midiendo antes el nivel del
   ruido) e **invertir** un clip (imagen y sonido). Cada una se deshace en un paso; las dos
   últimas crean una copia procesada y nunca tocan el original.

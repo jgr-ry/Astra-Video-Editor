@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { AudioLines, PaintBucket, Rewind, AudioWaveform, Film, Image as ImageIcon, Scissors, ScissorsLineDashed, Snowflake, SquareSplitVertical, Trash2, Type, Volume2, VolumeX, Wand2 } from "@lucide/vue";
+import { AudioLines, Drum, PaintBucket, Rewind, AudioWaveform, Film, Image as ImageIcon, Scissors, ScissorsLineDashed, Snowflake, SquareSplitVertical, Trash2, Type, Volume2, VolumeX, Wand2 } from "@lucide/vue";
 import * as flows from "@/lib/workflows";
 import type { Clip, MediaItem, Track } from "@/lib/types";
 import { clipEnd, fillOf, framesToUs, mediaIdOf, textOf } from "@/lib/timeline";
@@ -199,6 +199,8 @@ const loudness = ref(-16);
 const normalize = () => tool(() => flows.normalizeAudio(audioIds.value, loudness.value));
 const removeSilences = () => single.value && tool(() => flows.removeSilences(single.value!.clip.id));
 const splitScenes = () => videoClip.value && tool(() => flows.splitScenes(videoClip.value!.id));
+const beatEvery = ref(1);
+const markBeats = () => single.value && tool(() => flows.markBeats(single.value!.clip.id, beatEvery.value));
 const duckDb = ref(-12);
 const duck = () => single.value && tool(() => flows.duckUnderVoice(single.value!.clip.id, duckDb.value));
 const denoiseStrength = ref<DenoiseStrength>("medium");
@@ -338,6 +340,17 @@ function showInLibrary() {
         <button v-if="single" type="button" class="btn small" :disabled="busyTool" @click="removeSilences">
           <ScissorsLineDashed :size="14" />Quitar silencios
         </button>
+        <div v-if="single && !single.clip.freeze" class="row-tool">
+          <select v-model.number="beatEvery" class="select" aria-label="Cada cuántos pulsos marcar">
+            <option :value="1">Cada pulso</option>
+            <option :value="2">Cada 2 pulsos</option>
+            <option :value="4">Cada compás (4)</option>
+            <option :value="8">Cada 2 compases</option>
+          </select>
+          <button type="button" class="btn small" :disabled="busyTool" title="Pone marcadores en el ritmo de la música para cortar a tiempo" @click="markBeats">
+            <Drum :size="14" />Marcar el ritmo
+          </button>
+        </div>
         <div v-if="single" class="row-tool">
           <select v-model.number="duckDb" class="select" aria-label="Cuánto bajar con la voz">
             <option :value="-6">Bajar −6 dB</option>

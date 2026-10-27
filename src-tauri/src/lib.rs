@@ -142,6 +142,7 @@ pub fn run() {
             commands::normalize_audio,
             commands::remove_silences,
             commands::duck_under_voice,
+            commands::mark_beats,
             commands::process_clip,
             commands::import_lut,
             commands::lut_table,

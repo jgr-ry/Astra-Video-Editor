@@ -1121,6 +1121,53 @@ impl Editor {
         }))
     }
 
+    /// Marca el ritmo de un clip con sonido (una canción): un marcador en cada pulso (o
+    /// cada `every` pulsos), para cortar a ritmo con el imán de la línea de tiempo.
+    pub fn mark_beats(&self, clip_id: Uuid, every: u32) -> Result<JobId> {
+        self.tools()?;
+        if !matches!(every, 1 | 2 | 4 | 8) {
+            return Err(AstraError::InvalidInput("Elige marcar cada 1, 2, 4 u 8 pulsos.".into()));
+        }
+        let (clip, _track_id, item, tb) = self.clip_source(clip_id)?;
+        if item.info.audio.is_none() || clip.freeze {
+            return Err(AstraError::InvalidInput("Este clip no tiene sonido.".into()));
+        }
+        let editor = self.clone();
+        Ok(self.0.jobs.spawn(JobKind::Analyze, format!("Detectar el ritmo de {}", item.name), None, move |ctx| {
+            let tools = editor.tools()?;
+            let dur = clip.source_advance(tb, clip.duration);
+            let Some(track) = crate::analysis::beats(tools, &item.path, clip.source_in_us, dur, &ctx.cancel)? else {
+                editor.notice(NoticeLevel::Info, "No se ha encontrado un ritmo claro", Some("Funciona mejor con música con percusión.".into()));
+                return Ok(());
+            };
+            let to_frame = |sec: f64| -> timeline::Frame {
+                if clip.speed_curve.is_some() {
+                    clip.start + clip.local_at_source(tb, sec * 1e6).round() as timeline::Frame
+                } else {
+                    clip.start + tb.us_to_frames_round((sec * 1e6 / clip.speed) as i64)
+                }
+            };
+            let frames: Vec<timeline::Frame> =
+                track.beats.iter().step_by(every as usize).map(|&s| to_frame(s)).filter(|f| *f >= clip.start && *f < clip.end()).collect();
+            if frames.is_empty() {
+                editor.notice(NoticeLevel::Info, "No se ha encontrado un ritmo claro", Some("Funciona mejor con música con percusión.".into()));
+                return Ok(());
+            }
+            // Los puntos que ya tienen marcador (de una pasada anterior) se dejan como están.
+            let taken: std::collections::HashSet<timeline::Frame> = editor.with_session(|s| Ok(s.project.timeline.markers.iter().map(|m| m.frame).collect()))?;
+            let frames: Vec<timeline::Frame> = frames.into_iter().filter(|f| !taken.contains(f)).collect();
+            if frames.is_empty() {
+                editor.notice(NoticeLevel::Info, "El ritmo ya estaba marcado", None);
+                return Ok(());
+            }
+            let n = frames.len();
+            editor.timeline_edit(TimelineOp::AddMarkers { frames, name: Some("Ritmo".into()), color: Some("#2dd4bf".into()), label: Some("Marcar el ritmo".into()) })?;
+            let bpm = track.bpm.round();
+            editor.notice(NoticeLevel::Info, format!("{n} marcadores de ritmo ({bpm} pulsos por minuto)"), Some("El imán de la línea de tiempo se ajusta a ellos al cortar y mover clips.".into()));
+            Ok(())
+        }))
+    }
+
     /// Baja el volumen de un clip (música) mientras suenan voces en otras pistas:
     /// analiza dónde hay voz y crea fotogramas clave de volumen, que se pueden retocar.
     pub fn duck_under_voice(&self, clip_id: Uuid, duck_db: f64) -> Result<JobId> {

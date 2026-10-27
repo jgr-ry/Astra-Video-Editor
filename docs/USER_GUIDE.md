@@ -118,9 +118,12 @@ Selecciona un clip y usa las pestañas de la derecha:
   seguidos de una pista de audio (clic derecho → *Fundido cruzado con el siguiente*, o arrastra
   cualquier transición al corte; su duración se cambia en el inspector), **ecualizador** con preajustes
   (**Mejorar voz**, **Más graves**, **Quitar graves**, **Más agudos**, **Radio o teléfono**) y
-  tres herramientas automáticas:
+  varias herramientas automáticas:
   - **Normalizar**: deja el clip a una sonoridad estándar;
   - **Quitar silencios**: corta las pausas y cierra los huecos;
+  - **Marcar el ritmo**: en una canción, pone un marcador en cada pulso (o cada 2, cada
+    compás o cada 2 compases). El imán de la línea de tiempo se ajusta a los marcadores, así
+    que puedes cortar y colocar los clips a ritmo. También está en el menú contextual del clip;
   - **Bajar con la voz**: en la música, baja el volumen mientras se habla en otras pistas y lo
     sube después. Crea fotogramas clave de volumen, así que puedes retocar el resultado;
   - **Reducir ruido** (suave, medio o fuerte): quita el ruido de fondo constante, como un

@@ -498,3 +498,26 @@ fn speed_curves_pick_the_right_frames_and_bend_the_sound() {
     let want = 440.0 * c.speed_at(mid * 30.0);
     assert!((hz - want).abs() / want < 0.08, "{hz:.0} Hz frente a {want:.0} Hz");
 }
+
+#[test]
+fn mark_beats_puts_markers_on_the_rhythm() {
+    let (env, ids) = setup(&["beat_120.wav"]);
+    let clip = add(&env, ids[0], 0);
+    let job = env.editor.mark_beats(clip, 1).unwrap();
+    finish(&env, job);
+    let snap = env.editor.snapshot().unwrap();
+    assert_eq!(snap.undo_label.as_deref(), Some("Marcar el ritmo"));
+    let frames: Vec<i64> = snap.project.timeline.markers.iter().map(|m| m.frame).collect();
+    // Un pulso cada 15 fotogramas (0,5 s a 30 fps) desde el 7,5.
+    assert!((14..=16).contains(&frames.len()), "{frames:?}");
+    for f in &frames {
+        let k = ((*f as f64 - 7.5) / 15.0).round();
+        assert!((*f as f64 - (7.5 + 15.0 * k)).abs() <= 1.0, "marcador en {f}: {frames:?}");
+    }
+    assert!(snap.project.timeline.markers.iter().all(|m| m.name == "Ritmo"));
+    // Otra pasada (cada compás) no repite los que ya estaban.
+    let job = env.editor.mark_beats(clip, 4).unwrap();
+    finish(&env, job);
+    assert_eq!(env.editor.snapshot().unwrap().project.timeline.markers.len(), frames.len());
+    assert!(env.editor.mark_beats(clip, 3).is_err());
+}

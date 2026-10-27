@@ -512,6 +512,7 @@ export type TimelineOp =
   | { op: "updateTrack"; trackId: Uuid; name?: string; locked?: boolean; hidden?: boolean; muted?: boolean; height?: TrackHeight; volume?: number; solo?: boolean }
   | { op: "moveTrack"; trackId: Uuid; index: number }
   | { op: "addMarker"; frame: Frame; name?: string; color?: string }
+  | { op: "addMarkers"; frames: Frame[]; name?: string; color?: string; label?: string }
   | { op: "updateMarker"; markerId: Uuid; frame?: Frame; name?: string; color?: string }
   | { op: "removeMarker"; markerId: Uuid };
 

@@ -150,6 +150,9 @@ pub enum TimelineOp {
     AddMarker { frame: Frame, #[serde(default)] name: Option<String>, #[serde(default)] color: Option<String> },
     UpdateMarker { marker_id: Uuid, #[serde(default)] frame: Option<Frame>, #[serde(default)] name: Option<String>, #[serde(default)] color: Option<String> },
     RemoveMarker { marker_id: Uuid },
+    /// Varios marcadores de una vez (p. ej. el ritmo de una canción), en un solo paso de
+    /// deshacer. Los fotogramas que ya tienen un marcador se saltan.
+    AddMarkers { frames: Vec<Frame>, #[serde(default)] name: Option<String>, #[serde(default)] color: Option<String>, #[serde(default)] label: Option<String> },
     /// Añade un fondo de color o degradado (por defecto, en la pista de vídeo de más abajo).
     AddFill { fill: Fill, #[serde(default)] track_id: Option<Uuid>, start: Frame, #[serde(default)] duration: Option<Frame> },
     /// Cambia el relleno de un fondo con un parche JSON.
@@ -364,6 +367,24 @@ pub fn apply(tl: &mut Timeline, op: TimelineOp, ctx: &Ctx) -> Result<OpOutcome> 
                 m.color = c;
             }
             OpOutcome::new("Editar marcador", vec![])
+        }
+        TimelineOp::AddMarkers { frames, name, color, label } => {
+            if frames.len() > 10_000 {
+                return err("Demasiados marcadores de una vez.");
+            }
+            let taken: std::collections::HashSet<Frame> = tl.markers.iter().map(|m| m.frame).collect();
+            let color = color.filter(|c| is_hex(c)).unwrap_or_else(default_marker_color);
+            let name: String = name.unwrap_or_default().trim().chars().take(200).collect();
+            let mut wanted: Vec<Frame> = frames.into_iter().map(|f| f.max(0)).filter(|f| !taken.contains(f)).collect();
+            wanted.sort_unstable();
+            wanted.dedup();
+            if wanted.is_empty() {
+                return err("Ya hay un marcador en cada uno de esos puntos.");
+            }
+            for frame in wanted {
+                tl.markers.push(Marker { id: Uuid::new_v4(), frame, name: name.clone(), color: color.clone() });
+            }
+            OpOutcome::new(label.as_deref().unwrap_or("Añadir marcadores"), vec![])
         }
         TimelineOp::RemoveMarker { marker_id } => {
             let before = tl.markers.len();

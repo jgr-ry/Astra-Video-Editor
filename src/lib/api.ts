@@ -112,6 +112,7 @@ export const api = {
   normalizeAudio: (clipIds: Uuid[], targetLufs: number) => call<Uuid>("normalize_audio", { clipIds, targetLufs }),
   removeSilences: (clipId: Uuid, thresholdDb: number, minSilence: number) => call<Uuid>("remove_silences", { clipId, thresholdDb, minSilence }),
   duckUnderVoice: (clipId: Uuid, duckDb: number) => call<Uuid>("duck_under_voice", { clipId, duckDb }),
+  markBeats: (clipId: Uuid, every: number) => call<Uuid>("mark_beats", { clipId, every }),
   importLut: (path: string) => call<Created>("import_lut", { path }),
   lutTable: (id: Uuid) => call<LutTable>("lut_table", { id }),
   removeLut: (id: Uuid) => call<ProjectSnapshot>("remove_lut", { id }),

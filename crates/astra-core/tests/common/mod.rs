@@ -63,6 +63,8 @@ const RECIPES: &[(&str, &[&str])] = &[
         "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast",
     ]),
     // Tono grave de 60 Hz y amplitud 0,5 (ecualización).
+    // Bombo a 120 pulsos por minuto (el primero a 0,25 s) sobre una nota continua.
+    ("beat_120.wav", &["-f", "lavfi", "-i", "aevalsrc=0.8*sin(2*PI*55*t)*exp(-30*mod(t+0.25\\,0.5))+0.1*sin(2*PI*440*t):s=44100:d=8", "-c:a", "pcm_s16le"]),
     ("low_60hz.wav", &["-f", "lavfi", "-i", "aevalsrc=0.5*sin(2*PI*60*t):s=48000:d=2", "-c:a", "pcm_s16le"]),
     // Pantalla verde con un recuadro blanco en el centro (clave de color).
     ("greenscreen_2s.mp4", &[
