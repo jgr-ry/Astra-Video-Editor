@@ -155,7 +155,7 @@ test("transiciones con forma y desenfoque en el monitor", async ({ page }) => {
   await addWithPlus(page, "Plano VP9.webm");
   await addWithPlus(page, "Vertical VP9.webm");
   await page.getByRole("tab", { name: "Transiciones" }).click();
-  await expect(page.locator(".transitions .card")).toHaveCount(49);
+  await expect(page.locator(".transitions .card")).toHaveCount(53);
   await page.screenshot({ path: resolve(SHOTS, "transitions-browser.png") });
   const clock = page.locator(".transitions .card", { hasText: "Reloj" });
   await clock.scrollIntoViewIfNeeded();

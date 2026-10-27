@@ -450,10 +450,12 @@ fn capcut_style_transitions_are_exported_like_the_preview() {
     let b = add(&env, ids[1], 30, Some(30), Some(500_000));
     let c = add(&env, ids[0], 60, Some(30), Some(500_000));
     let d = add(&env, ids[1], 90, Some(30), Some(500_000));
+    let e = add(&env, ids[0], 120, Some(30), Some(500_000));
     let tr = |l, r, kind| env.editor.timeline_edit(TimelineOp::AddTransition { left_clip_id: l, right_clip_id: r, kind, frames: 20 }).unwrap();
     tr(a, b, TransitionKind::SwipeLeft);
     tr(b, c, TransitionKind::LightLeak);
     tr(c, d, TransitionKind::FlipH);
+    tr(d, e, TransitionKind::Heart);
     let out = export(&env, ExportFormat::Mp4H264);
     // Barrido al 52,5 %: el rojo sale por la izquierda y el corte, en x ≈ 137, está
     // desenfocado solo en horizontal (los dos colores mezclados en el borde).
@@ -473,6 +475,10 @@ fn capcut_style_transitions_are_exported_like_the_preview() {
     let f = frame(&out, 84);
     assert!(near(px(&f, 10, 90), [0, 0, 0], 16), "{:?}", px(&f, 10, 90));
     assert!(near(px(&f, 160, 90), RED, 16), "{:?}", px(&f, 160, 90));
+    // Corazón al 30 %: el rojo entrante en el centro y el azul saliente en las esquinas.
+    let f = frame(&out, 116);
+    assert!(near(px(&f, 160, 100), RED, 16), "{:?}", px(&f, 160, 100));
+    assert!(near(px(&f, 4, 4), BLUE, 16) && near(px(&f, 315, 175), BLUE, 16));
 
     // Separación de colores: en el centro del fundido entre dos clips de pantalla verde con
     // un recuadro blanco, el rojo se va a la izquierda del recuadro y el azul a la derecha.

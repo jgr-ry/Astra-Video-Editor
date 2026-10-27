@@ -645,6 +645,39 @@ const smoothstep = (a: number, b: number, x: number) => {
 export const BLINDS = 8;
 
 /** Fotograma de una transición (`render/style.rs::transition_frame`). `aspect` = ancho / alto. */
+/** Contorno de una forma en unidades de alto, centrado (y hacia abajo), y su radio
+ *  mínimo; igual que `shape_outline` del núcleo. */
+export function shapeOutline(kind: "star" | "heart" | "hexagon" | "cross"): [Polygon, number] {
+  const PI = Math.PI;
+  switch (kind) {
+    case "star": {
+      const inner = 0.45;
+      const pts: Polygon = Array.from({ length: 10 }, (_, i) => {
+        const a = -PI / 2 + (PI * i) / 5;
+        const r = i % 2 === 0 ? 1 : inner;
+        return [Math.cos(a) * r, Math.sin(a) * r];
+      });
+      return [pts, inner];
+    }
+    case "heart": {
+      const n = 48;
+      const pts: Polygon = Array.from({ length: n }, (_, i) => {
+        const t = (2 * PI * i) / n;
+        const x = (16 * Math.sin(t) ** 3) / 17;
+        const y = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) / 17;
+        return [x, y - 0.2];
+      });
+      return [pts, 0.49];
+    }
+    case "hexagon":
+      return [Array.from({ length: 6 }, (_, i) => [Math.cos((PI * i) / 3), Math.sin((PI * i) / 3)] as [number, number]), Math.cos(PI / 6)];
+    default: {
+      const w = 0.19;
+      return [[[w, -1], [w, -w], [1, -w], [1, w], [w, w], [w, 1], [-w, 1], [-w, w], [-1, w], [-1, -w], [-w, -w], [-w, -1]], 0.2687];
+    }
+  }
+}
+
 export function transitionFrame(kind: TransitionKind, progress: number, aspect = 16 / 9): TransitionFrame {
   const p = clamp(progress, 0, 1);
   const f: TransitionFrame = {
@@ -934,6 +967,24 @@ export function transitionFrame(kind: TransitionKind, progress: number, aspect =
       f.outOpacity = 1 - cut;
       f.inOpacity = cut;
       break;
+    case "star":
+    case "heart":
+    case "hexagon":
+    case "cross":
+      if (p < 1) {
+        const [outline, minR] = shapeOutline(kind);
+        const a = Math.max(0.01, aspect);
+        // Al final, el borde más cercano pasa por las esquinas del cuadro.
+        const cover = (Math.sqrt(a * a + 1) / 2 / minR) * 1.02;
+        const scale = cover * io;
+        // La estrella y el hexágono giran un poco mientras crecen.
+        const turn = ({ star: -72, hexagon: 60, cross: 45, heart: 0 } as const)[kind] * (1 - io);
+        const s = Math.sin((turn * Math.PI) / 180);
+        const c = Math.cos((turn * Math.PI) / 180);
+        const poly: Polygon = outline.map(([x, y]) => [0.5 + ((x * c - y * s) * scale) / a, 0.5 + (x * s + y * c) * scale]);
+        f.inPolys = p > 0 ? [poly] : [];
+      }
+      break;
   }
   return f;
 }
@@ -976,6 +1027,10 @@ export const TRANSITIONS: Array<{ kind: TransitionKind; label: string; group: st
   { kind: "bars", label: "Barras", group: "Cortinillas" },
   { kind: "iris", label: "Iris", group: "Formas" },
   { kind: "diamond", label: "Rombo", group: "Formas" },
+  { kind: "star", label: "Estrella", group: "Formas" },
+  { kind: "heart", label: "Corazón", group: "Formas" },
+  { kind: "hexagon", label: "Hexágono", group: "Formas" },
+  { kind: "cross", label: "Cruz", group: "Formas" },
   { kind: "boxIn", label: "Caja", group: "Formas" },
   { kind: "doorsOpenH", label: "Abrir en horizontal", group: "Formas" },
   { kind: "doorsOpenV", label: "Abrir en vertical", group: "Formas" },

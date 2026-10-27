@@ -11,7 +11,7 @@ const props = defineProps<{ kind: TransitionKind }>();
 const uid = `tt-${Math.random().toString(36).slice(2, 9)}`;
 /** Instante que se muestra en reposo: el centro, salvo donde el centro no dice nada
  *  (un volteo está de canto, un corte seco ya ha cambiado de plano…). */
-const REST: Partial<Record<TransitionKind, number>> = { flipH: 0.3, flipV: 0.3, glitch: 0.42, stretch: 0.4, punchZoom: 0.4, shake: 0.4 };
+const REST: Partial<Record<TransitionKind, number>> = { flipH: 0.3, flipV: 0.3, glitch: 0.42, stretch: 0.4, punchZoom: 0.4, shake: 0.4, star: 0.34, heart: 0.34, hexagon: 0.36, cross: 0.4 };
 const rest = () => REST[props.kind] ?? 0.5;
 const p = ref(rest());
 let raf = 0;

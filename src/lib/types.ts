@@ -349,7 +349,11 @@ export type TransitionKind =
   | "flipV"
   | "zoomSpin"
   | "bars"
-  | "punchZoom";
+  | "punchZoom"
+  | "star"
+  | "heart"
+  | "hexagon"
+  | "cross";
 
 export interface Transition {
   id: Uuid;

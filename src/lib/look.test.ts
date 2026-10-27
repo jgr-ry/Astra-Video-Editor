@@ -42,11 +42,11 @@ describe("animaciones y transiciones", () => {
     expect(transitionFrame("wipeRight", 0.25).inRect).toEqual([0, 0, 0.25, 1]);
   });
 
-  it("el catálogo incluye las 49 transiciones del núcleo, sin repetir", () => {
-    expect(TRANSITIONS).toHaveLength(49);
+  it("el catálogo incluye las 53 transiciones del núcleo, sin repetir", () => {
+    expect(TRANSITIONS).toHaveLength(53);
     // Todos los grupos están en el orden de los catálogos.
     expect(TRANSITIONS.every((t) => TRANSITION_GROUPS.includes(t.group))).toBe(true);
-    expect(new Set(TRANSITIONS.map((t) => t.kind)).size).toBe(49);
+    expect(new Set(TRANSITIONS.map((t) => t.kind)).size).toBe(53);
   });
 
   it("cada transición empieza en el saliente y termina en el entrante", () => {
@@ -94,6 +94,16 @@ describe("animaciones y transiciones", () => {
     expect(sh.outOffset[1]).toBeCloseTo(0.021352394385651008, 9);
     expect(sh.outRotation).toBeCloseTo(-0.014935092467102, 9);
     expect(transitionFrame("bounceUp", 0.5).inOffset[1]).toBeCloseTo(-0.08769749999999998, 9);
+    // Formas (sin deformarse con el formato del cuadro).
+    const star = transitionFrame("star", 0.4, 16 / 9).inPolys![0]![0]!;
+    expect(star[0]).toBeCloseTo(0.23217430292190383, 12);
+    expect(star[1]).toBeCloseTo(0.14855268036953984, 12);
+    const heart = transitionFrame("heart", 0.5, 16 / 9).inPolys![0]![12]!;
+    expect(heart[0]).toBeCloseTo(1.0619661148169128, 12);
+    expect(heart[1]).toBeCloseTo(0.03793897226164933, 12);
+    const cross = transitionFrame("cross", 0.6, 9 / 16).inPolys![0]![3]!;
+    expect(cross[0]).toBeCloseTo(3.2130473027946773, 12);
+    expect(cross[1]).toBeCloseTo(1.1252092999441101, 12);
     const fl = transitionFrame("flipV", 0.25);
     expect(fl.outStretch[0]).toBe(1);
     expect(fl.outStretch[1]).toBeCloseTo(Math.SQRT1_2, 9);

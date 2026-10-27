@@ -563,11 +563,16 @@ pub enum TransitionKind {
     Bars,
     /// Zoom de impacto en el corte.
     PunchZoom,
+    /// Formas que crecen desde el centro (sin deformarse con el formato del cuadro).
+    Star,
+    Heart,
+    Hexagon,
+    Cross,
 }
 
 impl TransitionKind {
     /// Todas las transiciones (para pruebas y catálogos).
-    pub const ALL: [TransitionKind; 49] = [
+    pub const ALL: [TransitionKind; 53] = [
         Self::Dissolve,
         Self::DipToBlack,
         Self::DipToWhite,
@@ -617,6 +622,10 @@ impl TransitionKind {
         Self::ZoomSpin,
         Self::Bars,
         Self::PunchZoom,
+        Self::Star,
+        Self::Heart,
+        Self::Hexagon,
+        Self::Cross,
     ];
 }
 
@@ -762,6 +771,44 @@ fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
 
 /// Número de bandas de las persianas.
 pub const BLINDS: usize = 8;
+
+/// Contorno de una forma en unidades de alto, centrado en el origen (y hacia abajo), y
+/// su radio mínimo (la distancia del centro al borde más cercano), para saber cuánto
+/// tiene que crecer hasta cubrir el cuadro.
+pub fn shape_outline(kind: TransitionKind) -> (Vec<(f64, f64)>, f64) {
+    use std::f64::consts::PI;
+    match kind {
+        TransitionKind::Star => {
+            let inner = 0.45;
+            let pts = (0..10)
+                .map(|i| {
+                    let a = -PI / 2.0 + PI * i as f64 / 5.0;
+                    let r = if i % 2 == 0 { 1.0 } else { inner };
+                    (a.cos() * r, a.sin() * r)
+                })
+                .collect();
+            (pts, inner)
+        }
+        TransitionKind::Heart => {
+            let n = 48;
+            let pts = (0..n)
+                .map(|i| {
+                    let t = 2.0 * PI * i as f64 / n as f64;
+                    let x = 16.0 * t.sin().powi(3) / 17.0;
+                    let y = -(13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos()) / 17.0;
+                    (x, y - 0.2)
+                })
+                .collect();
+            (pts, 0.49)
+        }
+        TransitionKind::Hexagon => ((0..6).map(|i| ((PI * i as f64 / 3.0).cos(), (PI * i as f64 / 3.0).sin())).collect(), (PI / 6.0).cos()),
+        _ => {
+            let w = 0.19;
+            let pts = vec![(w, -1.0), (w, -w), (1.0, -w), (1.0, w), (w, w), (w, 1.0), (-w, 1.0), (-w, w), (-1.0, w), (-1.0, -w), (-w, -w), (-w, -1.0)];
+            (pts, 0.2687)
+        }
+    }
+}
 
 /// Fotograma de una transición. `aspect` es ancho / alto del cuadro (algunas
 /// formas, como el reloj, giran en píxeles y no en fracciones).
@@ -1031,6 +1078,25 @@ pub fn transition_frame(kind: TransitionKind, p: f64, aspect: f64) -> Transition
             f.in_blur = 0.012 * env;
             f.out_opacity = 1.0 - cut;
             f.in_opacity = cut;
+        }
+        TransitionKind::Star | TransitionKind::Heart | TransitionKind::Hexagon | TransitionKind::Cross => {
+            if p < 1.0 {
+                let (outline, min_r) = shape_outline(kind);
+                let aspect = aspect.max(0.01);
+                // Al final, el borde más cercano pasa por las esquinas del cuadro.
+                let cover = (aspect * aspect + 1.0).sqrt() / 2.0 / min_r * 1.02;
+                let scale = cover * io;
+                // La estrella y el hexágono giran un poco mientras crecen.
+                let turn = match kind {
+                    TransitionKind::Star => -72.0,
+                    TransitionKind::Hexagon => 60.0,
+                    TransitionKind::Cross => 45.0,
+                    _ => 0.0,
+                } * (1.0 - io);
+                let (s, c) = turn.to_radians().sin_cos();
+                let poly = outline.iter().map(|&(x, y)| (0.5 + (x * c - y * s) * scale / aspect, 0.5 + (x * s + y * c) * scale)).collect();
+                f.in_polys = Some(if p > 0.0 { vec![poly] } else { vec![] });
+            }
         }
     }
     f
@@ -1910,6 +1976,29 @@ mod tests {
         assert!(near(at(AnimKind::Drop).dy, -0.24164930555555564));
         let g = at(AnimKind::Glitch);
         assert!(near(g.dx, -0.012064361505770251) && near(g.rgb_split, 0.0205));
+    }
+
+    #[test]
+    fn shapes_grow_from_the_center_and_cover_the_frame() {
+        for kind in [TransitionKind::Star, TransitionKind::Heart, TransitionKind::Hexagon, TransitionKind::Cross] {
+            for aspect in [16.0 / 9.0, 9.0 / 16.0, 1.0, 2.35] {
+                let early = transition_frame(kind, 0.3, aspect).in_polys.unwrap();
+                assert!(inside_polygons(&early, 0.5, 0.5), "{kind:?}: el centro aparece primero");
+                assert!(!inside_polygons(&early, 0.01, 0.01), "{kind:?}: las esquinas, después");
+                let late = transition_frame(kind, 0.97, aspect).in_polys.unwrap();
+                for i in 0..=10 {
+                    for j in 0..=10 {
+                        let (x, y) = (i as f64 / 10.0, j as f64 / 10.0);
+                        assert!(inside_polygons(&late, x.clamp(0.001, 0.999), y.clamp(0.001, 0.999)), "{kind:?} {aspect}: ({x}, {y})");
+                    }
+                }
+            }
+        }
+        // Valores de referencia (los mismos en src/lib/look.test.ts).
+        let close = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-12 && (a.1 - b.1).abs() < 1e-12;
+        assert!(close(transition_frame(TransitionKind::Star, 0.4, 16.0 / 9.0).in_polys.unwrap()[0][0], (0.23217430292190383, 0.14855268036953984)));
+        assert!(close(transition_frame(TransitionKind::Heart, 0.5, 16.0 / 9.0).in_polys.unwrap()[0][12], (1.0619661148169128, 0.03793897226164933)));
+        assert!(close(transition_frame(TransitionKind::Cross, 0.6, 9.0 / 16.0).in_polys.unwrap()[0][3], (3.2130473027946773, 1.1252092999441101)));
     }
 
     #[test]
