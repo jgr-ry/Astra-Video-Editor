@@ -377,7 +377,7 @@ fn eq_presets_filter_the_exported_audio() {
     let before = peak(&plain, 0.5, 1.5);
     assert!((before - 0.5).abs() < 0.03, "{before}");
     env.editor
-        .timeline_edit(TimelineOp::SetClipProps { clip_ids: vec![clip], enabled: None, muted: None, volume: None, audio_detached: None, audio_fade_in: None, audio_fade_out: None, eq: Some(astra_core::timeline::style::EqPreset::BassCut) })
+        .timeline_edit(TimelineOp::SetClipProps { clip_ids: vec![clip], enabled: None, muted: None, volume: None, audio_detached: None, audio_fade_in: None, audio_fade_out: None, eq: Some(astra_core::timeline::style::EqPreset::BassCut), voice: None })
         .unwrap();
     let cut = export(&env, ExportFormat::Wav);
     // Paso alto de 2.º orden a 120 Hz: a 60 Hz deja |H| = 0,25 / √1,0625 ≈ 0,243.

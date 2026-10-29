@@ -379,6 +379,8 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
         });
         let mut decoded: Vec<f32> = Vec::new();
         let mut eq = if seg.curve.is_some() { EqChain::new(seg.eq, spec.sample_rate as f64, ch) } else { None };
+        // Eco o reverberación: después de la ecualización, como en la vista previa.
+        let mut voice = super::voice::VoiceChain::new(seg.voice, spec.sample_rate as f64, ch);
 
         let mut pending: Vec<u8> = Vec::new();
         let mut written: u64 = 0;
@@ -387,6 +389,27 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
         let varying = seg.fade_in > 0 || seg.fade_out > 0 || !seg.volume_keys.is_empty() || seg.xfade_in.is_some() || seg.xfade_out.is_some();
         let frames_per_sample = spec.rate.as_f64() / spec.sample_rate as f64;
         let frame_bytes = ch * 4;
+        // Suma al mezclador un trozo ya procesado (con la envolvente de volumen).
+        let emit = |chunk: &mut [f32], written: &mut u64, mix: &mut MixFile| -> Result<()> {
+            if *written >= wanted {
+                return Ok(());
+            }
+            let samples = (chunk.len() / ch) as u64;
+            let take = samples.min(wanted - *written) as usize * ch;
+            if varying {
+                // Envolvente (volumen animado y fundidos), muestra a muestra.
+                for (j, frame) in chunk[..take].chunks_exact_mut(ch).enumerate() {
+                    let pos = seg.clip_offset as f64 + (*written + j as u64) as f64 * frames_per_sample;
+                    let g = seg.gain_at(pos) as f32;
+                    for v in frame {
+                        *v *= g;
+                    }
+                }
+            }
+            mix.add(at + *written, &chunk[..take], if varying { 1.0 } else { gain * seg.track_gain as f32 })?;
+            *written += samples.min(wanted - *written);
+            Ok(())
+        };
         let secs = read_secs.max(wanted as f64 / spec.sample_rate as f64);
         run_streaming(&mut cmd, cancel, Duration::from_secs_f64(secs * 4.0 + 120.0), |bytes| {
             pending.extend_from_slice(bytes);
@@ -411,26 +434,23 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
                 floats.extend(pending[..whole].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
                 pending.drain(..whole);
             }
-            let samples = (floats.len() / ch) as u64;
-            let take = samples.min(wanted - written) as usize * ch;
-            if varying {
-                // Envolvente (volumen animado y fundidos), muestra a muestra.
-                for (j, frame) in floats[..take].chunks_exact_mut(ch).enumerate() {
-                    let pos = seg.clip_offset as f64 + (written + j as u64) as f64 * frames_per_sample;
-                    let g = seg.gain_at(pos) as f32;
-                    for v in frame {
-                        *v *= g;
-                    }
+            match voice.as_mut() {
+                Some(v) => {
+                    let mut out = v.process(&floats);
+                    emit(&mut out, &mut written, &mut mix)
                 }
+                None => emit(&mut floats, &mut written, &mut mix),
             }
-            mix.add(at + written, &floats[..take], if varying { 1.0 } else { gain * seg.track_gain as f32 })?;
-            written += samples.min(wanted - written);
-            Ok(())
         })
         .map_err(|e| match e {
             AstraError::Ffmpeg(msg) => AstraError::Ffmpeg(format!("audio de {}: {msg}", file_name(&seg.path))),
             other => other,
         })?;
+        // El efecto de voz devuelve al final lo que aún tenía pendiente.
+        if let Some(v) = voice.as_mut() {
+            let mut rest = v.finish();
+            emit(&mut rest, &mut written, &mut mix)?;
+        }
         progress((i + 1) as f64 / segments.len() as f64);
     }
     progress(1.0);

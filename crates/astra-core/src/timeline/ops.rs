@@ -106,6 +106,7 @@ pub enum TimelineOp {
         #[serde(default)] audio_fade_in: Option<Frame>,
         #[serde(default)] audio_fade_out: Option<Frame>,
         #[serde(default)] eq: Option<EqPreset>,
+        #[serde(default)] voice: Option<super::style::VoiceFx>,
     },
     /// Cambia el aspecto (encuadre, transformación, color…) con un parche JSON
     /// que se fusiona con el actual (`null` restablece un valor).
@@ -254,8 +255,8 @@ pub fn apply(tl: &mut Timeline, op: TimelineOp, ctx: &Ctx) -> Result<OpOutcome> 
         TimelineOp::Roll { left_clip_id, right_clip_id, frame } => roll(tl, left_clip_id, right_clip_id, frame, ctx)?,
         TimelineOp::DuplicateClips { clip_ids } => duplicate(tl, &clip_ids, ctx.tb)?,
         TimelineOp::PasteClips { clips, at } => paste(tl, clips, at, ctx.tb)?,
-        TimelineOp::SetClipProps { clip_ids, enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out, eq } => {
-            set_props(tl, &clip_ids, ClipProps { enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out, eq })?
+        TimelineOp::SetClipProps { clip_ids, enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out, eq, voice } => {
+            set_props(tl, &clip_ids, ClipProps { enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out, eq, voice })?
         }
         TimelineOp::UpdateLook { clip_ids, patch, label } => update_look(tl, &clip_ids, &patch, label)?,
         TimelineOp::SetSpeed { clip_ids, speed } => set_speed(tl, &clip_ids, speed, ctx)?,
@@ -682,6 +683,7 @@ fn add_clips(tl: &mut Timeline, items: Vec<NewClip>, mode: PlaceMode, ctx: &Ctx)
             freeze: false,
             eq: Default::default(),
             speed_curve: None,
+            voice: Default::default(),
         };
         created.push(clip.id);
         tl.tracks[ti].clips.push(clip);
@@ -1085,10 +1087,11 @@ struct ClipProps {
     audio_fade_in: Option<Frame>,
     audio_fade_out: Option<Frame>,
     eq: Option<EqPreset>,
+    voice: Option<super::style::VoiceFx>,
 }
 
 fn set_props(tl: &mut Timeline, ids: &[Uuid], p: ClipProps) -> Result<OpOutcome> {
-    let ClipProps { enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out, eq } = p;
+    let ClipProps { enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out, eq, voice } = p;
     if audio_fade_in.is_some_and(|f| f < 0) || audio_fade_out.is_some_and(|f| f < 0) {
         return err("Los fundidos no pueden ser negativos.");
     }
@@ -1124,6 +1127,9 @@ fn set_props(tl: &mut Timeline, ids: &[Uuid], p: ClipProps) -> Result<OpOutcome>
             if let Some(e) = eq {
                 c.eq = e;
             }
+            if let Some(v) = voice {
+                c.voice = v;
+            }
         }
     }
     let label = match (enabled, muted, volume) {
@@ -1134,6 +1140,7 @@ fn set_props(tl: &mut Timeline, ids: &[Uuid], p: ClipProps) -> Result<OpOutcome>
         (_, _, Some(_)) => "Cambiar volumen",
         _ if audio_fade_in.is_some() || audio_fade_out.is_some() => "Fundido de audio",
         _ if eq.is_some() => "Ecualización",
+        _ if voice.is_some() => "Efecto de voz",
         _ => "Restaurar audio del vídeo",
     };
     Ok(OpOutcome::new(label, ids.to_vec()))
@@ -1439,6 +1446,7 @@ fn add_text(tl: &mut Timeline, text: TextSpec, track_id: Option<Uuid>, start: Fr
         freeze: false,
         eq: Default::default(),
         speed_curve: None,
+        voice: Default::default(),
     };
     let id = clip.id;
     tl.tracks[ti].clips.push(clip);
@@ -1569,6 +1577,7 @@ fn add_fill(tl: &mut Timeline, fill: Fill, track_id: Option<Uuid>, start: Frame,
         freeze: false,
         eq: Default::default(),
         speed_curve: None,
+        voice: Default::default(),
     };
     let id = clip.id;
     tl.tracks[ti].clips.push(clip);
@@ -1669,6 +1678,7 @@ fn add_text_track(tl: &mut Timeline, name: String, items: Vec<TextItem>, look: O
             freeze: false,
             eq: Default::default(),
             speed_curve: None,
+            voice: Default::default(),
         };
         last_end = end;
         created.push(clip.id);

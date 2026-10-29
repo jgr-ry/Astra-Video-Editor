@@ -6,7 +6,8 @@
 // medidores de nivel. Si Web Audio no está disponible, se recurre al volumen
 // del propio elemento (limitado al 100 %).
 
-import { biquadParams, type Biquad } from "./audioFx";
+import { biquadParams, echoTaps, reverbIr, type Biquad } from "./audioFx";
+import type { VoiceFx } from "./types";
 
 let ctx: AudioContext | null = null;
 let master: GainNode | null = null;
@@ -16,6 +17,12 @@ interface Route {
   gain: GainNode;
   eq: BiquadFilterNode[];
   eqKey: string;
+  /** Efecto de voz: entrada y salida fijas (la entrada va directa a la salida y, en
+   *  paralelo, por los retardos o la reverberación). */
+  voiceIn: GainNode;
+  voiceOut: GainNode;
+  voiceNodes: AudioNode[];
+  voice: VoiceFx;
 }
 const routed = new WeakMap<HTMLMediaElement, Route>();
 const failed = new WeakSet<HTMLMediaElement>();
@@ -55,8 +62,12 @@ function route(el: HTMLMediaElement): Route | null {
   try {
     const source = c.createMediaElementSource(el);
     const gain = c.createGain();
-    source.connect(gain).connect(master);
-    const r: Route = { source, gain, eq: [], eqKey: "" };
+    const voiceIn = c.createGain();
+    const voiceOut = c.createGain();
+    source.connect(voiceIn);
+    voiceIn.connect(voiceOut);
+    voiceOut.connect(gain).connect(master);
+    const r: Route = { source, gain, eq: [], eqKey: "", voiceIn, voiceOut, voiceNodes: [], voice: "none" };
     routed.set(el, r);
     el.volume = 1;
     el.muted = false;
@@ -67,7 +78,7 @@ function route(el: HTMLMediaElement): Route | null {
   }
 }
 
-/** Pone en el elemento la ecualización indicada (fuente → filtros → ganancia). */
+/** Pone en el elemento la ecualización indicada (fuente → filtros → efecto de voz → ganancia). */
 export function setElementEq(el: HTMLMediaElement, filters: Biquad[]) {
   const r = route(el);
   if (!r || !ctx) return;
@@ -89,8 +100,44 @@ export function setElementEq(el: HTMLMediaElement, filters: Biquad[]) {
     prev.connect(n);
     prev = n;
   }
-  prev.connect(r.gain);
+  prev.connect(r.voiceIn);
   r.eqKey = key;
+}
+
+/** Respuestas al impulso ya preparadas (por efecto y frecuencia de muestreo). */
+const irCache = new Map<string, AudioBuffer>();
+
+/** Pone el efecto de voz (eco o reverberación), igual que `VoiceChain` en la exportación. */
+export function setElementVoice(el: HTMLMediaElement, fx: VoiceFx) {
+  const r = route(el);
+  if (!r || !ctx || r.voice === fx) return;
+  for (const n of r.voiceNodes) n.disconnect();
+  r.voiceNodes = [];
+  const c = ctx;
+  for (const [delay, g] of echoTaps(fx)) {
+    const d = c.createDelay(1);
+    d.delayTime.value = delay;
+    const gain = c.createGain();
+    gain.gain.value = g;
+    r.voiceIn.connect(d).connect(gain).connect(r.voiceOut);
+    r.voiceNodes.push(d, gain);
+  }
+  if (fx === "room" || fx === "hall") {
+    const key = `${fx}@${c.sampleRate}`;
+    let buf = irCache.get(key);
+    if (!buf) {
+      const ir = reverbIr(fx, c.sampleRate);
+      buf = c.createBuffer(1, ir.length, c.sampleRate);
+      buf.copyToChannel(ir, 0);
+      irCache.set(key, buf);
+    }
+    const conv = c.createConvolver();
+    conv.normalize = false;
+    conv.buffer = buf;
+    r.voiceIn.connect(conv).connect(r.voiceOut);
+    r.voiceNodes.push(conv);
+  }
+  r.voice = fx;
 }
 
 /** Aplica la ganancia lineal (0–4) al elemento. */
@@ -152,6 +199,7 @@ export function releaseElement(el: HTMLMediaElement) {
   el.pause();
   setElementGain(el, 0);
   setElementEq(el, []);
+  setElementVoice(el, "none");
   el.removeAttribute("src");
   el.load();
   el.playbackRate = 1;

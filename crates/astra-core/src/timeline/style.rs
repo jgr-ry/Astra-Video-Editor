@@ -1478,6 +1478,67 @@ pub enum EqPreset {
     Radio,
 }
 
+/// Efectos de voz (después de la ecualización): eco y reverberación de sala.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum VoiceFx {
+    #[default]
+    None,
+    /// Tres repeticiones que se apagan (como en un valle).
+    Echo,
+    /// Habitación: reverberación corta.
+    Room,
+    /// Sala grande: reverberación larga.
+    Hall,
+}
+
+/// Ruido pseudoaleatorio en −1…1 a partir de un entero (el mismo en `audioFx.ts`, con
+/// aritmética de 32 bits para que dé exactamente lo mismo en los dos lados).
+pub fn noise_u32(k: u32) -> f64 {
+    let mut x = k.wrapping_mul(0x9E37_79B1) ^ 0x85EB_CA6B;
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7FEB_352D);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846C_A68B);
+    x ^= x >> 16;
+    x as f64 / 4_294_967_295.0 * 2.0 - 1.0
+}
+
+impl VoiceFx {
+    /// Repeticiones del eco: (retardo en segundos, ganancia).
+    pub fn echo_taps(self) -> &'static [(f64, f64)] {
+        match self {
+            VoiceFx::Echo => &[(0.28, 0.45), (0.56, 0.2), (0.84, 0.09)],
+            _ => &[],
+        }
+    }
+
+    /// Respuesta al impulso de la reverberación (sin el sonido directo, que se suma
+    /// aparte) a `sample_rate`: ruido que se apaga exponencialmente tras un pequeño
+    /// retardo, con la energía fijada (no depende de la frecuencia de muestreo).
+    pub fn reverb_ir(self, sample_rate: f64) -> Vec<f32> {
+        let (pre, tau, len, wet) = match self {
+            VoiceFx::Room => (0.012, 0.12, 0.7, 0.3),
+            VoiceFx::Hall => (0.03, 0.55, 2.6, 0.4),
+            _ => return Vec::new(),
+        };
+        let n = (len * sample_rate).round() as usize;
+        let raw: Vec<f64> = (0..n)
+            .map(|i| {
+                let t = i as f64 / sample_rate;
+                if t < pre {
+                    0.0
+                } else {
+                    noise_u32((t * 48_000.0).floor() as u32) * (-(t - pre) / tau).exp()
+                }
+            })
+            .collect();
+        let energy: f64 = raw.iter().map(|v| v * v).sum();
+        let k = if energy > 0.0 { wet / energy.sqrt() } else { 0.0 };
+        raw.iter().map(|v| (v * k) as f32).collect()
+    }
+}
+
 /// Tipo de filtro biquad («Audio EQ Cookbook»), el mismo en Web Audio y en FFmpeg.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2330,6 +2391,19 @@ mod tests {
         let mut st = neutral;
         ClipEffect { kind: EffectKind::Shake, intensity: 0.0, speed: 1.0 }.apply(&mut st, 0.37);
         assert_eq!(st, neutral);
+    }
+
+    #[test]
+    fn voice_effects_match_shared_reference_values() {
+        // Los mismos valores se comprueban en src/lib/audioFx.test.ts.
+        assert!((noise_u32(0) + 0.7578458254593066).abs() < 1e-15 && (noise_u32(12345) - 0.8089294973315972).abs() < 1e-15);
+        let room = VoiceFx::Room.reverb_ir(8000.0);
+        assert_eq!(room.len(), 5600);
+        assert!((room[200] - 0.000069433714).abs() < 1e-9 && (VoiceFx::Hall.reverb_ir(8000.0)[5000] + 0.0047021424).abs() < 1e-9);
+        // La energía no depende de la frecuencia de muestreo.
+        let energy = |ir: Vec<f32>| ir.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
+        assert!((energy(VoiceFx::Hall.reverb_ir(44_100.0)) - 0.16).abs() < 1e-6 && (energy(VoiceFx::Hall.reverb_ir(48_000.0)) - 0.16).abs() < 1e-6);
+        assert!(VoiceFx::Echo.reverb_ir(48_000.0).is_empty() && VoiceFx::None.echo_taps().is_empty());
     }
 
     #[test]

@@ -12,7 +12,7 @@ import { animate, BLEND_CSS, fillCss, glowCss, type Glow, revealProgress, reveal
 import { displaySize } from "@/lib/format";
 import { textPreview } from "@/lib/textPreviews";
 import { mediaErrorReason, pickSource } from "@/lib/mediaSource";
-import { resumeAudio, setElementEq, setElementGain } from "@/lib/audioGraph";
+import { resumeAudio, setElementEq, setElementVoice, setElementGain } from "@/lib/audioGraph";
 import { eqFilters } from "@/lib/audioFx";
 import { logError } from "@/lib/log";
 import * as flows from "@/lib/workflows";
@@ -301,6 +301,7 @@ function applyAudio(el: HTMLMediaElement, slot: Slot, f: number) {
   const silent = !slot.audible || playback.muted;
   const volume = evalKeys(lookOf(slot.clip.look).keyframes.volume, f - slot.clip.start) ?? slot.clip.volume;
   setElementEq(el, eqFilters(slot.clip.eq));
+  setElementVoice(el, slot.clip.voice ?? "none");
   setElementGain(el, silent ? 0 : volume * slot.trackGain * audioFadeGain(slot.clip, f, slot.audio?.xIn ?? null, slot.audio?.xOut ?? null) * playback.volume);
 }
 

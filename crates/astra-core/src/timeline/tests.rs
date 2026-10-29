@@ -526,7 +526,7 @@ fn batch_applies_all_or_nothing() {
     let v = f.add_trimmed(f.video10, 0, 60, 0);
     f.ok(TimelineOp::Batch {
         ops: vec![
-            TimelineOp::SetClipProps { clip_ids: vec![v], enabled: None, muted: None, volume: Some(0.5), audio_detached: None, audio_fade_in: None, audio_fade_out: None, eq: None },
+            TimelineOp::SetClipProps { clip_ids: vec![v], enabled: None, muted: None, volume: Some(0.5), audio_detached: None, audio_fade_in: None, audio_fade_out: None, eq: None, voice: None },
             TimelineOp::UpdateLook { clip_ids: vec![v], patch: json!({ "opacity": 0.5 }), label: None },
         ],
         label: "Dos cambios".into(),
@@ -535,7 +535,7 @@ fn batch_applies_all_or_nothing() {
     // Si una falla, no se aplica ninguna.
     let r = f.run(TimelineOp::Batch {
         ops: vec![
-            TimelineOp::SetClipProps { clip_ids: vec![v], enabled: None, muted: None, volume: Some(1.0), audio_detached: None, audio_fade_in: None, audio_fade_out: None, eq: None },
+            TimelineOp::SetClipProps { clip_ids: vec![v], enabled: None, muted: None, volume: Some(1.0), audio_detached: None, audio_fade_in: None, audio_fade_out: None, eq: None, voice: None },
             TimelineOp::UpdateLook { clip_ids: vec![v], patch: json!({ "opacity": 7.0 }), label: None },
         ],
         label: "x".into(),
@@ -560,7 +560,7 @@ fn replace_source_swaps_the_medium_without_moving_anything() {
     let c = fx.tl.find_clip(v).unwrap().1;
     assert_eq!((c.media_id(), c.source_in_us, c.start, c.duration), (Some(other), 500_000, 30, 60));
     // Con el sonido separado, sí puede pasar a un medio mudo; con la pista bloqueada, no.
-    fx.ok(TimelineOp::SetClipProps { clip_ids: vec![v], enabled: None, muted: None, volume: None, audio_detached: Some(true), audio_fade_in: None, audio_fade_out: None, eq: None });
+    fx.ok(TimelineOp::SetClipProps { clip_ids: vec![v], enabled: None, muted: None, volume: None, audio_detached: Some(true), audio_fade_in: None, audio_fade_out: None, eq: None, voice: None });
     let v1 = fx.v1();
     fx.ok(TimelineOp::UpdateTrack { track_id: v1, name: None, locked: Some(true), hidden: None, muted: None, height: None, volume: None, solo: None });
     assert!(fx.run(swap(v, fx.video4, 0)).is_err());

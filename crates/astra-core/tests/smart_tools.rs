@@ -521,3 +521,31 @@ fn mark_beats_puts_markers_on_the_rhythm() {
     assert_eq!(env.editor.snapshot().unwrap().project.timeline.markers.len(), frames.len());
     assert!(env.editor.mark_beats(clip, 3).is_err());
 }
+
+#[test]
+fn voice_effects_are_exported() {
+    use astra_core::timeline::style::VoiceFx;
+    // Tono de 0 a 1 s, silencio hasta 2,5 s y tono otra vez.
+    let (env, ids) = setup(&["speech_gaps.wav"]);
+    let clip = add(&env, ids[0], 0);
+    let set = |v: VoiceFx| {
+        env.editor
+            .timeline_edit(TimelineOp::SetClipProps { clip_ids: vec![clip], enabled: None, muted: None, volume: None, audio_detached: None, audio_fade_in: None, audio_fade_out: None, eq: None, voice: Some(v) })
+            .unwrap()
+    };
+    let dry = export_all(&env, "seco.mp4");
+    assert!(rms_db(&dry, 1.05, 1.8) < -60.0, "sin efecto, la pausa es silencio");
+    set(VoiceFx::Echo);
+    assert_eq!(env.editor.snapshot().unwrap().undo_label.as_deref(), Some("Efecto de voz"));
+    let echo = export_all(&env, "eco.mp4");
+    // Las repeticiones llenan la pausa hasta 1 s + 0,84 s y después vuelve el silencio.
+    assert!(rms_db(&echo, 1.05, 1.25) > -20.0, "primera repetición");
+    assert!(rms_db(&echo, 1.6, 1.8) > -35.0, "tercera repetición, más baja");
+    assert!(rms_db(&echo, 1.95, 2.4) < -60.0, "después, silencio");
+    set(VoiceFx::Hall);
+    let hall = export_all(&env, "sala.mp4");
+    // La sala deja una cola que se apaga poco a poco (con un tono puro la cola fluctúa:
+    // se comparan tramos largos).
+    let (a, b) = (rms_db(&hall, 1.05, 1.5), rms_db(&hall, 1.9, 2.4));
+    assert!(a > -35.0 && b < a - 8.0, "cola {a:.1} dB → {b:.1} dB");
+}

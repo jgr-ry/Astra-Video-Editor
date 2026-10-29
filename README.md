@@ -79,7 +79,9 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
 - **Velocidad** de 0,1× a 16× manteniendo el tono del sonido, y **curvas de velocidad**
   (montaje, héroe, bala, salto, entrada y salida rápidas, frenar, acelerar) que aceleran y
   frenan el clip sin cambiar su duración, con el tono siguiendo a la velocidad; fundidos de sonido y
-  **fundidos cruzados** de potencia constante entre clips de audio.
+  **fundidos cruzados** de potencia constante entre clips de audio, y **efectos de voz**
+  (eco, habitación y sala grande; la sala es una convolución por bloques en el dominio de
+  la frecuencia, la misma respuesta al impulso que usa la vista previa).
 - **Máscaras** rectangulares y elípticas con borde suavizado e inversión, y **recorte** de los bordes.
 - **Congelar fotograma**, **capturar fotograma** como PNG (se añade a la biblioteca) y
   **medidor de nivel** de audio en el monitor.

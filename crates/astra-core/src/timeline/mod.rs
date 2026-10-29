@@ -160,6 +160,13 @@ pub struct Clip {
     /// Curva de velocidad (rampa); `speed` es entonces la velocidad media.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed_curve: Option<speed::SpeedCurve>,
+    /// Efecto de voz (eco o reverberación).
+    #[serde(default, skip_serializing_if = "is_no_voice")]
+    pub voice: style::VoiceFx,
+}
+
+fn is_no_voice(v: &style::VoiceFx) -> bool {
+    *v == style::VoiceFx::None
 }
 
 /// Mayor `n ≥ 0` con `ok(n)` (suponiendo que `ok` es cierto hasta un punto y falso después).

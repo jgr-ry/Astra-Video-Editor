@@ -411,6 +411,9 @@ export interface TextPreview {
   units: RevealUnit[];
 }
 
+/** Efectos de voz (style.rs, `VoiceFx`). */
+export type VoiceFx = "none" | "echo" | "room" | "hall";
+
 /** Curvas de velocidad predefinidas (timeline/speed.rs). */
 export type SpeedPreset = "montage" | "hero" | "bullet" | "jumpCut" | "flashIn" | "flashOut" | "slowDown" | "speedUp";
 
@@ -439,6 +442,8 @@ export interface Clip {
   freeze?: boolean;
   /** Ecualización del sonido (se omite si no hay). */
   eq?: EqPreset;
+  /** Efecto de voz (se omite si no hay). */
+  voice?: VoiceFx;
   /** Curva de velocidad; `speed` es entonces la velocidad media. */
   speedCurve?: SpeedCurve;
 }
@@ -508,6 +513,7 @@ export type TimelineOp =
       audioFadeIn?: Frame;
       audioFadeOut?: Frame;
       eq?: EqPreset;
+      voice?: VoiceFx;
     }
   | { op: "updateLook"; clipIds: Uuid[]; patch: unknown; label?: string }
   | { op: "setSpeed"; clipIds: Uuid[]; speed: number }

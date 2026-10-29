@@ -120,7 +120,8 @@ Selecciona un clip y usa las pestañas de la derecha:
 - **Audio**: volumen (hasta +12 dB), fundidos de sonido, **fundidos cruzados** entre dos clips
   seguidos de una pista de audio (clic derecho → *Fundido cruzado con el siguiente*, o arrastra
   cualquier transición al corte; su duración se cambia en el inspector), **ecualizador** con preajustes
-  (**Mejorar voz**, **Más graves**, **Quitar graves**, **Más agudos**, **Radio o teléfono**) y
+  (**Mejorar voz**, **Más graves**, **Quitar graves**, **Más agudos**, **Radio o teléfono**),
+  **efectos de voz** (**Eco**, **Habitación**, **Sala grande**) y
   varias herramientas automáticas:
   - **Normalizar**: deja el clip a una sonoridad estándar;
   - **Quitar silencios**: corta las pausas y cierra los huecos;

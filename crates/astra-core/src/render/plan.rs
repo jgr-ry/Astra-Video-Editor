@@ -142,6 +142,8 @@ pub struct AudioSegment {
     pub eq: crate::timeline::style::EqPreset,
     /// Curva de velocidad: el sonido se acelera y frena con ella (cambia el tono).
     pub curve: Option<CurveTiming>,
+    /// Efecto de voz (eco o reverberación), tras la ecualización.
+    pub voice: crate::timeline::style::VoiceFx,
     /// Fundidos cruzados con el clip anterior y el siguiente (pistas de audio):
     /// `(inicio, duración)` en fotogramas desde el inicio del clip.
     pub xfade_in: Option<(f64, f64)>,
@@ -296,6 +298,7 @@ pub fn build_plan(project: &Project, range: Option<FrameRange>, available: impl 
                         track_gain: track.volume,
                         eq: clip.eq,
                         curve: CurveTiming::of(clip, tb, clip.start - from),
+                        voice: clip.voice,
                         xfade_in: rel(ain),
                         xfade_out: rel(aout),
                     });

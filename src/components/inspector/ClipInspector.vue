@@ -2,7 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { AudioLines, Drum, PaintBucket, Rewind, AudioWaveform, Film, Image as ImageIcon, Scissors, ScissorsLineDashed, Snowflake, SquareSplitVertical, Trash2, Type, Volume2, VolumeX, Wand2 } from "@lucide/vue";
 import * as flows from "@/lib/workflows";
-import type { Clip, MediaItem, Track } from "@/lib/types";
+import type { Clip, MediaItem, Track, VoiceFx } from "@/lib/types";
 import { clipEnd, fillOf, framesToUs, mediaIdOf, textOf } from "@/lib/timeline";
 import InspectorVideo from "./InspectorVideo.vue";
 import InspectorColor from "./InspectorColor.vue";
@@ -14,7 +14,7 @@ import { useTimeline } from "@/stores/timeline";
 import { useProject } from "@/stores/project";
 import PropList from "./PropList.vue";
 import KeyButton from "./KeyButton.vue";
-import { EQ_PRESETS } from "@/lib/audioFx";
+import { EQ_PRESETS, VOICE_FX } from "@/lib/audioFx";
 import type { DenoiseStrength, EqPreset } from "@/lib/types";
 import { lookOf } from "@/lib/look";
 
@@ -122,6 +122,13 @@ const eq = computed<EqPreset | null>(() => {
 });
 function setEq(id: EqPreset) {
   void tl.edit({ op: "setClipProps", clipIds: audioIds.value, eq: id }, { select: false });
+}
+const voice = computed<VoiceFx | null>(() => {
+  const vals = new Set(audioItems.value.map((x) => x.clip.voice ?? "none"));
+  return vals.size === 1 ? [...vals][0]! : null;
+});
+function setVoice(id: VoiceFx) {
+  void tl.edit({ op: "setClipProps", clipIds: audioIds.value, voice: id }, { select: false });
 }
 const singleAudio = computed(() => (audioItems.value.length === 1 ? audioItems.value[0]!.clip.id : null));
 
@@ -324,6 +331,23 @@ function showInLibrary() {
             :aria-checked="eq === p.id"
             :title="p.hint"
             @click="setEq(p.id)"
+          >
+            {{ p.label }}
+          </button>
+        </div>
+      </section>
+      <section class="group">
+        <h3>Efectos de voz</h3>
+        <div class="eq-presets" role="radiogroup" aria-label="Efecto de voz">
+          <button
+            v-for="p in VOICE_FX"
+            :key="p.id"
+            type="button"
+            class="btn small"
+            role="radio"
+            :aria-checked="voice === p.id"
+            :title="p.hint"
+            @click="setVoice(p.id)"
           >
             {{ p.label }}
           </button>
