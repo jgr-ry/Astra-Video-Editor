@@ -864,6 +864,7 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
     let mut clip = None;
     let mut circle = None;
     let mut polys = None;
+    let mut soft = None;
     let mut dip = None;
     if let Some(p) = s.tr_out.and_then(|w| w.progress(f).map(|p| (w.kind, p))) {
         let t = transition_frame(p.0, p.1, aspect);
@@ -902,6 +903,7 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
             circle = Some((cw / 2.0, ch / 2.0, r * (cw * cw + ch * ch).sqrt() / 2.0));
         }
         polys = t.in_polys.map(|ps| ps.into_iter().map(|poly| poly.into_iter().map(|(x, y)| (x * cw, y * ch)).collect()).collect());
+        soft = t.in_soft;
         if t.flash.is_some() {
             dip = t.flash;
         }
@@ -917,6 +919,7 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
         clip,
         circle,
         polys,
+        soft,
         blend: look.blend,
     };
     // Desenfoque de la transición, en píxeles de la capa decodificada (como el estático).

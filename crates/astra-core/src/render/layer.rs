@@ -347,6 +347,8 @@ pub struct Placement {
     pub circle: Option<(f64, f64, f64)>,
     /// Solo dentro de la unión de estos polígonos (en píxeles del lienzo); vacío = nada.
     pub polys: Option<Vec<Polygon>>,
+    /// Borde suave (opacidad en rampa sobre el lienzo).
+    pub soft: Option<crate::timeline::style::SoftEdge>,
     /// Modo de fusión con lo que hay debajo.
     pub blend: BlendMode,
 }
@@ -367,6 +369,7 @@ pub fn draw(canvas: &mut Canvas, src: &[u8], sw: u32, sh: u32, p: &Placement) {
         && p.clip.is_none()
         && p.circle.is_none()
         && p.polys.is_none()
+        && p.soft.is_none()
         && p.blend == BlendMode::Normal;
     if exact {
         canvas.draw(src, sw, sh, x0f.round() as i32, y0f.round() as i32, p.opacity as f32);
@@ -466,7 +469,10 @@ pub fn draw(canvas: &mut Canvas, src: &[u8], sw: u32, sh: u32, p: &Placement) {
                 continue;
             }
             let s = sample((lx + hw) * sx_scale, (ly + hh) * sy_scale);
-            let a = s[3] * op;
+            let a = match &p.soft {
+                Some(soft) => s[3] * op * soft.alpha(x as f64 + 0.5, y as f64 + 0.5, cw, ch) as f32,
+                None => s[3] * op,
+            };
             if a <= 0.0 {
                 continue;
             }
@@ -632,6 +638,15 @@ mod tests {
         let mut c = Canvas::new(8, 8);
         draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 8.0, h: 8.0, opacity: 1.0, polys: Some(vec![]), ..Default::default() });
         assert_eq!(at(&c, 4, 4)[0], 0);
+        // Borde suave: opaco a la izquierda, transparente a la derecha y medio en medio.
+        let mut c = Canvas::new(8, 8);
+        let soft = crate::timeline::style::SoftEdge::Linear { angle: 90.0, from: 0.25, to: 0.75 };
+        let big = vec![255u8; 8 * 8 * 4];
+        draw(&mut c, &big, 8, 8, &Placement { cx: 4.0, cy: 4.0, w: 8.0, h: 8.0, opacity: 1.0, soft: Some(soft), ..Default::default() });
+        assert_eq!(at(&c, 0, 4)[0], 255);
+        assert_eq!(at(&c, 7, 4)[0], 0);
+        let mid = at(&c, 3, 4)[0] as i32;
+        assert!((mid - (255.0 * soft.alpha(3.5, 4.0, 8.0, 8.0)).round() as i32).abs() <= 1, "{mid}");
         // Multiplicar: blanco sobre gris deja el gris; negro lo oscurece del todo.
         let mut c = Canvas::new(2, 1);
         fill(&mut c, 0.5, 1.0);

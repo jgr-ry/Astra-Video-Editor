@@ -31,6 +31,8 @@ export interface LayerView {
   tf: Transform;
   /** Máscara de la transición (en coordenadas del cuadro). */
   clipPath: string | undefined;
+  /** Máscara de borde suave de la transición (degradado CSS sobre el cuadro). */
+  softMask?: string;
   /** Polígonos de la transición, como `<clipPath>` SVG en fracciones del cuadro. */
   clipPoly: { id: string; d: string } | null;
   /** Caja del encuadre, antes de transformar. */

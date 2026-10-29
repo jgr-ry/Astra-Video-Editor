@@ -1,6 +1,6 @@
 import type { ColorWheels, EffectKind } from "./types";
 import { describe, expect, it } from "vitest";
-import { animate, BARS, TRANSITION_GROUPS, layoutPresets, DEFAULT_FILL, fillCss, fillT, revealProgress, revealRects, applyChroma, blendChannel, chromaParams, DEFAULT_CHROMA, BLINDS, evalKeys, transformAt, upsertKey, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame, wheelTransfer, wheelApply, wheelsNeutral, NEUTRAL_WHEELS, applyEffect, CLIP_EFFECTS, mergeLook, type AnimatedState } from "./look";
+import { animate, BARS, TRANSITION_GROUPS, layoutPresets, DEFAULT_FILL, fillCss, fillT, revealProgress, revealRects, applyChroma, blendChannel, chromaParams, DEFAULT_CHROMA, BLINDS, evalKeys, transformAt, upsertKey, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame, wheelTransfer, wheelApply, wheelsNeutral, NEUTRAL_WHEELS, applyEffect, CLIP_EFFECTS, mergeLook, type AnimatedState, softAlpha, softMaskCss, SOFT_WIDTH } from "./look";
 
 const apply = (m: number[][], rgb: [number, number, number]) => [0, 1, 2].map((i) => m[i]![0]! * rgb[0] + m[i]![1]! * rgb[1] + m[i]![2]! * rgb[2] + m[i]![4]!);
 
@@ -43,11 +43,11 @@ describe("animaciones y transiciones", () => {
     expect(transitionFrame("wipeRight", 0.25).inRect).toEqual([0, 0, 0.25, 1]);
   });
 
-  it("el catálogo incluye las 53 transiciones del núcleo, sin repetir", () => {
-    expect(TRANSITIONS).toHaveLength(53);
+  it("el catálogo incluye las 59 transiciones del núcleo, sin repetir", () => {
+    expect(TRANSITIONS).toHaveLength(59);
     // Todos los grupos están en el orden de los catálogos.
     expect(TRANSITIONS.every((t) => TRANSITION_GROUPS.includes(t.group))).toBe(true);
-    expect(new Set(TRANSITIONS.map((t) => t.kind)).size).toBe(53);
+    expect(new Set(TRANSITIONS.map((t) => t.kind)).size).toBe(59);
   });
 
   it("cada transición empieza en el saliente y termina en el entrante", () => {
@@ -59,7 +59,8 @@ describe("animaciones y transiciones", () => {
       const asp = 16 / 9;
       const inIris = f.inIris == null || Math.hypot((x - 0.5) * asp, y - 0.5) <= (f.inIris * Math.hypot(asp, 1)) / 2;
       const inPolys = f.inPolys == null || insidePolygons(f.inPolys, x, y);
-      return f.inOpacity > 0 && inRect && inIris && inPolys;
+      const inSoft = f.inSoft == null || softAlpha(f.inSoft, x * asp, y, asp, 1) > 0;
+      return f.inOpacity > 0 && inRect && inIris && inPolys && inSoft;
     };
     // -0 y 0 son lo mismo aquí.
     const z = (v: number) => v + 0;
@@ -344,5 +345,19 @@ describe("parches de las ruedas de color", () => {
     expect(merged.color!.wheels).toEqual({ lift: [0.1, 0, 0], gain: [1, 1, 0.8], gamma: [1.2, 1, 1] });
     expect(wheelsNeutral({ gamma: [1, 1, 1] })).toBe(true);
     expect(wheelsNeutral({ gamma: [1.1, 1, 1] })).toBe(false);
+  });
+});
+
+describe("bordes suaves", () => {
+  it("coinciden con los valores de referencia del núcleo (SoftEdge::alpha)", () => {
+    const lin = { kind: "linear" as const, angle: 90, from: 0.3, to: 0.6 };
+    expect(softAlpha(lin, 0.45 * 16, 4, 16, 9)).toBeCloseTo(0.5, 12);
+    expect(softAlpha(lin, 1, 4, 16, 9)).toBe(1);
+    expect(softAlpha(lin, 15, 4, 16, 9)).toBe(0);
+    expect(softAlpha({ kind: "linear", angle: 135, from: 0.2, to: 0.7 }, 5, 3, 16, 9)).toBeCloseTo(0.76, 12);
+    expect(softAlpha({ kind: "radial", from: 0.1, to: 0.5 }, 11, 2, 16, 9)).toBeCloseTo(0.18637147556950326, 12);
+    expect(transitionFrame("softWipeRight", 0.5).inSoft).toEqual({ kind: "linear", angle: 90, from: 0.5 - SOFT_WIDTH / 2, to: 0.5 + SOFT_WIDTH / 2 });
+    expect(transitionFrame("softIris", 1).inSoft).toBeNull();
+    expect(softMaskCss(lin)).toBe("linear-gradient(90deg, #000 30%, transparent 60%)");
   });
 });

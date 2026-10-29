@@ -374,7 +374,13 @@ export type TransitionKind =
   | "star"
   | "heart"
   | "hexagon"
-  | "cross";
+  | "cross"
+  | "softWipeRight"
+  | "softWipeLeft"
+  | "softWipeUp"
+  | "softWipeDown"
+  | "softWipeDiagonal"
+  | "softIris";
 
 export interface Transition {
   id: Uuid;

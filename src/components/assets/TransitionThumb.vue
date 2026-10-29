@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { glowCss, polygonsPath, transitionFrame, type TransitionFrame } from "@/lib/look";
+import { glowCss, polygonsPath, softMaskCss, transitionFrame, type TransitionFrame } from "@/lib/look";
 import type { TransitionKind } from "@/lib/types";
 import PreviewScene from "./PreviewScene.vue";
 
@@ -18,7 +18,7 @@ const props = withDefaults(defineProps<{ kind: TransitionKind; autoplay?: boolea
 const uid = `tt-${Math.random().toString(36).slice(2, 9)}`;
 /** Instante que se muestra en reposo: el centro, salvo donde el centro no dice nada
  *  (un volteo está de canto, un corte seco ya ha cambiado de plano…). */
-const REST: Partial<Record<TransitionKind, number>> = { flipH: 0.3, flipV: 0.3, glitch: 0.42, stretch: 0.4, punchZoom: 0.4, shake: 0.4, star: 0.34, heart: 0.34, hexagon: 0.36, cross: 0.4 };
+const REST: Partial<Record<TransitionKind, number>> = { flipH: 0.3, flipV: 0.3, glitch: 0.42, stretch: 0.4, punchZoom: 0.4, shake: 0.4, star: 0.34, heart: 0.34, hexagon: 0.36, cross: 0.4, softIris: 0.45 };
 const rest = () => REST[props.kind] ?? 0.5;
 const p = ref(rest());
 const playing = ref(false);
@@ -116,7 +116,8 @@ const inn = computed(() => {
   if (t.inIris != null) clipPath = `circle(${(t.inIris * Math.hypot(w, h)) / 2}px at 50% 50%)`;
   if (t.inPolys) clipPath = `url(#${uid}-clip)`;
   const filt = sideFilter("in", t);
-  return { opacity: t.inOpacity, transform: transform(t, "in"), filter: filt ? `url(#${filt.id})` : undefined, clipPath };
+  const mask = t.inSoft ? softMaskCss(t.inSoft) : undefined;
+  return { opacity: t.inOpacity, transform: transform(t, "in"), filter: filt ? `url(#${filt.id})` : undefined, clipPath, mask };
 });
 const polyPath = computed(() => (f.value.inPolys ? polygonsPath(f.value.inPolys) : null));
 const dip = computed(() => (f.value.dip ? { background: f.value.dip[0] ? "#fff" : "#000", opacity: f.value.dip[1] } : null));
@@ -127,7 +128,7 @@ const flash = computed(() => (f.value.flash ? { background: f.value.flash[0] ? "
   <span ref="el" class="thumb" :class="{ playing }" @pointerenter="start" @pointerleave="stop">
     <span class="plane" :style="out"><PreviewScene variant="a" :src="a" /></span>
     <span v-if="dip" class="layer" :style="dip" />
-    <span class="layer" :style="{ clipPath: inn.clipPath }">
+    <span class="layer" :style="{ clipPath: inn.clipPath, maskImage: inn.mask, WebkitMaskImage: inn.mask }">
       <span class="plane" :style="{ opacity: inn.opacity, transform: inn.transform, filter: inn.filter }"><PreviewScene variant="b" :src="b" /></span>
     </span>
     <span v-if="flash" class="layer" :style="flash" />

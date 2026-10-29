@@ -612,11 +612,19 @@ pub enum TransitionKind {
     Heart,
     Hexagon,
     Cross,
+    /// Cortinillas con el borde difuminado.
+    SoftWipeRight,
+    SoftWipeLeft,
+    SoftWipeUp,
+    SoftWipeDown,
+    SoftWipeDiagonal,
+    /// Iris con el borde difuminado.
+    SoftIris,
 }
 
 impl TransitionKind {
     /// Todas las transiciones (para pruebas y catálogos).
-    pub const ALL: [TransitionKind; 53] = [
+    pub const ALL: [TransitionKind; 59] = [
         Self::Dissolve,
         Self::DipToBlack,
         Self::DipToWhite,
@@ -670,6 +678,12 @@ impl TransitionKind {
         Self::Heart,
         Self::Hexagon,
         Self::Cross,
+        Self::SoftWipeRight,
+        Self::SoftWipeLeft,
+        Self::SoftWipeUp,
+        Self::SoftWipeDown,
+        Self::SoftWipeDiagonal,
+        Self::SoftIris,
     ];
 }
 
@@ -720,6 +734,8 @@ pub struct TransitionFrame {
     pub in_iris: Option<f64>,
     /// Parte visible del clip entrante como unión de polígonos (`Some(vec![])` = nada).
     pub in_polys: Option<Vec<Polygon>>,
+    /// Borde suave del clip entrante (cortinillas e iris con degradado).
+    pub in_soft: Option<SoftEdge>,
     /// Color de fondo intermedio sobre el saliente (fundidos a negro o blanco): (color 0–1, opacidad).
     pub dip: Option<(f64, f64)>,
     /// Destello sobre el entrante: (color 0–1, opacidad).
@@ -816,6 +832,45 @@ fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
 /// Número de bandas de las persianas.
 pub const BLINDS: usize = 8;
 
+/// Borde suave: la opacidad del clip entrante baja en rampa a lo largo de un degradado
+/// (lo mismo que una máscara CSS `linear-gradient` o `radial-gradient` en la vista previa).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SoftEdge {
+    /// Degradado recto con el ángulo de CSS (0° hacia arriba, en el sentido del reloj):
+    /// opaco hasta `from` y transparente desde `to`, en fracciones de la línea del
+    /// degradado (que va de una esquina a la opuesta, como en CSS).
+    Linear { angle: f64, from: f64, to: f64 },
+    /// Círculo desde el centro, en fracciones de la media diagonal del cuadro.
+    Radial { from: f64, to: f64 },
+}
+
+impl SoftEdge {
+    /// Opacidad en el punto (x, y) de un cuadro de `w`×`h` (las mismas unidades).
+    pub fn alpha(&self, x: f64, y: f64, w: f64, h: f64) -> f64 {
+        let ramp = |t: f64, from: f64, to: f64| {
+            if t <= from {
+                1.0
+            } else if t >= to {
+                0.0
+            } else {
+                (to - t) / (to - from)
+            }
+        };
+        match *self {
+            SoftEdge::Linear { angle, from, to } => {
+                let (s, c) = angle.to_radians().sin_cos();
+                let len = (w * s).abs() + (h * c).abs();
+                let t = ((x - w / 2.0) * s - (y - h / 2.0) * c) / len.max(1e-9) + 0.5;
+                ramp(t, from, to)
+            }
+            SoftEdge::Radial { from, to } => ramp((x - w / 2.0).hypot(y - h / 2.0) / (w.hypot(h) / 2.0).max(1e-9), from, to),
+        }
+    }
+}
+
+/// Anchura del borde de las transiciones suaves (fracción del recorrido).
+pub const SOFT_WIDTH: f64 = 0.3;
+
 /// Contorno de una forma en unidades de alto, centrado en el origen (y hacia abajo), y
 /// su radio mínimo (la distancia del centro al borde más cercano), para saber cuánto
 /// tiene que crecer hasta cubrir el cuadro.
@@ -873,6 +928,7 @@ pub fn transition_frame(kind: TransitionKind, p: f64, aspect: f64) -> Transition
         in_rect: (0.0, 0.0, 1.0, 1.0),
         in_iris: None,
         in_polys: None,
+        in_soft: None,
         dip: None,
         flash: None,
         out_stretch: (1.0, 1.0),
@@ -1122,6 +1178,33 @@ pub fn transition_frame(kind: TransitionKind, p: f64, aspect: f64) -> Transition
             f.in_blur = 0.012 * env;
             f.out_opacity = 1.0 - cut;
             f.in_opacity = cut;
+        }
+        TransitionKind::SoftWipeRight
+        | TransitionKind::SoftWipeLeft
+        | TransitionKind::SoftWipeUp
+        | TransitionKind::SoftWipeDown
+        | TransitionKind::SoftWipeDiagonal
+        | TransitionKind::SoftIris => {
+            if p < 1.0 {
+                // El centro del borde va de −w/2 a 1 + w/2: al empezar no se ve nada y al
+                // acabar lo cubre todo.
+                let w = SOFT_WIDTH;
+                let e = -w / 2.0 + io * (1.0 + w);
+                let (from, to) = (e - w / 2.0, e + w / 2.0);
+                f.in_soft = Some(match kind {
+                    TransitionKind::SoftIris => SoftEdge::Radial { from, to },
+                    _ => {
+                        let angle = match kind {
+                            TransitionKind::SoftWipeRight => 90.0,
+                            TransitionKind::SoftWipeLeft => 270.0,
+                            TransitionKind::SoftWipeUp => 0.0,
+                            TransitionKind::SoftWipeDown => 180.0,
+                            _ => 135.0,
+                        };
+                        SoftEdge::Linear { angle, from, to }
+                    }
+                });
+            }
         }
         TransitionKind::Star | TransitionKind::Heart | TransitionKind::Hexagon | TransitionKind::Cross => {
             if p < 1.0 {
@@ -2085,7 +2168,8 @@ mod tests {
             (dx * dx + dy * dy).sqrt() <= r * ((16.0f64 / 9.0).powi(2) + 1.0).sqrt() / 2.0
         });
         let in_polys = f.in_polys.as_ref().is_none_or(|p| inside_polygons(p, x, y));
-        f.in_opacity > 0.0 && in_rect && in_iris && in_polys
+        let in_soft = f.in_soft.is_none_or(|s| s.alpha(x * 16.0 / 9.0, y, 16.0 / 9.0, 1.0) > 0.0);
+        f.in_opacity > 0.0 && in_rect && in_iris && in_polys && in_soft
     }
 
     #[test]
@@ -2236,6 +2320,20 @@ mod tests {
         assert!((0..=10).all(|v| close(n.apply(1, v as f64 / 10.0), v as f64 / 10.0)));
         let json = serde_json::to_value(ColorAdjust::default()).unwrap();
         assert!(json.get("wheels").is_none());
+    }
+
+    #[test]
+    fn soft_edges_match_shared_reference_values() {
+        // Los mismos valores se comprueban en src/lib/look.test.ts.
+        let lin = SoftEdge::Linear { angle: 90.0, from: 0.3, to: 0.6 };
+        assert!((lin.alpha(0.45 * 16.0, 4.0, 16.0, 9.0) - 0.5).abs() < 1e-12);
+        assert_eq!(lin.alpha(1.0, 4.0, 16.0, 9.0), 1.0);
+        assert_eq!(lin.alpha(15.0, 4.0, 16.0, 9.0), 0.0);
+        let diag = SoftEdge::Linear { angle: 135.0, from: 0.2, to: 0.7 };
+        assert!((diag.alpha(5.0, 3.0, 16.0, 9.0) - 0.76).abs() < 1e-12);
+        assert!((SoftEdge::Radial { from: 0.1, to: 0.5 }.alpha(11.0, 2.0, 16.0, 9.0) - 0.18637147556950326).abs() < 1e-12);
+        let mid = transition_frame(TransitionKind::SoftWipeRight, 0.5, 16.0 / 9.0).in_soft.unwrap();
+        assert_eq!(mid, SoftEdge::Linear { angle: 90.0, from: 0.5 - SOFT_WIDTH / 2.0, to: 0.5 + SOFT_WIDTH / 2.0 });
     }
 
     #[test]

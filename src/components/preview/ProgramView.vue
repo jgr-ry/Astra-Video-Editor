@@ -7,7 +7,7 @@ import { usePlayback } from "@/stores/playback";
 import { useJobs } from "@/stores/jobs";
 import { speedAt } from "@/lib/speed";
 import { audibleClipsAt, audioFadeGain, clipEnd, fillOf, mediaIdOf, sourceSecondsAt, textOf, visualItems, windowProgress, type VisualItem } from "@/lib/timeline";
-import { applyEffect, wheelApply, wheelsNeutral, wheelsOf } from "@/lib/look";
+import { applyEffect, softMaskCss, wheelApply, wheelsNeutral, wheelsOf } from "@/lib/look";
 import { animate, BLEND_CSS, fillCss, glowCss, type Glow, revealProgress, revealRects, chromaParams, colorMatrix, evalKeys, fitSize, hasColor, lookOf, maskImage, matrixValues, mergeLook, opacityAt, polygonsPath, transformAt, transitionFrame } from "@/lib/look";
 import { displaySize } from "@/lib/format";
 import { textPreview } from "@/lib/textPreviews";
@@ -174,6 +174,7 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
   let glows: Glow[] = [];
   let clipPath: string | undefined;
   let clipPoly: LayerView["clipPoly"] = null;
+  let softMask: string | undefined;
   let dip: LayerView["dip"] = null;
   const aspect = fw / fh;
   const pOut = windowProgress(v.trOut, f);
@@ -216,6 +217,8 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
       clipPath = `url(#${clipPoly.id})`;
     }
     if (t.flash) dip = { color: t.flash[0], alpha: t.flash[1] };
+    // Borde suave: máscara de degradado sobre el cuadro (como `SoftEdge::alpha`).
+    if (t.inSoft) softMask = softMaskCss(t.inSoft);
   }
   const s = tr.scale * k;
   const color = look.color;
@@ -239,6 +242,7 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
     tf: tr,
     clipPath,
     clipPoly,
+    softMask,
     box: { left: fw / 2 - base[0] / 2, top: fh / 2 - base[1] / 2, width: base[0], height: base[1] },
     center: [fw / 2 + (tr.x + dx) * fw, fh / 2 + (tr.y + dy) * fh],
     scale: s,
@@ -508,7 +512,13 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
           class="clipbox"
           :class="{ shown: layerById.has(s.clip.id) }"
           :data-clip="s.clip.id"
-          :style="{ zIndex: layerById.get(s.clip.id)?.z ?? 0, clipPath: layerById.get(s.clip.id)?.clipPath, mixBlendMode: layerById.get(s.clip.id)?.blend }"
+          :style="{
+            zIndex: layerById.get(s.clip.id)?.z ?? 0,
+            clipPath: layerById.get(s.clip.id)?.clipPath,
+            mixBlendMode: layerById.get(s.clip.id)?.blend,
+            maskImage: layerById.get(s.clip.id)?.softMask,
+            WebkitMaskImage: layerById.get(s.clip.id)?.softMask,
+          }"
         >
           <div class="layer" :style="layerStyle(s.clip.id)">
             <div class="cropbox" :style="{ clipPath: layerById.get(s.clip.id)?.crop }">

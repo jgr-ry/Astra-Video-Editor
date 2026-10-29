@@ -611,6 +611,8 @@ export interface TransitionFrame {
   inIris: number | null;
   /** Unión de polígonos visibles del entrante (`[]` = nada). */
   inPolys: Polygon[] | null;
+  /** Borde suave del entrante (cortinillas e iris difuminados). */
+  inSoft: SoftEdge | null;
   /** Fundido sobre el saliente: [color 0–1, opacidad]. */
   dip: [number, number] | null;
   /** Destello sobre el entrante: [color 0–1, opacidad]. */
@@ -678,6 +680,27 @@ const smoothstep = (a: number, b: number, x: number) => {
 export const BLINDS = 8;
 
 /** Fotograma de una transición (`render/style.rs::transition_frame`). `aspect` = ancho / alto. */
+/** Borde suave (igual que `SoftEdge` en el núcleo): recto con el ángulo de CSS o circular. */
+export type SoftEdge = { kind: "linear"; angle: number; from: number; to: number } | { kind: "radial"; from: number; to: number };
+
+/** Anchura del borde de las transiciones suaves (fracción del recorrido). */
+export const SOFT_WIDTH = 0.3;
+
+/** Opacidad del borde suave en el punto (x, y) de un cuadro de `w`×`h` (como `SoftEdge::alpha`). */
+export function softAlpha(s: SoftEdge, x: number, y: number, w: number, h: number): number {
+  const ramp = (t: number) => (t <= s.from ? 1 : t >= s.to ? 0 : (s.to - t) / (s.to - s.from));
+  if (s.kind === "radial") return ramp(Math.hypot(x - w / 2, y - h / 2) / Math.max(1e-9, Math.hypot(w, h) / 2));
+  const r = (s.angle * Math.PI) / 180;
+  const len = Math.abs(w * Math.sin(r)) + Math.abs(h * Math.cos(r));
+  return ramp(((x - w / 2) * Math.sin(r) - (y - h / 2) * Math.cos(r)) / Math.max(1e-9, len) + 0.5);
+}
+
+/** Máscara CSS equivalente (degradado de opaco a transparente). */
+export function softMaskCss(s: SoftEdge): string {
+  const stops = `#000 ${s.from * 100}%, transparent ${s.to * 100}%`;
+  return s.kind === "radial" ? `radial-gradient(circle farthest-corner at 50% 50%, ${stops})` : `linear-gradient(${s.angle}deg, ${stops})`;
+}
+
 /** Contorno de una forma en unidades de alto, centrado (y hacia abajo), y su radio
  *  mínimo; igual que `shape_outline` del núcleo. */
 export function shapeOutline(kind: "star" | "heart" | "hexagon" | "cross"): [Polygon, number] {
@@ -727,6 +750,7 @@ export function transitionFrame(kind: TransitionKind, progress: number, aspect =
     inRect: [0, 0, 1, 1],
     inIris: null,
     inPolys: null,
+    inSoft: null,
     dip: null,
     flash: null,
     outStretch: [1, 1],
@@ -1000,6 +1024,21 @@ export function transitionFrame(kind: TransitionKind, progress: number, aspect =
       f.outOpacity = 1 - cut;
       f.inOpacity = cut;
       break;
+    case "softWipeRight":
+    case "softWipeLeft":
+    case "softWipeUp":
+    case "softWipeDown":
+    case "softWipeDiagonal":
+    case "softIris":
+      if (p < 1) {
+        // El centro del borde va de −w/2 a 1 + w/2: al empezar no se ve nada y al acabar lo cubre todo.
+        const w = SOFT_WIDTH;
+        const e = -w / 2 + io * (1 + w);
+        const [from, to] = [e - w / 2, e + w / 2];
+        const angle = ({ softWipeRight: 90, softWipeLeft: 270, softWipeUp: 0, softWipeDown: 180, softWipeDiagonal: 135, softIris: 0 } as const)[kind];
+        f.inSoft = kind === "softIris" ? { kind: "radial", from, to } : { kind: "linear", angle, from, to };
+      }
+      break;
     case "star":
     case "heart":
     case "hexagon":
@@ -1058,12 +1097,18 @@ export const TRANSITIONS: Array<{ kind: TransitionKind; label: string; group: st
   { kind: "blindsH", label: "Persianas horizontales", group: "Cortinillas" },
   { kind: "blindsV", label: "Persianas verticales", group: "Cortinillas" },
   { kind: "bars", label: "Barras", group: "Cortinillas" },
+  { kind: "softWipeRight", label: "Cortinilla suave a la derecha", group: "Cortinillas" },
+  { kind: "softWipeLeft", label: "Cortinilla suave a la izquierda", group: "Cortinillas" },
+  { kind: "softWipeUp", label: "Cortinilla suave hacia arriba", group: "Cortinillas" },
+  { kind: "softWipeDown", label: "Cortinilla suave hacia abajo", group: "Cortinillas" },
+  { kind: "softWipeDiagonal", label: "Cortinilla suave diagonal", group: "Cortinillas" },
   { kind: "iris", label: "Iris", group: "Formas" },
   { kind: "diamond", label: "Rombo", group: "Formas" },
   { kind: "star", label: "Estrella", group: "Formas" },
   { kind: "heart", label: "Corazón", group: "Formas" },
   { kind: "hexagon", label: "Hexágono", group: "Formas" },
   { kind: "cross", label: "Cruz", group: "Formas" },
+  { kind: "softIris", label: "Iris suave", group: "Formas" },
   { kind: "boxIn", label: "Caja", group: "Formas" },
   { kind: "doorsOpenH", label: "Abrir en horizontal", group: "Formas" },
   { kind: "doorsOpenV", label: "Abrir en vertical", group: "Formas" },

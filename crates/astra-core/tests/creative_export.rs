@@ -140,6 +140,23 @@ fn color_wheels_are_exported_like_the_preview() {
 }
 
 #[test]
+fn soft_wipes_fade_across_the_edge() {
+    let (env, ids) = setup(&["red_2s.mp4", "blue_2s.mp4"]);
+    let a = add(&env, ids[0], 0, Some(30), None);
+    let b = add(&env, ids[1], 30, Some(30), Some(500_000));
+    env.editor.timeline_edit(TimelineOp::AddTransition { left_clip_id: a, right_clip_id: b, kind: TransitionKind::SoftWipeRight, frames: 20 }).unwrap();
+    let out = export(&env, ExportFormat::Mp4H264);
+    // A mitad (fotograma 30 = 52,5 % de la transición): azul a la izquierda, rojo a la
+    // derecha y, en el borde, una mezcla gradual (sin corte seco).
+    let f = frame(&out, 30);
+    assert!(near(px(&f, 20, 90), BLUE, 16), "{:?}", px(&f, 20, 90));
+    assert!(near(px(&f, 300, 90), RED, 16), "{:?}", px(&f, 300, 90));
+    let (l, c, r) = (px(&f, 150, 90), px(&f, 168, 90), px(&f, 186, 90));
+    assert!(l[2] > c[2] && c[2] > r[2] && r[0] > c[0] && c[0] > l[0], "rampa {l:?} {c:?} {r:?}");
+    assert!(c[0] > 60 && c[2] > 60, "en el centro se ven los dos: {c:?}");
+}
+
+#[test]
 fn clip_effects_are_exported() {
     let (env, ids) = setup(&["red_2s.mp4"]);
     let clip = add(&env, ids[0], 0, Some(30), None);
