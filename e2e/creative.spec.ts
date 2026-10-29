@@ -76,7 +76,7 @@ test("transición arrastrada al corte y editada en el inspector", async ({ page 
   const from = (await dissolve.boundingBox())!;
   const clips = page.locator(".row.video .clip");
   const second = (await clips.nth(1).boundingBox())!;
-  await page.mouse.move(from.x + 20, from.y + 20);
+  await page.mouse.move(from.x + from.width / 2, from.y + 40);
   await page.mouse.down();
   await page.mouse.move(from.x + 60, from.y + 40, { steps: 3 });
   await page.mouse.move(second.x + 2, second.y + second.height / 2, { steps: 12 });
@@ -212,7 +212,7 @@ test("transiciones con forma y desenfoque en el monitor", async ({ page }) => {
   await clock.scrollIntoViewIfNeeded();
   const from = (await clock.boundingBox())!;
   const second = (await page.locator(".row.video .clip").nth(1).boundingBox())!;
-  await page.mouse.move(from.x + 20, from.y + 20);
+  await page.mouse.move(from.x + from.width / 2, from.y + 40);
   await page.mouse.down();
   await page.mouse.move(from.x + 60, from.y + 40, { steps: 3 });
   await page.mouse.move(second.x + 2, second.y + second.height / 2, { steps: 12 });
@@ -335,7 +335,7 @@ test("transiciones dinámicas: fallo digital y fuga de luz en el monitor", async
   await glitch.scrollIntoViewIfNeeded();
   const from = (await glitch.boundingBox())!;
   const second = (await page.locator(".row.video .clip").nth(1).boundingBox())!;
-  await page.mouse.move(from.x + 20, from.y + 20);
+  await page.mouse.move(from.x + from.width / 2, from.y + 40);
   await page.mouse.down();
   await page.mouse.move(from.x + 60, from.y + 40, { steps: 3 });
   await page.mouse.move(second.x + 2, second.y + second.height / 2, { steps: 12 });

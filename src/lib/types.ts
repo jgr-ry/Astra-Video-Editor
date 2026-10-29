@@ -598,6 +598,8 @@ export interface AppSettings {
   autosaveIntervalSecs: number;
   autoProxy: boolean;
   reduceMotion: boolean;
+  /** Transiciones, animaciones y efectos favoritos (p. ej. `transition:dissolve`). */
+  favorites?: string[];
 }
 
 export interface ProxyEncoder {

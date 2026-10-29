@@ -1,30 +1,53 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
+import { Search, Star, X } from "@lucide/vue";
 import { ANIMATIONS, CLIP_EFFECTS, colorMatrix, EFFECTS, FILTERS, layoutPresets, matrixValues, NEUTRAL_COLOR } from "@/lib/look";
-import type { AnimKind, EffectKind, LookData } from "@/lib/types";
-import AnimationThumb from "./AnimationThumb.vue";
-import EffectThumb from "./EffectThumb.vue";
+import { matches } from "@/lib/search";
+import { mediaIdOf } from "@/lib/timeline";
+import { fileUrl } from "@/lib/api";
+import type { EffectKind, LookData } from "@/lib/types";
+import MotionThumb from "./MotionThumb.vue";
+import PreviewScene from "./PreviewScene.vue";
+import PreviewHero from "./PreviewHero.vue";
 import { useTimeline } from "@/stores/timeline";
 import { useNotices } from "@/stores/notices";
 import { useProject } from "@/stores/project";
+import { useApp } from "@/stores/app";
 import { startDrag } from "@/components/library/useMediaDrag";
 
 // Filtros, efectos y animaciones: un clic los aplica a los clips de vídeo
 // seleccionados; también se pueden arrastrar sobre un clip de la línea de tiempo.
+// Arriba, una vista previa grande de lo que está bajo el ratón, con la imagen del
+// clip seleccionado si la hay.
 
 const tl = useTimeline();
+const project = useProject();
+const app = useApp();
 const targets = computed(() => tl.selectedClips.filter((x) => x.track.kind === "video").map((x) => x.clip.id));
+const query = ref("");
 
 interface Item {
   id: string;
   label: string;
   patch: LookData;
-  swatch: { filter?: string; vignette?: number; blur?: number; anim?: string; box?: { left: number; top: number; width: number; height: number }; motion?: { kind: AnimKind; side: "in" | "out" }; effect?: EffectKind };
+  /** Cómo se ve en la miniatura. */
+  swatch: {
+    /** Filtro de color (SVG o CSS), viñeta y desenfoque. */
+    filter?: string;
+    vignette?: number;
+    blur?: number;
+    /** Composición: dónde queda el clip en el cuadro. */
+    box?: { left: number; top: number; width: number; height: number };
+    /** Animación: aspecto del clip de muestra (a 30 fps) y su duración en fotogramas. */
+    look?: LookData;
+    frames?: number;
+    effect?: EffectKind;
+  };
 }
 
 const filters = computed<Item[]>(() =>
   FILTERS.map((f) => ({
-    id: f.id,
+    id: `filter-${f.id}`,
     label: f.label,
     // Un filtro sustituye a los ajustes de color anteriores.
     patch: { color: { ...NEUTRAL_COLOR, ...f.color } },
@@ -33,42 +56,49 @@ const filters = computed<Item[]>(() =>
 );
 
 const effects = computed<Item[]>(() =>
-  EFFECTS.map((e) => ({ id: e.id, label: e.label, patch: { color: e.color }, swatch: { filter: e.color.hue ? `hue-rotate(${e.color.hue}deg)` : undefined, vignette: e.color.vignette, blur: e.color.blur } })),
+  EFFECTS.map((e) => ({ id: `effect-${e.id}`, label: e.label, patch: { color: e.color }, swatch: { filter: e.color.hue ? `hue-rotate(${e.color.hue}deg)` : undefined, vignette: e.color.vignette, blur: e.color.blur } })),
 );
 
-/** Efectos de vídeo que duran todo el clip (temblor, pulso…), con su miniatura animada. */
+/** Efectos de vídeo que duran todo el clip (temblor, pulso…). */
 const clipEffects = computed<Item[]>(() => [
   ...CLIP_EFFECTS.map<Item>((e) => ({ id: `fx-${e.kind}`, label: e.label, patch: { effect: { kind: e.kind, intensity: 0.8, speed: 1 } }, swatch: { effect: e.kind } })),
   { id: "fx-none", label: "Sin efecto", patch: { effect: null }, swatch: {} },
 ]);
 
-const project = useProject();
 const layouts = computed<Item[]>(() => {
   const st = project.project?.settings;
-  return layoutPresets(st ? st.width / st.height : 16 / 9).map((p) => ({ id: p.id, label: p.label, patch: p.patch, swatch: { box: p.box } }));
+  return layoutPresets(st ? st.width / st.height : 16 / 9).map((p) => ({ id: `layout-${p.id}`, label: p.label, patch: p.patch, swatch: { box: p.box } }));
 });
 
 const sec = (s: number) => Math.round(s * tl.fps);
-/** Animaciones de entrada o de salida (una por tipo), con su miniatura animada. */
+/** Animaciones de entrada o de salida (una por tipo). */
 const motions = (side: "in" | "out") =>
   ANIMATIONS.filter((a) => a.kind !== "none" && a.kind !== "kenBurns").map<Item>((a) => ({
     id: `${side}-${a.kind}`,
     label: a.label,
     patch: side === "in" ? { animIn: { kind: a.kind, frames: sec(0.6) } } : { animOut: { kind: a.kind, frames: sec(0.6) } },
-    swatch: { motion: { kind: a.kind, side } },
+    swatch: { look: side === "in" ? { animIn: { kind: a.kind, frames: 30 } } : { animOut: { kind: a.kind, frames: 30 } }, frames: 30 },
   }));
 const animIn = computed(() => motions("in"));
 const animOut = computed(() => motions("out"));
 
-const animations = computed<Item[]>(() => [
-  { id: "fade", label: "Aparecer y desaparecer", patch: { animIn: { kind: "fade", frames: sec(0.5) }, animOut: { kind: "fade", frames: sec(0.5) } }, swatch: { anim: "fade" } },
-  { id: "slide-l", label: "Entrar desde la izquierda", patch: { animIn: { kind: "slideLeft", frames: sec(0.6) } }, swatch: { anim: "slide-l" } },
-  { id: "slide-r", label: "Entrar desde la derecha", patch: { animIn: { kind: "slideRight", frames: sec(0.6) } }, swatch: { anim: "slide-r" } },
-  { id: "slide-u", label: "Entrar desde arriba", patch: { animIn: { kind: "slideUp", frames: sec(0.6) } }, swatch: { anim: "slide-u" } },
-  { id: "zoom", label: "Zoom de entrada", patch: { animIn: { kind: "zoom", frames: sec(0.5) }, animOut: { kind: "fade", frames: sec(0.4) } }, swatch: { anim: "zoom" } },
-  { id: "kenburns", label: "Ken Burns", patch: { animIn: { kind: "kenBurns", frames: sec(1) } }, swatch: { anim: "kenburns" } },
-  { id: "none", label: "Sin animación", patch: { animIn: { kind: "none", frames: 0 }, animOut: { kind: "none", frames: 0 } }, swatch: {} },
-]);
+const combined = computed<Item[]>(() => {
+  const both = (inKind: string, inS: number, outKind: string | null, outS: number, label: string, id: string): Item => {
+    const look = (fps: number): LookData => ({
+      animIn: { kind: inKind as never, frames: Math.round(inS * fps) },
+      ...(outKind ? { animOut: { kind: outKind as never, frames: Math.round(outS * fps) } } : {}),
+    });
+    return { id, label, patch: { ...look(tl.fps), ...(outKind ? {} : { animOut: { kind: "none", frames: 0 } }) }, swatch: { look: look(30), frames: 54 } };
+  };
+  return [
+    both("fade", 0.5, "fade", 0.5, "Aparecer y desaparecer", "combo-fade"),
+    both("slideLeft", 0.6, "slideRight", 0.6, "Entrar y salir deslizando", "combo-slide"),
+    both("zoom", 0.5, "fade", 0.4, "Zoom de entrada", "combo-zoom"),
+    both("bounce", 0.6, "zoom", 0.5, "Rebote y zoom", "combo-bounce"),
+    { id: "combo-kenburns", label: "Ken Burns", patch: { animIn: { kind: "kenBurns", frames: sec(1) } }, swatch: { look: { animIn: { kind: "kenBurns", frames: 30 } }, frames: 90 } },
+    { id: "combo-none", label: "Sin animación", patch: { animIn: { kind: "none", frames: 0 }, animOut: { kind: "none", frames: 0 } }, swatch: {} },
+  ];
+});
 
 async function apply(item: Item) {
   if (!targets.value.length) {
@@ -79,18 +109,35 @@ async function apply(item: Item) {
 }
 
 function drag(e: PointerEvent, item: Item) {
+  if ((e.target as HTMLElement).closest(".fav")) return;
   startDrag(e, { type: "effect", label: item.label, patch: item.patch }, item.label);
 }
 
-const sections = computed(() => [
-  { title: "Filtros", items: filters.value },
-  { title: "Efectos", items: effects.value },
-  { title: "Efectos de vídeo", items: clipEffects.value },
-  { title: "Animaciones de entrada", items: animIn.value },
-  { title: "Animaciones de salida", items: animOut.value },
-  { title: "Animaciones combinadas", items: animations.value },
-  { title: "Composición", items: layouts.value },
-]);
+const favId = (it: Item) => `effect:${it.id}`;
+const sections = computed(() => {
+  const all = [
+    { title: "Filtros", items: filters.value },
+    { title: "Efectos de vídeo", items: clipEffects.value },
+    { title: "Animaciones de entrada", items: animIn.value },
+    { title: "Animaciones de salida", items: animOut.value },
+    { title: "Animaciones combinadas", items: combined.value },
+    { title: "Efectos de color", items: effects.value },
+    { title: "Composición", items: layouts.value },
+  ].map((s) => ({ title: s.title, items: s.items.filter((it) => matches(query.value, it.label, s.title)) }));
+  const favs = all.flatMap((s) => s.items).filter((it) => app.isFavorite(favId(it)));
+  return [...(favs.length ? [{ title: "Favoritos", items: favs }] : []), ...all.filter((s) => s.items.length)];
+});
+
+// --- Vista previa grande ---
+const hovered = ref<{ item: Item; section: string } | null>(null);
+const shown = computed(() => hovered.value ?? { item: clipEffects.value[3]!, section: "Efectos de vídeo" });
+/** Imagen del clip seleccionado (si es de un medio con miniatura). */
+const clipImage = computed(() => {
+  const c = tl.selectedClips.find((x) => x.track.kind === "video")?.clip;
+  const t = c ? project.runtime[mediaIdOf(c)]?.thumbnail : null;
+  return t ? fileUrl(t) : null;
+});
+const moving = (it: Item) => !!it.swatch.look || !!it.swatch.effect;
 </script>
 
 <template>
@@ -102,7 +149,36 @@ const sections = computed(() => [
         </filter>
       </defs>
     </svg>
-    <p class="intro faint">{{ targets.length ? `Se aplicará a ${targets.length === 1 ? "el clip seleccionado" : `${targets.length} clips`}.` : "Selecciona un clip o arrastra un efecto encima de él." }}</p>
+    <PreviewHero :title="shown.item.label" :meta="shown.section" :source="clipImage ? 'clips' : 'sample'">
+      <MotionThumb
+        v-if="moving(shown.item)"
+        :look="shown.item.swatch.look ?? null"
+        :frames="shown.item.swatch.frames ?? 30"
+        :effect="shown.item.swatch.effect ?? null"
+        :autoplay="!app.settings.reduceMotion"
+        :src="clipImage"
+      />
+      <span v-else class="swatch big" :class="{ layout: !!shown.item.swatch.box }">
+        <span
+          class="scene"
+          :style="
+            shown.item.swatch.box
+              ? { left: `${shown.item.swatch.box.left * 100}%`, top: `${shown.item.swatch.box.top * 100}%`, width: `${shown.item.swatch.box.width * 100}%`, height: `${shown.item.swatch.box.height * 100}%` }
+              : { filter: [shown.item.swatch.filter, shown.item.swatch.blur ? `blur(${shown.item.swatch.blur * 400}px)` : ''].filter(Boolean).join(' ') || undefined }
+          "
+        >
+          <PreviewScene variant="a" :src="clipImage" />
+        </span>
+        <span v-if="shown.item.swatch.vignette" class="vig" :style="{ background: `radial-gradient(ellipse farthest-corner, transparent 50%, rgba(0,0,0,${shown.item.swatch.vignette}) 100%)` }" />
+      </span>
+    </PreviewHero>
+    <label class="search">
+      <Search :size="14" class="faint" />
+      <input v-model="query" type="search" placeholder="Buscar filtros, efectos y animaciones" aria-label="Buscar efectos" />
+      <button v-if="query" type="button" class="clear" aria-label="Borrar la búsqueda" @click="query = ''"><X :size="13" /></button>
+    </label>
+    <p v-if="!sections.length" class="intro faint">Nada coincide con «{{ query }}».</p>
+    <p v-else class="intro faint">{{ targets.length ? `Se aplicará a ${targets.length === 1 ? "el clip seleccionado" : `${targets.length} clips`}.` : "Selecciona un clip o arrastra un efecto encima de él." }}</p>
     <section v-for="sct in sections" :key="sct.title" class="group">
       <h3>{{ sct.title }}</h3>
       <div class="grid">
@@ -111,27 +187,41 @@ const sections = computed(() => [
           :key="it.id"
           type="button"
           class="card"
+          :class="{ shown: shown.item.id === it.id }"
           :aria-label="`${sct.title}: ${it.label}`"
+          @pointerenter="hovered = { item: it, section: sct.title }"
+          @focus="hovered = { item: it, section: sct.title }"
           @pointerdown="drag($event, it)"
           @click="apply(it)"
         >
-          <AnimationThumb v-if="it.swatch.motion" :kind="it.swatch.motion.kind" :side="it.swatch.motion.side" />
-          <EffectThumb v-else-if="it.swatch.effect" :kind="it.swatch.effect" />
-          <span v-else-if="it.swatch.box" class="swatch layout">
+          <span class="wrap">
+            <MotionThumb v-if="moving(it)" :look="it.swatch.look ?? null" :frames="it.swatch.frames ?? 30" :effect="it.swatch.effect ?? null" />
+            <span v-else-if="it.swatch.box" class="swatch layout">
+              <span
+                class="scene"
+                :style="{ left: `${it.swatch.box.left * 100}%`, top: `${it.swatch.box.top * 100}%`, width: `${it.swatch.box.width * 100}%`, height: `${it.swatch.box.height * 100}%` }"
+              >
+                <PreviewScene variant="a" />
+              </span>
+            </span>
+            <span v-else class="swatch" :class="{ none: !it.swatch.filter && !it.swatch.blur && !it.swatch.vignette && it.id.endsWith('none') }">
+              <span class="scene" :style="{ filter: [it.swatch.filter, it.swatch.blur ? `blur(${it.swatch.blur * 400}px)` : ''].filter(Boolean).join(' ') || undefined }">
+                <PreviewScene variant="a" />
+              </span>
+              <span v-if="it.swatch.vignette" class="vig" :style="{ background: `radial-gradient(ellipse farthest-corner, transparent 50%, rgba(0,0,0,${it.swatch.vignette}) 100%)` }" />
+            </span>
             <span
-              class="scene"
-              :style="{ left: `${it.swatch.box.left * 100}%`, top: `${it.swatch.box.top * 100}%`, width: `${it.swatch.box.width * 100}%`, height: `${it.swatch.box.height * 100}%` }"
+              class="fav"
+              role="button"
+              tabindex="0"
+              :class="{ on: app.isFavorite(favId(it)) }"
+              :aria-pressed="app.isFavorite(favId(it))"
+              :aria-label="app.isFavorite(favId(it)) ? `Quitar ${it.label} de favoritos` : `Añadir ${it.label} a favoritos`"
+              @click.stop="app.toggleFavorite(favId(it))"
+              @keydown.enter.stop.prevent="app.toggleFavorite(favId(it))"
             >
-              <span class="sun" />
-              <span class="hill" />
+              <Star :size="12" :stroke-width="2.2" />
             </span>
-          </span>
-          <span v-else class="swatch" :class="it.swatch.anim ? `anim-${it.swatch.anim}` : ''">
-            <span class="scene" :style="{ filter: [it.swatch.filter, it.swatch.blur ? `blur(${it.swatch.blur * 400}px)` : ''].filter(Boolean).join(' ') || undefined }">
-              <span class="sun" />
-              <span class="hill" />
-            </span>
-            <span v-if="it.swatch.vignette" class="vig" :style="{ background: `radial-gradient(ellipse farthest-corner, transparent 50%, rgba(0,0,0,${it.swatch.vignette}) 100%)` }" />
           </span>
           <span class="name">{{ it.label }}</span>
         </button>
@@ -148,6 +238,47 @@ const sections = computed(() => [
 .effects {
   overflow-y: auto;
   padding: 12px;
+}
+
+.search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  margin: 2px 0 6px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-control);
+  background: var(--stage);
+}
+
+.search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: inherit;
+  font-size: var(--fs-12);
+}
+
+.search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.clear {
+  display: grid;
+  place-items: center;
+  padding: 2px;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  cursor: pointer;
 }
 
 .intro {
@@ -169,12 +300,12 @@ h3 {
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
-  gap: 10px;
+  gap: 12px 10px;
 }
 
 .card {
   display: grid;
-  gap: 5px;
+  gap: 6px;
   padding: 0;
   border: 0;
   background: none;
@@ -182,6 +313,28 @@ h3 {
   font-size: var(--fs-11);
   text-align: left;
   cursor: grab;
+  outline: none;
+}
+
+.wrap {
+  position: relative;
+  display: block;
+  border-radius: 7px;
+  transition:
+    transform var(--dur-fast),
+    box-shadow var(--dur-fast);
+}
+
+.card:hover .wrap,
+.card:focus-visible .wrap {
+  transform: translateY(-1px);
+  box-shadow:
+    0 0 0 2px var(--accent),
+    0 6px 16px rgb(0 0 0 / 0.4);
+}
+
+.card.shown:not(:hover) .wrap {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent);
 }
 
 .swatch {
@@ -189,13 +342,28 @@ h3 {
   display: block;
   aspect-ratio: 16 / 10;
   overflow: hidden;
-  border-radius: 6px;
-  box-shadow: inset 0 0 0 1px var(--line);
+  border-radius: 7px;
+  background: #05060a;
 }
 
-.card:hover .swatch,
-.card:focus-visible .swatch {
-  box-shadow: 0 0 0 2px var(--accent);
+.swatch::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
+  pointer-events: none;
+}
+
+.swatch.big {
+  aspect-ratio: 16 / 9;
+  border-radius: 9px;
+}
+
+/* «Sin efecto» / «Sin animación»: la escena apagada. */
+.swatch.none .scene {
+  opacity: 0.35;
+  filter: grayscale(1);
 }
 
 .scene,
@@ -206,134 +374,67 @@ h3 {
 
 .scene {
   overflow: hidden;
-  background: linear-gradient(180deg, #6fb7ef 0%, #f3c78a 70%);
 }
 
-/* Composición: el clip (la escena) sobre el resto del cuadro, más oscuro. */
+/* Composición: el clip sobre el resto del cuadro, más oscuro. */
 .swatch.layout {
-  background: #252b38;
+  background: radial-gradient(ellipse at 50% 40%, #1d2230 0%, #0b0d13 75%);
 }
 
 .swatch.layout .scene {
   inset: auto;
-  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.5);
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.55);
 }
 
-.sun {
+.fav {
   position: absolute;
-  left: 58%;
-  top: 18%;
-  width: 22%;
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background: #ffd36b;
+  top: 5px;
+  left: 5px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: rgb(0 0 0 / 0.5);
+  color: #fff;
+  opacity: 0;
+  backdrop-filter: blur(4px);
+  transition: opacity var(--dur-fast);
+  z-index: 5;
+  cursor: pointer;
 }
 
-.hill {
-  position: absolute;
-  left: -20%;
-  right: -20%;
-  bottom: -45%;
-  height: 85%;
-  border-radius: 50%;
-  background: linear-gradient(#3f9a62, #276b45);
+.fav.on {
+  opacity: 1;
+  color: #ffc94d;
+}
+
+.fav.on :deep(svg) {
+  fill: currentColor;
+}
+
+.card:hover .fav,
+.fav:focus-visible {
+  opacity: 1;
 }
 
 .name {
+  display: -webkit-box;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.3;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
-/* Animaciones de muestra al pasar el ratón. */
-.card:hover .anim-fade .scene {
-  animation: a-fade 1.4s infinite;
-}
-
-.card:hover .anim-slide-l .scene {
-  animation: a-slide-l 1.4s infinite;
-}
-
-.card:hover .anim-slide-r .scene {
-  animation: a-slide-r 1.4s infinite;
-}
-
-.card:hover .anim-slide-u .scene {
-  animation: a-slide-u 1.4s infinite;
-}
-
-.card:hover .anim-zoom .scene {
-  animation: a-zoom 1.4s infinite;
-}
-
-.card:hover .anim-kenburns .scene {
-  animation: a-ken 2.4s infinite linear;
-}
-
-@keyframes a-fade {
-  0% {
-    opacity: 0;
-  }
-  40%,
-  100% {
-    opacity: 1;
-  }
-}
-
-@keyframes a-slide-l {
-  0% {
-    transform: translateX(-100%);
-  }
-  45%,
-  100% {
-    transform: none;
-  }
-}
-
-@keyframes a-slide-r {
-  0% {
-    transform: translateX(100%);
-  }
-  45%,
-  100% {
-    transform: none;
-  }
-}
-
-@keyframes a-slide-u {
-  0% {
-    transform: translateY(-100%);
-  }
-  45%,
-  100% {
-    transform: none;
-  }
-}
-
-@keyframes a-zoom {
-  0% {
-    transform: scale(0.6);
-    opacity: 0;
-  }
-  40%,
-  100% {
-    transform: none;
-    opacity: 1;
-  }
-}
-
-@keyframes a-ken {
-  from {
-    transform: scale(1);
-  }
-  to {
-    transform: scale(1.12);
-  }
+.card:hover .name,
+.card.shown .name {
+  color: var(--text);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .card:hover .scene {
-    animation: none !important;
+  .wrap {
+    transition: none;
   }
 }
 </style>

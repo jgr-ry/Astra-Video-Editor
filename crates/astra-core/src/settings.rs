@@ -27,6 +27,8 @@ pub struct AppSettings {
     pub auto_proxy: bool,
     /// Reducir animaciones de la interfaz.
     pub reduce_motion: bool,
+    /// Transiciones, animaciones y efectos marcados como favoritos (p. ej. `transition:dissolve`).
+    pub favorites: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -38,6 +40,7 @@ impl Default for AppSettings {
             autosave_interval_secs: 120,
             auto_proxy: true,
             reduce_motion: false,
+            favorites: Vec::new(),
         }
     }
 }
@@ -49,6 +52,9 @@ impl AppSettings {
         if !is_hex_color(&self.accent_color) {
             self.accent_color = Self::default().accent_color;
         }
+        let mut seen = std::collections::HashSet::new();
+        self.favorites.retain(|f| !f.is_empty() && f.len() <= 64 && seen.insert(f.clone()));
+        self.favorites.truncate(200);
         self
     }
 }
@@ -101,6 +107,10 @@ mod tests {
         let s = store.load();
         assert_eq!(s.autosave_interval_secs, 30);
         assert_eq!(s.accent_color, "#5b8cff");
+        // Favoritos: sin repetidos, vacíos ni nombres desmesurados.
+        let long = "x".repeat(80);
+        std::fs::write(dir.path().join("settings.json"), format!(r#"{{"favorites": ["transition:dissolve", "", "transition:dissolve", "{long}", "effect:fx-shake"]}}"#)).unwrap();
+        assert_eq!(store.load().favorites, vec!["transition:dissolve".to_string(), "effect:fx-shake".to_string()]);
         let custom = AppSettings {
             theme: Theme::Light,
             ..AppSettings::default()
