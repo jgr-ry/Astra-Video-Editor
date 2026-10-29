@@ -1250,6 +1250,34 @@ pub fn inside_polygons(polys: &[Polygon], x: f64, y: f64) -> bool {
     })
 }
 
+/// Tramos `[x0, x1)` de la fila `y` que quedan dentro de los polígonos: exactamente los
+/// puntos para los que `inside_polygons` es cierto, pero calculados una vez por fila (en
+/// 4K, un corazón de 48 lados cuesta 48 comprobaciones por píxel si no).
+pub fn polygon_row_spans(polys: &[Polygon], y: f64) -> Vec<(f64, f64)> {
+    let mut spans = Vec::new();
+    let mut xs = Vec::new();
+    for poly in polys {
+        let n = poly.len();
+        if n < 3 {
+            continue;
+        }
+        xs.clear();
+        let mut j = n - 1;
+        for i in 0..n {
+            let (xi, yi) = poly[i];
+            let (xj, yj) = poly[j];
+            if (yi > y) != (yj > y) {
+                xs.push((xj - xi) * (y - yi) / (yj - yi) + xi);
+            }
+            j = i;
+        }
+        xs.sort_by(f64::total_cmp);
+        // Par-impar: dentro entre el cruce 2k (incluido) y el 2k + 1 (excluido).
+        spans.extend(xs.chunks_exact(2).map(|c| (c[0], c[1])));
+    }
+    spans
+}
+
 /// Cómo se mezcla un clip con lo que tiene debajo (como `mix-blend-mode` de CSS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -2334,6 +2362,25 @@ mod tests {
         assert!((SoftEdge::Radial { from: 0.1, to: 0.5 }.alpha(11.0, 2.0, 16.0, 9.0) - 0.18637147556950326).abs() < 1e-12);
         let mid = transition_frame(TransitionKind::SoftWipeRight, 0.5, 16.0 / 9.0).in_soft.unwrap();
         assert_eq!(mid, SoftEdge::Linear { angle: 90.0, from: 0.5 - SOFT_WIDTH / 2.0, to: 0.5 + SOFT_WIDTH / 2.0 });
+    }
+
+    #[test]
+    fn row_spans_give_the_same_answer_as_the_point_test() {
+        // Formas de todas las transiciones con polígonos, en muchos puntos de cada fila.
+        for kind in TransitionKind::ALL {
+            for p in [0.2, 0.5, 0.8] {
+                let Some(polys) = transition_frame(kind, p, 16.0 / 9.0).in_polys else { continue };
+                for j in 0..60 {
+                    let y = (j as f64 + 0.5) / 60.0;
+                    let spans = polygon_row_spans(&polys, y);
+                    for i in 0..107 {
+                        let x = (i as f64 + 0.5) / 107.0;
+                        let by_spans = spans.iter().any(|&(a, b)| x >= a && x < b);
+                        assert_eq!(by_spans, inside_polygons(&polys, x, y), "{kind:?} p={p} ({x}, {y})");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

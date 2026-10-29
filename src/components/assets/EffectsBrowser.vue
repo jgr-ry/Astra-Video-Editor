@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
 import { Search, Star, X } from "@lucide/vue";
 import { ANIMATIONS, CLIP_EFFECTS, colorMatrix, EFFECTS, FILTERS, layoutPresets, matrixValues, NEUTRAL_COLOR } from "@/lib/look";
 import { matches } from "@/lib/search";
@@ -130,6 +130,22 @@ const sections = computed(() => {
 
 // --- Vista previa grande ---
 const hovered = ref<{ item: Item; section: string } | null>(null);
+
+// Al pasar por un filtro, un efecto o una composición, el monitor lo muestra ya en los
+// clips seleccionados (sin aplicarlo: al salir vuelve a como estaba).
+let previewing = false;
+function enter(it: Item, section: string) {
+  hovered.value = { item: it, section };
+  const instant = !it.swatch.look && !it.id.startsWith("combo-");
+  if (instant && targets.value.length) {
+    tl.previewLook(targets.value, it.patch);
+    previewing = true;
+  } else leave();
+}
+function leave() {
+  if (previewing) tl.lookPreview = null;
+  previewing = false;
+}
 const shown = computed(() => hovered.value ?? { item: clipEffects.value[3]!, section: "Efectos de vídeo" });
 /** Imagen del clip seleccionado (si es de un medio con miniatura). */
 const clipImage = computed(() => {
@@ -138,6 +154,7 @@ const clipImage = computed(() => {
   return t ? fileUrl(t) : null;
 });
 const moving = (it: Item) => !!it.swatch.look || !!it.swatch.effect;
+onBeforeUnmount(leave);
 </script>
 
 <template>
@@ -189,8 +206,10 @@ const moving = (it: Item) => !!it.swatch.look || !!it.swatch.effect;
           class="card"
           :class="{ shown: shown.item.id === it.id }"
           :aria-label="`${sct.title}: ${it.label}`"
-          @pointerenter="hovered = { item: it, section: sct.title }"
-          @focus="hovered = { item: it, section: sct.title }"
+          @pointerenter="enter(it, sct.title)"
+          @pointerleave="leave"
+          @focus="enter(it, sct.title)"
+          @blur="leave"
           @pointerdown="drag($event, it)"
           @click="apply(it)"
         >

@@ -202,6 +202,23 @@ test("efectos de vídeo: aplicar desde el panel y ajustarlos en el inspector", a
   await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.look?.effect ?? null).toBeNull();
 });
 
+test("pasar por un filtro lo muestra en el monitor sin aplicarlo", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  const clip = page.locator(".row.video .clip").first();
+  await seekInto(page, clip);
+  await clip.click();
+  await page.getByRole("tab", { name: "Efectos" }).click();
+  const card = page.locator(".effects .card", { hasText: "Noir" });
+  await card.hover();
+  await expect(page.locator(".program filter feColorMatrix")).toHaveCount(1);
+  expect((await videoTracks())[0]!.clips[0]!.look?.color).toBeUndefined();
+  // Al salir, el monitor vuelve a como estaba.
+  await page.locator(".effects .intro").hover();
+  await expect(page.locator(".program filter feColorMatrix")).toHaveCount(0);
+  // La vista previa grande muestra lo último señalado.
+  await expect(page.locator(".hero .title")).toHaveText("Noir");
+});
+
 test("transiciones con forma y desenfoque en el monitor", async ({ page }) => {
   await addWithPlus(page, "Plano VP9.webm");
   await addWithPlus(page, "Vertical VP9.webm");

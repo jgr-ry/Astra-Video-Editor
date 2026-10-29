@@ -5,7 +5,7 @@
 //! `clip-path`) y SVG (`feColorMatrix`, `feGaussianBlur`) sobre cada elemento.
 
 use super::compose::Canvas;
-use crate::timeline::style::{inside_polygons, BlendMode, ChromaParams, ColorMatrix, Crop, Fit, Polygon};
+use crate::timeline::style::{polygon_row_spans, BlendMode, ChromaParams, ColorMatrix, Crop, Fit, Polygon};
 
 /// Tamaño (en píxeles del lienzo) del encuadre de un medio de tamaño `src`.
 pub fn fit_size(src: (u32, u32), canvas: (u32, u32), fit: Fit) -> (f64, f64) {
@@ -443,6 +443,11 @@ pub fn draw(canvas: &mut Canvas, src: &[u8], sw: u32, sh: u32, p: &Placement) {
     parallel_rows(rows, width * 4, |ry, row| {
         let y = by0 + ry;
         let py = y as f64 + 0.5 - p.cy;
+        // Tramos de la fila dentro de los polígonos (una vez por fila, no por píxel).
+        let spans = p.polys.as_ref().map(|polys| polygon_row_spans(polys, y as f64 + 0.5));
+        if spans.as_ref().is_some_and(|s| s.is_empty()) {
+            return;
+        }
         for x in bx0..bx1 {
             let px = x as f64 + 0.5 - p.cx;
             if let Some((ccx, ccy, r)) = p.circle {
@@ -457,8 +462,9 @@ pub fn draw(canvas: &mut Canvas, src: &[u8], sw: u32, sh: u32, p: &Placement) {
                     continue;
                 }
             }
-            if let Some(polys) = &p.polys {
-                if !inside_polygons(polys, x as f64 + 0.5, y as f64 + 0.5) {
+            if let Some(spans) = &spans {
+                let fx = x as f64 + 0.5;
+                if !spans.iter().any(|&(a, b)| fx >= a && fx < b) {
                     continue;
                 }
             }
