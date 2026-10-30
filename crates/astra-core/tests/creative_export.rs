@@ -118,6 +118,64 @@ fn transform_color_and_fades_render_like_the_preview() {
 }
 
 #[test]
+fn color_wheels_are_exported_like_the_preview() {
+    use astra_core::timeline::style::ColorWheels;
+    let (env, ids) = setup(&["red_2s.mp4"]);
+    let clip = add(&env, ids[0], 0, Some(30), None);
+    // Sombras más rojas, medios tonos más verdes y luces con menos azul.
+    let wheels = ColorWheels { lift: [0.2, 0.0, 0.0], gamma: [1.0, 1.5, 1.0], gain: [1.0, 1.0, 0.5] };
+    env.editor
+        .timeline_edit(TimelineOp::UpdateLook { clip_ids: vec![clip], patch: json!({ "color": { "wheels": wheels } }), label: None })
+        .unwrap();
+    let saved = env.editor.snapshot().unwrap().project.timeline.find_clip(clip).unwrap().1.look.color.wheels;
+    assert_eq!(saved, wheels);
+    let out = export(&env, ExportFormat::Mp4H264);
+    let c = px(&frame(&out, 15), 160, 90);
+    let want: Vec<i32> = (0..3).map(|k| (wheels.apply(k, RED[k] as f64 / 255.0) * 255.0).round() as i32).collect();
+    for k in 0..3 {
+        assert!((c[k] - want[k]).abs() < 10, "canal {k}: {c:?} frente a {want:?}");
+    }
+    // El verde sube de verdad (de 32 a unos 60) y el azul baja a la mitad.
+    assert!(c[1] > 50 && c[2] < 24, "{c:?}");
+}
+
+#[test]
+fn soft_wipes_fade_across_the_edge() {
+    let (env, ids) = setup(&["red_2s.mp4", "blue_2s.mp4"]);
+    let a = add(&env, ids[0], 0, Some(30), None);
+    let b = add(&env, ids[1], 30, Some(30), Some(500_000));
+    env.editor.timeline_edit(TimelineOp::AddTransition { left_clip_id: a, right_clip_id: b, kind: TransitionKind::SoftWipeRight, frames: 20 }).unwrap();
+    let out = export(&env, ExportFormat::Mp4H264);
+    // A mitad (fotograma 30 = 52,5 % de la transición): azul a la izquierda, rojo a la
+    // derecha y, en el borde, una mezcla gradual (sin corte seco).
+    let f = frame(&out, 30);
+    assert!(near(px(&f, 20, 90), BLUE, 16), "{:?}", px(&f, 20, 90));
+    assert!(near(px(&f, 300, 90), RED, 16), "{:?}", px(&f, 300, 90));
+    let (l, c, r) = (px(&f, 150, 90), px(&f, 168, 90), px(&f, 186, 90));
+    assert!(l[2] > c[2] && c[2] > r[2] && r[0] > c[0] && c[0] > l[0], "rampa {l:?} {c:?} {r:?}");
+    assert!(c[0] > 60 && c[2] > 60, "en el centro se ven los dos: {c:?}");
+}
+
+#[test]
+fn clip_effects_are_exported() {
+    let (env, ids) = setup(&["red_2s.mp4"]);
+    let clip = add(&env, ids[0], 0, Some(30), None);
+    // Mitad de tamaño (160×90 en el centro) con pulso de zoom: dos golpes por segundo.
+    env.editor
+        .timeline_edit(TimelineOp::UpdateLook {
+            clip_ids: vec![clip],
+            patch: json!({ "transform": { "scale": 0.5 }, "effect": { "kind": "zoomPulse", "intensity": 1.0, "speed": 1.0 } }),
+            label: None,
+        })
+        .unwrap();
+    let out = export(&env, ExportFormat::Mp4H264);
+    // Al empezar el golpe el clip crece un 6 % y su borde izquierdo pasa de x = 80 a x ≈ 75;
+    // casi al final del golpe vuelve a su tamaño.
+    assert!(near(px(&frame(&out, 0), 77, 90), RED, 24), "{:?}", px(&frame(&out, 0), 77, 90));
+    assert!(near(px(&frame(&out, 14), 77, 90), [0, 0, 0], 16), "{:?}", px(&frame(&out, 14), 77, 90));
+}
+
+#[test]
 fn text_and_speed_are_exported() {
     let (env, ids) = setup(&["blue_2s.mp4"]);
     let clip = add(&env, ids[0], 0, None, None);
@@ -319,7 +377,7 @@ fn eq_presets_filter_the_exported_audio() {
     let before = peak(&plain, 0.5, 1.5);
     assert!((before - 0.5).abs() < 0.03, "{before}");
     env.editor
-        .timeline_edit(TimelineOp::SetClipProps { clip_ids: vec![clip], enabled: None, muted: None, volume: None, audio_detached: None, audio_fade_in: None, audio_fade_out: None, eq: Some(astra_core::timeline::style::EqPreset::BassCut) })
+        .timeline_edit(TimelineOp::SetClipProps { clip_ids: vec![clip], enabled: None, muted: None, volume: None, audio_detached: None, audio_fade_in: None, audio_fade_out: None, eq: Some(astra_core::timeline::style::EqPreset::BassCut), voice: None })
         .unwrap();
     let cut = export(&env, ExportFormat::Wav);
     // Paso alto de 2.º orden a 120 Hz: a 60 Hz deja |H| = 0,25 / √1,0625 ≈ 0,243.
@@ -441,4 +499,77 @@ fn audio_crossfades_mix_both_clips_with_constant_power() {
     assert!((ratio(lo(1.45, 1.55), full_lo) - half).abs() < 0.08, "entra: {}", ratio(lo(1.45, 1.55), full_lo));
     assert!((ratio(hi(1.23, 1.27), full_hi) - (std::f64::consts::PI / 8.0).cos()).abs() < 0.06, "{}", ratio(hi(1.23, 1.27), full_hi));
     assert!((ratio(lo(1.20, 1.30), full_lo) - (std::f64::consts::PI / 8.0).sin()).abs() < 0.08, "{}", ratio(lo(1.20, 1.30), full_lo));
+}
+
+#[test]
+fn capcut_style_transitions_are_exported_like_the_preview() {
+    let (env, ids) = setup(&["red_2s.mp4", "blue_2s.mp4", "greenscreen_2s.mp4"]);
+    let a = add(&env, ids[0], 0, Some(30), None);
+    let b = add(&env, ids[1], 30, Some(30), Some(500_000));
+    let c = add(&env, ids[0], 60, Some(30), Some(500_000));
+    let d = add(&env, ids[1], 90, Some(30), Some(500_000));
+    let e = add(&env, ids[0], 120, Some(30), Some(500_000));
+    let tr = |l, r, kind| env.editor.timeline_edit(TimelineOp::AddTransition { left_clip_id: l, right_clip_id: r, kind, frames: 20 }).unwrap();
+    tr(a, b, TransitionKind::SwipeLeft);
+    tr(b, c, TransitionKind::LightLeak);
+    tr(c, d, TransitionKind::FlipH);
+    tr(d, e, TransitionKind::Heart);
+    let out = export(&env, ExportFormat::Mp4H264);
+    // Barrido al 52,5 %: el rojo sale por la izquierda y el corte, en x ≈ 137, está
+    // desenfocado solo en horizontal (los dos colores mezclados en el borde).
+    let f = frame(&out, 30);
+    assert!(near(px(&f, 40, 90), RED, 16), "{:?}", px(&f, 40, 90));
+    assert!(near(px(&f, 280, 90), BLUE, 16), "{:?}", px(&f, 280, 90));
+    // (Cada clip se desenfoca por separado, como en la vista previa: en el borde los
+    // dos quedan medio transparentes sobre el fondo negro.)
+    let edge = px(&f, 137, 90);
+    assert!(edge[0] > 40 && edge[2] > 40 && edge[0] < 180 && edge[2] < 180, "borde mezclado {edge:?}");
+    assert!(near(px(&f, 137, 10), edge, 12), "igual arriba que en medio: el desenfoque no es vertical");
+    // Fuga de luz: una mancha cálida (mucho verde y rojo) sobre la mezcla de azul y rojo.
+    let f = frame(&out, 60);
+    let lit = px(&f, 171, 54);
+    assert!(lit[1] > 120 && lit[0] > 200, "luz {lit:?}");
+    // Volteo al 22,5 %: el rojo, aplastado en horizontal, deja negro a los lados.
+    let f = frame(&out, 84);
+    assert!(near(px(&f, 10, 90), [0, 0, 0], 16), "{:?}", px(&f, 10, 90));
+    assert!(near(px(&f, 160, 90), RED, 16), "{:?}", px(&f, 160, 90));
+    // Corazón al 30 %: el rojo entrante en el centro y el azul saliente en las esquinas.
+    let f = frame(&out, 116);
+    assert!(near(px(&f, 160, 100), RED, 16), "{:?}", px(&f, 160, 100));
+    assert!(near(px(&f, 4, 4), BLUE, 16) && near(px(&f, 315, 175), BLUE, 16));
+
+    // Separación de colores: en el centro del fundido entre dos clips de pantalla verde con
+    // un recuadro blanco, el rojo se va a la izquierda del recuadro y el azul a la derecha.
+    let (env, ids) = setup(&["greenscreen_2s.mp4"]);
+    let a = add(&env, ids[0], 0, Some(30), None);
+    let b = add(&env, ids[0], 30, Some(30), Some(500_000));
+    env.editor.timeline_edit(TimelineOp::AddTransition { left_clip_id: a, right_clip_id: b, kind: TransitionKind::RgbSplit, frames: 20 }).unwrap();
+    let f = frame(&export(&env, ExportFormat::Mp4H264), 30);
+    let left = px(&f, 113, 90);
+    let right = px(&f, 207, 90);
+    assert!(left[0] > 200 && left[1] > 200 && left[2] < 60, "amarillo a la izquierda {left:?}");
+    assert!(right[0] < 60 && right[1] > 200 && right[2] > 200, "cian a la derecha {right:?}");
+}
+
+#[test]
+fn new_clip_animations_are_exported() {
+    let (env, ids) = setup(&["red_2s.mp4", "greenscreen_2s.mp4"]);
+    let a = add(&env, ids[0], 0, Some(60), None);
+    let b = add(&env, ids[1], 60, Some(60), None);
+    let look = |clip, patch: serde_json::Value| env.editor.timeline_edit(TimelineOp::UpdateLook { clip_ids: vec![clip], patch, label: None }).unwrap();
+    look(a, json!({ "animIn": { "kind": "rotate", "frames": 30 } }));
+    look(b, json!({ "animIn": { "kind": "blurIn", "frames": 30 } }));
+    let out = export(&env, ExportFormat::Mp4H264);
+    // Girar: a los 9 fotogramas está girado ~57° y más pequeño: las esquinas, negras.
+    let f = frame(&out, 9);
+    assert!(near(px(&f, 5, 5), [0, 0, 0], 20), "{:?}", px(&f, 5, 5));
+    // (Y aún medio transparente: aparece a la vez que gira.)
+    let c = px(&f, 160, 90);
+    assert!(c[0] > 100 && c[1] < 50 && c[2] < 50, "{c:?}");
+    assert!(near(px(&frame(&out, 40), 5, 5), RED, 16), "en su sitio al terminar");
+    // Desenfocar: al principio, el borde del recuadro blanco está difuminado; al final, nítido.
+    let edge = |f: &[u8]| px(f, 122, 90)[0];
+    let soft = edge(&frame(&out, 63));
+    let sharp = edge(&frame(&out, 100));
+    assert!(soft < sharp - 40, "borde difuminado {soft} frente a {sharp}");
 }

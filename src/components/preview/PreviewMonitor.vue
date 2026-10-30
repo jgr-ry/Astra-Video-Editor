@@ -934,11 +934,21 @@ h2 {
   .meter {
     display: none;
   }
+
+  .volume input {
+    width: 56px;
+  }
+}
+
+/* Sin esto, la columna derecha se desborda y tapa la velocidad de reproducción. */
+@container (max-width: 900px) {
+  .zoom {
+    display: none;
+  }
 }
 
 @container (max-width: 760px) {
   .head .badge,
-  .zoom,
   .volume input {
     display: none;
   }

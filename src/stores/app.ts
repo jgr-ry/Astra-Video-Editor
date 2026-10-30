@@ -10,6 +10,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   autosaveIntervalSecs: 120,
   autoProxy: true,
   reduceMotion: false,
+  favorites: [],
 };
 
 /** Estado global de la aplicación: capacidades, ajustes y datos de bienvenida. */
@@ -59,6 +60,14 @@ export const useApp = defineStore("app", () => {
     applyAppearance(settings.value);
   }
 
+  // --- Favoritos (transiciones, animaciones y efectos) ---
+  const favorites = computed(() => new Set(settings.value.favorites ?? []));
+  const isFavorite = (id: string) => favorites.value.has(id);
+  async function toggleFavorite(id: string) {
+    const cur = settings.value.favorites ?? [];
+    await updateSettings({ favorites: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id] });
+  }
+
   async function removeRecent(path: string) {
     recent.value = await api.removeRecent(path);
   }
@@ -84,6 +93,9 @@ export const useApp = defineStore("app", () => {
     refreshCapabilities,
     refreshWelcome,
     updateSettings,
+    favorites,
+    isFavorite,
+    toggleFavorite,
     removeRecent,
     loadCache,
     clearCache,

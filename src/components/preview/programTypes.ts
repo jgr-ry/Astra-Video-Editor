@@ -31,6 +31,8 @@ export interface LayerView {
   tf: Transform;
   /** Máscara de la transición (en coordenadas del cuadro). */
   clipPath: string | undefined;
+  /** Máscara de borde suave de la transición (degradado CSS sobre el cuadro). */
+  softMask?: string;
   /** Polígonos de la transición, como `<clipPath>` SVG en fracciones del cuadro. */
   clipPoly: { id: string; d: string } | null;
   /** Caja del encuadre, antes de transformar. */
@@ -42,7 +44,13 @@ export interface LayerView {
   opacity: number;
   z: number;
   filter: string | undefined;
-  filterDef: { id: string; matrix: string | null; blur: number } | null;
+  /** Filtro SVG: desenfoque (horizontal y vertical, px), matriz de color, ruedas de color (tabla de 256 valores por canal), desenfoque estático y el de transiciones y movimiento y separación de colores (px). */
+  filterDef: { id: string; matrix: string | null; wheels: string[] | null; staticBlur: number; blur: [number, number]; rgb: number } | null;
+  /** Luces de la transición (fondos CSS, fusión «trama»), encima de la capa. */
+  glows: string[];
+  /** Estirado y giro con los que se dibuja (con transiciones y animaciones). */
+  stretch: [number, number];
+  drawnRotation: number;
   vignette: number;
   dip: { color: number; alpha: number } | null;
   textUrl: string | null;

@@ -441,3 +441,111 @@ fn reversing_only_the_sound_of_a_video_makes_a_sound_file() {
     assert!(rms_db(&m.path, 0.05, 0.9) > -12.0);
     assert!(rms_db(&m.path, 1.2, 2.9) < -50.0);
 }
+
+/// Muestras (mono, f32) del sonido de un archivo a 48 kHz.
+fn pcm(path: &std::path::Path) -> Vec<f32> {
+    let out = Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(path).args(["-vn", "-ac", "1", "-ar", "48000", "-f", "f32le", "-"]).output().unwrap().stdout;
+    out.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+}
+
+/// Frecuencia (Hz) de un tono entre `from` y `to` segundos, contando pasos por cero.
+fn tone_hz(samples: &[f32], from: f64, to: f64) -> f64 {
+    let s = &samples[(from * 48000.0) as usize..(to * 48000.0) as usize];
+    let crossings = s.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count();
+    crossings as f64 / 2.0 / (to - from)
+}
+
+#[test]
+fn speed_curves_pick_the_right_frames_and_bend_the_sound() {
+    use astra_core::timeline::speed::SpeedPreset;
+    use astra_core::timeline::TimeBase;
+    let (env, ids) = setup(&["ramp_3s.mov"]);
+    let clip = add(&env, ids[0], 0);
+    env.editor.timeline_edit(TimelineOp::SetSpeedCurve { clip_ids: vec![clip], preset: Some(SpeedPreset::Bullet) }).unwrap();
+    let snap = env.editor.snapshot().unwrap();
+    let tb = TimeBase::new(snap.project.settings.frame_rate);
+    let c = snap.project.timeline.find_clip(clip).unwrap().1.clone();
+    assert_eq!(c.duration, 90, "la curva no cambia la duración");
+    let original = snap.project.media[0].path.clone();
+    let out = export_all(&env, "curva.mp4");
+
+    // Cada fotograma es el del medio que marca la curva en su centro, como en la vista
+    // previa (el brillo sube 2,5 por fotograma).
+    for n in [0usize, 12, 30, 45, 52, 60, 75, 89] {
+        let src = (c.source_at(tb, n as f64 + 0.5) / 1e6 * 30.0 + 1e-6).floor() as usize;
+        let (got, want) = (luma(&out, n), luma(&original, src.min(89)));
+        assert!((got - want).abs() < 3.5, "fotograma {n}: brillo {got}, el del medio {src} es {want}");
+    }
+    // En el centro va muy despacio: varios fotogramas seguidos casi iguales.
+    assert!((luma(&out, 44) - luma(&out, 46)).abs() < 3.0);
+    assert!(luma(&out, 80) - luma(&out, 76) > 8.0, "al final vuelve a correr");
+
+    // Dividido, la segunda parte (que empieza a mitad de un fotograma del medio) sigue igual.
+    env.editor.timeline_edit(TimelineOp::Split { frame: 50, clip_ids: None }).unwrap();
+    let split = export_all(&env, "curva-dividida.mp4");
+    for n in [50usize, 51, 60, 75, 89] {
+        assert!((luma(&split, n) - luma(&out, n)).abs() < 2.0, "fotograma {n} tras dividir");
+    }
+
+    // El tono del último segundo del medio empieza donde la curva llega a los 2 s…
+    let x = (0..900).map(|i| i as f64 / 10.0).find(|&l| c.source_at(tb, l) >= 2_000_000.0).unwrap() / 30.0;
+    assert!(rms_db(&out, 0.0, x - 0.1) < -50.0, "silencio antes de {x:.2} s");
+    assert!(rms_db(&out, x + 0.1, 2.95) > -15.0, "tono después de {x:.2} s");
+    // …y suena más agudo cuanto más rápido va (como un disco: cambia el tono).
+    let samples = pcm(&out);
+    let mid = (x + 2.95) / 2.0;
+    let hz = tone_hz(&samples, mid - 0.06, mid + 0.06);
+    let want = 440.0 * c.speed_at(mid * 30.0);
+    assert!((hz - want).abs() / want < 0.08, "{hz:.0} Hz frente a {want:.0} Hz");
+}
+
+#[test]
+fn mark_beats_puts_markers_on_the_rhythm() {
+    let (env, ids) = setup(&["beat_120.wav"]);
+    let clip = add(&env, ids[0], 0);
+    let job = env.editor.mark_beats(clip, 1).unwrap();
+    finish(&env, job);
+    let snap = env.editor.snapshot().unwrap();
+    assert_eq!(snap.undo_label.as_deref(), Some("Marcar el ritmo"));
+    let frames: Vec<i64> = snap.project.timeline.markers.iter().map(|m| m.frame).collect();
+    // Un pulso cada 15 fotogramas (0,5 s a 30 fps) desde el 7,5.
+    assert!((14..=16).contains(&frames.len()), "{frames:?}");
+    for f in &frames {
+        let k = ((*f as f64 - 7.5) / 15.0).round();
+        assert!((*f as f64 - (7.5 + 15.0 * k)).abs() <= 1.0, "marcador en {f}: {frames:?}");
+    }
+    assert!(snap.project.timeline.markers.iter().all(|m| m.name == "Ritmo"));
+    // Otra pasada (cada compás) no repite los que ya estaban.
+    let job = env.editor.mark_beats(clip, 4).unwrap();
+    finish(&env, job);
+    assert_eq!(env.editor.snapshot().unwrap().project.timeline.markers.len(), frames.len());
+    assert!(env.editor.mark_beats(clip, 3).is_err());
+}
+
+#[test]
+fn voice_effects_are_exported() {
+    use astra_core::timeline::style::VoiceFx;
+    // Tono de 0 a 1 s, silencio hasta 2,5 s y tono otra vez.
+    let (env, ids) = setup(&["speech_gaps.wav"]);
+    let clip = add(&env, ids[0], 0);
+    let set = |v: VoiceFx| {
+        env.editor
+            .timeline_edit(TimelineOp::SetClipProps { clip_ids: vec![clip], enabled: None, muted: None, volume: None, audio_detached: None, audio_fade_in: None, audio_fade_out: None, eq: None, voice: Some(v) })
+            .unwrap()
+    };
+    let dry = export_all(&env, "seco.mp4");
+    assert!(rms_db(&dry, 1.05, 1.8) < -60.0, "sin efecto, la pausa es silencio");
+    set(VoiceFx::Echo);
+    assert_eq!(env.editor.snapshot().unwrap().undo_label.as_deref(), Some("Efecto de voz"));
+    let echo = export_all(&env, "eco.mp4");
+    // Las repeticiones llenan la pausa hasta 1 s + 0,84 s y después vuelve el silencio.
+    assert!(rms_db(&echo, 1.05, 1.25) > -20.0, "primera repetición");
+    assert!(rms_db(&echo, 1.6, 1.8) > -35.0, "tercera repetición, más baja");
+    assert!(rms_db(&echo, 1.95, 2.4) < -60.0, "después, silencio");
+    set(VoiceFx::Hall);
+    let hall = export_all(&env, "sala.mp4");
+    // La sala deja una cola que se apaga poco a poco (con un tono puro la cola fluctúa:
+    // se comparan tramos largos).
+    let (a, b) = (rms_db(&hall, 1.05, 1.5), rms_db(&hall, 1.9, 2.4));
+    assert!(a > -35.0 && b < a - 8.0, "cola {a:.1} dB → {b:.1} dB");
+}

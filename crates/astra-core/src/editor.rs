@@ -1094,8 +1094,14 @@ impl Editor {
                 .iter()
                 .filter_map(|&(s, e)| {
                     let (s, e) = (if s <= 0.0 { 0.0 } else { s + pad }, if e >= dur as f64 / 1e6 - 0.01 { e } else { e - pad });
-                    let fs = clip.start + tb.us_to_frames_round((s * 1e6 / clip.speed) as i64);
-                    let fe = clip.start + tb.us_to_frames_round((e * 1e6 / clip.speed) as i64);
+                    let at = |sec: f64| {
+                        if clip.speed_curve.is_some() {
+                            clip.start + clip.local_at_source(tb, sec * 1e6).round() as timeline::Frame
+                        } else {
+                            clip.start + tb.us_to_frames_round((sec * 1e6 / clip.speed) as i64)
+                        }
+                    };
+                    let (fs, fe) = (at(s), at(e));
                     (fe - fs >= 2).then_some((fs.max(clip.start), fe.min(clip.end())))
                 })
                 .collect();
@@ -1111,6 +1117,53 @@ impl Editor {
             editor.timeline_edit(TimelineOp::RemoveRanges { track_id, ranges, label: Some("Quitar silencios".into()) })?;
             let secs = tb.frames_to_us(total) as f64 / 1e6;
             editor.notice(NoticeLevel::Info, format!("Se quitaron {n} silencios ({secs:.1} s)"), Some("Puedes deshacerlo con Ctrl+Z.".into()));
+            Ok(())
+        }))
+    }
+
+    /// Marca el ritmo de un clip con sonido (una canción): un marcador en cada pulso (o
+    /// cada `every` pulsos), para cortar a ritmo con el imán de la línea de tiempo.
+    pub fn mark_beats(&self, clip_id: Uuid, every: u32) -> Result<JobId> {
+        self.tools()?;
+        if !matches!(every, 1 | 2 | 4 | 8) {
+            return Err(AstraError::InvalidInput("Elige marcar cada 1, 2, 4 u 8 pulsos.".into()));
+        }
+        let (clip, _track_id, item, tb) = self.clip_source(clip_id)?;
+        if item.info.audio.is_none() || clip.freeze {
+            return Err(AstraError::InvalidInput("Este clip no tiene sonido.".into()));
+        }
+        let editor = self.clone();
+        Ok(self.0.jobs.spawn(JobKind::Analyze, format!("Detectar el ritmo de {}", item.name), None, move |ctx| {
+            let tools = editor.tools()?;
+            let dur = clip.source_advance(tb, clip.duration);
+            let Some(track) = crate::analysis::beats(tools, &item.path, clip.source_in_us, dur, &ctx.cancel)? else {
+                editor.notice(NoticeLevel::Info, "No se ha encontrado un ritmo claro", Some("Funciona mejor con música con percusión.".into()));
+                return Ok(());
+            };
+            let to_frame = |sec: f64| -> timeline::Frame {
+                if clip.speed_curve.is_some() {
+                    clip.start + clip.local_at_source(tb, sec * 1e6).round() as timeline::Frame
+                } else {
+                    clip.start + tb.us_to_frames_round((sec * 1e6 / clip.speed) as i64)
+                }
+            };
+            let frames: Vec<timeline::Frame> =
+                track.beats.iter().step_by(every as usize).map(|&s| to_frame(s)).filter(|f| *f >= clip.start && *f < clip.end()).collect();
+            if frames.is_empty() {
+                editor.notice(NoticeLevel::Info, "No se ha encontrado un ritmo claro", Some("Funciona mejor con música con percusión.".into()));
+                return Ok(());
+            }
+            // Los puntos que ya tienen marcador (de una pasada anterior) se dejan como están.
+            let taken: std::collections::HashSet<timeline::Frame> = editor.with_session(|s| Ok(s.project.timeline.markers.iter().map(|m| m.frame).collect()))?;
+            let frames: Vec<timeline::Frame> = frames.into_iter().filter(|f| !taken.contains(f)).collect();
+            if frames.is_empty() {
+                editor.notice(NoticeLevel::Info, "El ritmo ya estaba marcado", None);
+                return Ok(());
+            }
+            let n = frames.len();
+            editor.timeline_edit(TimelineOp::AddMarkers { frames, name: Some("Ritmo".into()), color: Some("#2dd4bf".into()), label: Some("Marcar el ritmo".into()) })?;
+            let bpm = track.bpm.round();
+            editor.notice(NoticeLevel::Info, format!("{n} marcadores de ritmo ({bpm} pulsos por minuto)"), Some("El imán de la línea de tiempo se ajusta a ellos al cortar y mover clips.".into()));
             Ok(())
         }))
     }
@@ -1162,7 +1215,7 @@ impl Editor {
                 let silent = crate::analysis::silences(tools, path, c.source_in_us, dur, -35.0, 0.4, &ctx.cancel)?;
                 let total = dur as f64 / 1e6;
                 let mut t = 0.0;
-                let to_frame = |sec: f64| c.start as f64 + sec * fps / c.speed;
+                let to_frame = |sec: f64| if c.speed_curve.is_some() { c.start as f64 + c.local_at_source(tb, sec * 1e6) } else { c.start as f64 + sec * fps / c.speed };
                 for (a, b) in silent.iter().copied().chain(std::iter::once((total, total))) {
                     if a - t > 0.05 {
                         speech.push((to_frame(t), to_frame(a)));
@@ -1215,7 +1268,7 @@ impl Editor {
     fn clip_unchanged(&self, before: &timeline::Clip, track_id: Uuid) -> bool {
         let same = self
             .clip_source(before.id)
-            .is_ok_and(|(c, t, _, _)| t == track_id && c.start == before.start && c.duration == before.duration && c.source_in_us == before.source_in_us && c.speed == before.speed);
+            .is_ok_and(|(c, t, _, _)| t == track_id && c.start == before.start && c.duration == before.duration && c.source_in_us == before.source_in_us && c.speed == before.speed && c.speed_curve == before.speed_curve);
         if !same {
             self.notice(NoticeLevel::Warning, "El clip cambió durante el análisis", Some("No se ha aplicado nada. Vuelve a intentarlo sin mover ni recortar el clip.".into()));
         }
@@ -1236,7 +1289,13 @@ impl Editor {
             let times = crate::analysis::scene_changes(tools, &item.path, clip.source_in_us, dur, threshold.clamp(0.05, 0.95), &ctx.cancel)?;
             let frames: Vec<timeline::Frame> = times
                 .iter()
-                .map(|t| clip.start + tb.us_to_frames_round((t * 1e6 / clip.speed) as i64))
+                .map(|t| {
+                    if clip.speed_curve.is_some() {
+                        clip.start + clip.local_at_source(tb, t * 1e6).round() as timeline::Frame
+                    } else {
+                        clip.start + tb.us_to_frames_round((t * 1e6 / clip.speed) as i64)
+                    }
+                })
                 .filter(|f| *f > clip.start && *f < clip.end())
                 .collect();
             if frames.is_empty() {
@@ -1838,6 +1897,14 @@ impl Editor {
                         if left <= 0 {
                             return Err(AstraError::InvalidInput("El archivo nuevo es más corto que el tramo que usa la línea de tiempo.".into()));
                         }
+                        if c.speed_curve.is_some() {
+                            // Con curva se recorta conservando lo que ya se veía en cada fotograma.
+                            let max = (c.local_at_source(tb, left as f64).floor() as timeline::Frame).max(1);
+                            if max < c.duration {
+                                c.reshape(tb, 0, max);
+                            }
+                            continue;
+                        }
                         let max = tb.us_to_frames_floor((left as f64 / c.speed).floor() as i64).max(1);
                         c.duration = c.duration.min(max);
                     }
@@ -2049,7 +2116,7 @@ fn non_empty(s: &str, message: &str) -> Result<String> {
 
 /// El clip sigue usando el mismo tramo del mismo medio que `before`.
 fn same_span(c: &timeline::Clip, before: &timeline::Clip) -> bool {
-    c.media_id() == before.media_id() && c.source_in_us == before.source_in_us && c.duration == before.duration && c.speed == before.speed && !c.freeze
+    c.media_id() == before.media_id() && c.source_in_us == before.source_in_us && c.duration == before.duration && c.speed == before.speed && c.speed_curve == before.speed_curve && !c.freeze
 }
 
 fn display_name(p: &Path) -> String {

@@ -52,6 +52,15 @@ recursos derivados en la caché, nombrados por la huella del archivo
 (XXH3-128 del tamaño + primer y último MiB). Se comparten entre proyectos y se pueden
 borrar sin perder nada.
 
+**Transiciones.** `transition_frame` (Rust) y `transitionFrame` (TS) devuelven, para cada
+lado, opacidad, desplazamiento, escala, estirado (escala distinta en horizontal y vertical),
+giro, desenfoque, desenfoque de movimiento (gaussiano con desviación distinta en cada eje,
+como `feGaussianBlur stdDeviation="x y"`) y separación de colores (rojo a la izquierda y azul
+a la derecha, sumados en premultiplicado como los tres planos del filtro SVG), además de
+máscaras (rectángulo, círculo, polígonos), fundidos de color y luces redondas fusionadas en
+modo trama (`radial-gradient` + `mix-blend-mode: screen` en la vista previa). Los valores de
+referencia se comprueban en las dos implementaciones.
+
 **LUT 3D.** El núcleo lee el `.cube` (`render/lut.rs`) y lo cuantiza a 8 bits; la
 vista previa recibe esa misma tabla y la sube como textura (las rebanadas de azul en una
 cuadrícula), y el sombreador interpola rojo y verde con el filtro lineal de la textura y el
@@ -123,6 +132,20 @@ volumen), claves en fotogramas relativos al clip con su curva (`smooth`, `linear
 contenido respecto al inicio del clip (recortar por delante, rodar, dividir, velocidad,
 cambio de frecuencia) desplazan o reescalan las claves. La exportación decodifica a la mayor
 escala animada (hasta 2,5×) para que un zoom no pierda nitidez.
+
+**Curvas de velocidad.** `timeline/speed.rs` (y `lib/speed.ts`, con valores de referencia
+compartidos) define cada curva como una velocidad relativa en tramos rectos con media 1.
+`Clip.speed_curve` guarda la curva y la ventana `[from, to]` que ocupa el clip; `speed` es la
+media, así que el tramo de medio sigue siendo `duración × speed`. `Clip::source_at` da el
+momento del medio en cada fotograma (con decimales) y `Clip::reshape` recorta un clip
+conservando el contenido: al dividir o recortar, cada parte se queda con su ventana y su
+nueva media. Al exportar se calcula, para cada fotograma de salida, el fotograma del medio que
+se ve en su centro (lo mismo que hace el `<video>` de la vista previa) y un filtro `select` de
+FFmpeg deja pasar solo esos, así los que la curva se salta no se escalan ni se copian. El
+sonido pasa por un cambio de velocidad variable (`Varispeed`) que cambia el tono igual que
+`preservesPitch = false`: interpola a velocidad normal o menor y, acelerado, promedia el tramo
+de medio de cada muestra para que los agudos no se doblen. La ecualización de esos clips se
+hace después, con los mismos biquads en Rust (`Biquad::coefficients`), como en la vista previa.
 
 **Fusión y croma.** Los modos de fusión siguen las fórmulas de Compositing and Blending (lo
 que hace `mix-blend-mode` en la vista previa). La clave de color es un «keyer» de diferencia

@@ -71,10 +71,12 @@ test("transición arrastrada al corte y editada en el inspector", async ({ page 
   await addWithPlus(page, "Plano VP9.webm");
   await addWithPlus(page, "Vertical VP9.webm");
   await page.getByRole("tab", { name: "Transiciones" }).click();
-  const from = (await page.locator(".transitions .card", { hasText: "Fundido encadenado" }).boundingBox())!;
+  const dissolve = page.locator(".transitions .card", { hasText: "Fundido encadenado" });
+  await dissolve.scrollIntoViewIfNeeded();
+  const from = (await dissolve.boundingBox())!;
   const clips = page.locator(".row.video .clip");
   const second = (await clips.nth(1).boundingBox())!;
-  await page.mouse.move(from.x + 20, from.y + 20);
+  await page.mouse.move(from.x + from.width / 2, from.y + 40);
   await page.mouse.down();
   await page.mouse.move(from.x + 60, from.y + 40, { steps: 3 });
   await page.mouse.move(second.x + 2, second.y + second.height / 2, { steps: 12 });
@@ -124,15 +126,110 @@ test("filtros, transformación en el monitor y velocidad", async ({ page }) => {
   await page.screenshot({ path: resolve(SHOTS, "creative-effects.png") });
 });
 
+test("curvas de velocidad: elegir una, verla y quitarla", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  const clip = page.locator(".row.video .clip").first();
+  await clip.click();
+  const inspector = page.locator(".inspector");
+  await inspector.getByRole("tab", { name: "Vídeo" }).click();
+  await expect(inspector.locator(".curves .curve")).toHaveCount(8);
+  await inspector.locator(".curves .curve", { hasText: "Bala" }).click();
+  await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.speedCurve?.preset).toBe("bullet");
+  // La duración no cambia (la media sigue siendo la misma) y el clip lleva su icono.
+  expect((await videoTracks())[0]!.clips[0]!.duration).toBe(120);
+  await expect(clip.locator('[aria-label="Curva de velocidad"]')).toBeVisible();
+  await expect(inspector.locator(".curve-now svg")).toBeVisible();
+  await expect(inspector.locator(".curve-now .hint")).toContainText("El tono sube y baja");
+  // En el centro va casi parado: el vídeo del programa se reproduce muy despacio.
+  await seekInto(page, clip);
+  const video = page.locator(".program video").first();
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.playbackRate)).toBeLessThan(0.5);
+  expect(await video.evaluate((v: HTMLVideoElement) => v.preservesPitch)).toBe(false);
+  await page.screenshot({ path: resolve(SHOTS, "speed-curve.png") });
+  await inspector.getByRole("button", { name: "Quitar" }).click();
+  await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.speedCurve ?? null).toBeNull();
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.playbackRate)).toBe(1);
+});
+
+test("ruedas de color: teñir las sombras y restablecer", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  const clip = page.locator(".row.video .clip").first();
+  await seekInto(page, clip);
+  await clip.click();
+  const inspector = page.locator(".inspector");
+  await inspector.getByRole("tab", { name: "Color" }).click();
+  const shadows = inspector.getByRole("slider", { name: "Sombras: color" });
+  await shadows.scrollIntoViewIfNeeded();
+  const b = (await shadows.boundingBox())!;
+  // Del centro hacia arriba (rojo).
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height * 0.1, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.look?.color?.wheels?.lift[0] ?? 0).toBeGreaterThan(0.08);
+  const lift = (await videoTracks())[0]!.clips[0]!.look!.color!.wheels!.lift;
+  expect(lift[1]).toBeLessThan(0);
+  expect(Math.abs(lift[0] + lift[1] + lift[2])).toBeLessThan(1e-3);
+  // El monitor aplica la misma tabla por canal que la exportación.
+  await expect(page.locator(".program filter feComponentTransfer")).toHaveCount(1);
+  await expect(page.locator(".program filter feFuncR")).toHaveAttribute("type", "table");
+  await page.screenshot({ path: resolve(SHOTS, "color-wheels.png") });
+  await inspector.getByRole("button", { name: "Restablecer ruedas de color" }).click();
+  await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.look?.color?.wheels ?? null).toBeNull();
+  await expect(page.locator(".program filter feComponentTransfer")).toHaveCount(0);
+});
+
+test("efectos de vídeo: aplicar desde el panel y ajustarlos en el inspector", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  const clip = page.locator(".row.video .clip").first();
+  await seekInto(page, clip);
+  await clip.click();
+  await page.getByRole("tab", { name: "Efectos" }).click();
+  const card = page.getByRole("button", { name: "Efectos de vídeo: Fallo digital" });
+  await card.scrollIntoViewIfNeeded();
+  await card.click();
+  await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.look?.effect?.kind).toBe("glitch");
+  const inspector = page.locator(".inspector");
+  await inspector.getByRole("tab", { name: "Vídeo" }).click();
+  const select = inspector.getByRole("combobox", { name: "Efecto de vídeo" });
+  await select.scrollIntoViewIfNeeded();
+  await expect(select).toHaveValue("glitch");
+  await select.selectOption("swing");
+  await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.look?.effect?.kind).toBe("swing");
+  expect((await videoTracks())[0]!.clips[0]!.look?.effect?.intensity).toBeCloseTo(0.8, 6);
+  await page.screenshot({ path: resolve(SHOTS, "clip-effects.png") });
+  await select.selectOption("");
+  await expect.poll(async () => (await videoTracks())[0]!.clips[0]!.look?.effect ?? null).toBeNull();
+});
+
+test("pasar por un filtro lo muestra en el monitor sin aplicarlo", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  const clip = page.locator(".row.video .clip").first();
+  await seekInto(page, clip);
+  await clip.click();
+  await page.getByRole("tab", { name: "Efectos" }).click();
+  const card = page.locator(".effects .card", { hasText: "Noir" });
+  await card.hover();
+  await expect(page.locator(".program filter feColorMatrix")).toHaveCount(1);
+  expect((await videoTracks())[0]!.clips[0]!.look?.color).toBeUndefined();
+  // Al salir, el monitor vuelve a como estaba.
+  await page.locator(".effects .intro").hover();
+  await expect(page.locator(".program filter feColorMatrix")).toHaveCount(0);
+  // La vista previa grande muestra lo último señalado.
+  await expect(page.locator(".hero .title")).toHaveText("Noir");
+});
+
 test("transiciones con forma y desenfoque en el monitor", async ({ page }) => {
   await addWithPlus(page, "Plano VP9.webm");
   await addWithPlus(page, "Vertical VP9.webm");
   await page.getByRole("tab", { name: "Transiciones" }).click();
-  await expect(page.locator(".transitions .card")).toHaveCount(32);
+  await expect(page.locator(".transitions .card")).toHaveCount(59);
   await page.screenshot({ path: resolve(SHOTS, "transitions-browser.png") });
-  const from = (await page.locator(".transitions .card", { hasText: "Reloj" }).boundingBox())!;
+  const clock = page.locator(".transitions .card", { hasText: "Reloj" });
+  await clock.scrollIntoViewIfNeeded();
+  const from = (await clock.boundingBox())!;
   const second = (await page.locator(".row.video .clip").nth(1).boundingBox())!;
-  await page.mouse.move(from.x + 20, from.y + 20);
+  await page.mouse.move(from.x + from.width / 2, from.y + 40);
   await page.mouse.down();
   await page.mouse.move(from.x + 60, from.y + 40, { steps: 3 });
   await page.mouse.move(second.x + 2, second.y + second.height / 2, { steps: 12 });
@@ -243,4 +340,74 @@ test("imagen en imagen y copiar los efectos de un clip a otro", async ({ page })
   // Un solo paso de deshacer.
   await page.keyboard.press("Control+z");
   await expect.poll(async () => (await videoTracks())[0]!.clips[1]!.look?.transform).toBeUndefined();
+});
+
+test("transiciones dinámicas: fallo digital y fuga de luz en el monitor", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  await addWithPlus(page, "Vertical VP9.webm");
+  await page.getByRole("tab", { name: "Transiciones" }).click();
+  // Los grupos dinámicos van primero en el catálogo.
+  await expect(page.locator(".transitions h3").first()).toHaveText("Dinámicas");
+  const glitch = page.locator(".transitions .card", { hasText: "Fallo digital" });
+  await glitch.scrollIntoViewIfNeeded();
+  const from = (await glitch.boundingBox())!;
+  const second = (await page.locator(".row.video .clip").nth(1).boundingBox())!;
+  await page.mouse.move(from.x + from.width / 2, from.y + 40);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 60, from.y + 40, { steps: 3 });
+  await page.mouse.move(second.x + 2, second.y + second.height / 2, { steps: 12 });
+  await page.mouse.up();
+  await expect.poll(async () => (await videoTracks())[0]!.transitions?.[0]?.kind).toBe("glitch");
+  // Justo antes del corte: separación de colores (desplazamientos en el filtro SVG).
+  const ruler = (await page.locator(".timeline .ruler").boundingBox())!;
+  await page.mouse.click(second.x - 3, ruler.y + ruler.height / 2);
+  await expect(page.locator(".program filter feOffset").first()).toBeAttached();
+  await page.screenshot({ path: resolve(SHOTS, "transition-glitch.png") });
+  // Fuga de luz: luces cálidas fusionadas en modo trama encima.
+  await page.locator(".timeline .transition").click();
+  await page.locator(".transition-inspector .kind", { hasText: "Fuga de luz" }).click();
+  await expect.poll(async () => (await videoTracks())[0]!.transitions![0]!.kind).toBe("lightLeak");
+  await expect(page.locator(".program .glow")).toHaveCount(2);
+  await expect(page.locator(".program .glow").first()).toHaveCSS("mix-blend-mode", "screen");
+  await page.screenshot({ path: resolve(SHOTS, "transition-light-leak.png") });
+  // Voltear: el clip se aplasta en horizontal.
+  await page.locator(".transition-inspector .kind", { hasText: "Voltear en vertical" }).click();
+  await page.locator(".transition-inspector .kind", { hasText: /^Voltear$/ }).click();
+  await expect.poll(async () => (await videoTracks())[0]!.transitions![0]!.kind).toBe("flipH");
+});
+
+test("aplicar una transición a todos los cortes", async ({ page }) => {
+  for (const n of ["Plano VP9.webm", "Vertical VP9.webm", "Plano VP9.webm"]) await addWithPlus(page, n);
+  await expect(page.locator(".row.video .clip")).toHaveCount(3);
+  const [a, b] = (await videoTracks())[0]!.clips;
+  await fetch(`${CORE}/invoke/timeline_edit`, {
+    method: "POST",
+    body: JSON.stringify({ op: { op: "addTransition", leftClipId: a!.id, rightClipId: b!.id, kind: "swipeLeft", frames: 12 } }),
+  });
+  await expect(page.locator(".timeline .transition")).toHaveCount(1);
+  await page.locator(".timeline .transition").click();
+  await page.locator(".transition-inspector").getByRole("button", { name: /Aplicar a todos los cortes \(2\)/ }).click();
+  await expect.poll(async () => (await videoTracks())[0]!.transitions?.map((t) => `${t.kind}:${t.frames}`)).toEqual(["swipeLeft:12", "swipeLeft:12"]);
+  // Un solo paso de deshacer.
+  await page.keyboard.press("Control+z");
+  await expect.poll(async () => (await videoTracks())[0]!.transitions?.length).toBe(1);
+});
+
+test("animaciones de entrada y salida desde el panel de efectos", async ({ page }) => {
+  await addWithPlus(page, "Plano VP9.webm");
+  await page.locator(".row.video .clip").first().click();
+  await page.getByRole("tab", { name: "Efectos" }).click();
+  await page.getByRole("button", { name: "Animaciones de entrada: Rebote" }).click();
+  await page.getByRole("button", { name: "Animaciones de salida: Remolino" }).click();
+  await expect.poll(async () => {
+    const l = (await videoTracks())[0]!.clips[0]!.look;
+    return `${l?.animIn?.kind}/${l?.animOut?.kind}`;
+  }).toBe("bounce/spiral");
+  // Al principio del clip, el monitor lo muestra más pequeño (está rebotando).
+  const clip = (await page.locator(".row.video .clip").first().boundingBox())!;
+  const ruler = (await page.locator(".timeline .ruler").boundingBox())!;
+  await page.mouse.click(clip.x + 2, ruler.y + ruler.height / 2);
+  await expect.poll(async () => (await page.locator(".program .clipbox.shown .layer").getAttribute("style")) ?? "").toMatch(/scale\(0\.[0-9]/);
+  await page.locator(".effects").getByRole("heading", { name: "Animaciones de entrada" }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: resolve(SHOTS, "animations.png") });
 });

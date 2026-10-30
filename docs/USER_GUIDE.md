@@ -69,10 +69,24 @@ En la parte superior izquierda, junto a **Medios**, hay tres pestañas más:
   (con un botón para intercambiarlos) y el ángulo del degradado lineal. Como cualquier capa,
   admite posición, escala, opacidad, recorte, máscaras, fusión y fotogramas clave: con un
   fondo recortado tienes una barra de color para un rótulo.
-- **Transiciones**: arrastra una sobre el corte entre dos clips. Hay 32: fundidos, cortinillas,
-  formas, movimiento, zoom y giro. Pasa el ratón por encima de una para verla en movimiento.
-  Para cambiar su tipo o su duración, selecciónala (el distintivo sobre el corte) y usa el inspector.
+- **Transiciones**: arrastra una sobre el corte entre dos clips. Hay 59, en grupos:
+  - **Dinámicas**: barridos con desenfoque de movimiento en las cuatro direcciones, rebotes,
+    estirar y voltear (en horizontal o en vertical);
+  - **Efectos**: fallo digital, aberración cromática (separación de colores), sacudida de
+    cámara, fuga de luz y quemado de película;
+  - **Formas**: iris, iris suave, rombo, estrella, corazón, hexágono, cruz, caja y abrir; las formas
+    crecen desde el centro sin deformarse, sea cual sea el formato del vídeo;
+  - **Cortinillas**: rectas, diagonal, reloj, persianas, barras y cortinillas de borde suave;
+  - **Zoom y giro**, **Fundidos** y **Movimiento**.
+
+  Pasa el ratón por encima de una para verla en movimiento. Para cambiar su tipo o su
+  duración, selecciónala (el distintivo sobre el corte) y usa el inspector; **Aplicar a
+  todos los cortes** pone la misma transición, con la misma duración, en todos los cortes
+  de las pistas de vídeo (se deshace en un paso).
 - **Efectos**: arrastra un filtro sobre un clip para aplicarlo (o selecciona el clip y haz clic).
+  Las **Animaciones de entrada** y **de salida** (girar, rebote, desenfocar, balanceo, caída,
+  temblor, fallo digital…) se aplican al principio o al final del clip seleccionado; pasa el
+  ratón por encima para verlas. Su duración se ajusta en la pestaña *Vídeo* del inspector.
   En **Composición** están la imagen en imagen (el clip pequeño en una esquina, con el mismo
   margen por los cuatro lados), la pantalla dividida (mitad izquierda o derecha, recortando
   los lados del clip) y **Pantalla completa** para volver a llenar el cuadro.
@@ -88,20 +102,32 @@ Selecciona un clip y usa las pestañas de la derecha:
 
 - **Vídeo**: posición, escala, rotación, volteo, opacidad, encuadre (ajustar, rellenar, estirar),
   recorte de los bordes, máscara rectangular o elíptica, velocidad (de 0,1× a 16×), fundidos y animaciones de entrada
-  y salida. También puedes mover, escalar y girar el clip arrastrando directamente en el monitor.
+  y salida, y un **efecto** continuo (temblor, fallo digital, aberración, pulso de zoom,
+  latido, desenfoque pulsante, parpadeo, flotar o balanceo) con su intensidad y su rapidez;
+  también se aplican con un clic desde **Efectos › Efectos de vídeo**. En **Velocidad › Curva** eliges una rampa (Montaje, Héroe, Bala, Salto, Entrada
+  rápida, Salida rápida, Frenar, Acelerar): el clip acelera y frena siguiendo el dibujo, dura
+  lo mismo y recorre el mismo tramo del medio (la velocidad elegida pasa a ser la media). El
+  sonido cambia de tono con la velocidad, como un disco. Puedes recortar, dividir o rodar el
+  clip y cada parte conserva su trozo de curva. *Quitar* vuelve a la velocidad constante. También puedes mover, escalar y girar el clip arrastrando directamente en el monitor.
 - **Color**: filtros, **LUT**, brillo, contraste, saturación, temperatura, matiz, tono, sepia,
   desenfoque y viñeta. En **LUT** elige *Importar archivo .cube…* para añadir una LUT 3D (las
   que dan un estilo de color de cine o convierten el perfil «log» de una cámara) y regula su
   **intensidad**. La LUT se aplica antes de los ajustes de color, así que puedes corregir
   encima. Las LUT importadas quedan en el proyecto para usarlas en otros clips y viajan con él
-  al **recopilar medios**.
+  al **recopilar medios**. Las **ruedas de color** (Sombras, Medios, Luces) tiñen cada zona de
+  luminosidad: arrastra el punto hacia un color (con Mayús, más fino; con las flechas, a
+  pasos) y usa la barra de debajo para subir o bajar su nivel. Doble clic deja la rueda neutra.
 - **Audio**: volumen (hasta +12 dB), fundidos de sonido, **fundidos cruzados** entre dos clips
   seguidos de una pista de audio (clic derecho → *Fundido cruzado con el siguiente*, o arrastra
   cualquier transición al corte; su duración se cambia en el inspector), **ecualizador** con preajustes
-  (**Mejorar voz**, **Más graves**, **Quitar graves**, **Más agudos**, **Radio o teléfono**) y
-  tres herramientas automáticas:
+  (**Mejorar voz**, **Más graves**, **Quitar graves**, **Más agudos**, **Radio o teléfono**),
+  **efectos de voz** (**Eco**, **Habitación**, **Sala grande**) y
+  varias herramientas automáticas:
   - **Normalizar**: deja el clip a una sonoridad estándar;
   - **Quitar silencios**: corta las pausas y cierra los huecos;
+  - **Marcar el ritmo**: en una canción, pone un marcador en cada pulso (o cada 2, cada
+    compás o cada 2 compases). El imán de la línea de tiempo se ajusta a los marcadores, así
+    que puedes cortar y colocar los clips a ritmo. También está en el menú contextual del clip;
   - **Bajar con la voz**: en la música, baja el volumen mientras se habla en otras pistas y lo
     sube después. Crea fotogramas clave de volumen, así que puedes retocar el resultado;
   - **Reducir ruido** (suave, medio o fuerte): quita el ruido de fondo constante, como un

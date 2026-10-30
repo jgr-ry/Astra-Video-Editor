@@ -3,6 +3,7 @@
 // para que lo que se ve al arrastrar coincida con lo que aplica el núcleo.
 
 import type { Fill, Clip, Frame, MediaItem, Rational, TextSpec, Timeline, Track, TrackHeight, TrackKind, TransitionKind, Uuid } from "./types";
+import { curveRoomAfter, curveRoomBefore, sourceUsAt } from "./speed";
 
 export const fpsOf = (r: Rational) => r.num / r.den;
 
@@ -17,6 +18,7 @@ export function usToFramesFloor(us: number, r: Rational): Frame {
 /** Segundo del medio de origen que se ve en el fotograma `frame` (centro del fotograma). */
 export function sourceSecondsAt(clip: Clip, frame: number, r: Rational): number {
   if (clip.freeze) return clip.sourceInUs / 1e6;
+  if (clip.speedCurve) return sourceUsAt(clip, frame - clip.start, r) / 1e6;
   return clip.sourceInUs / 1e6 + ((frame - clip.start) / fpsOf(r)) * clip.speed;
 }
 
@@ -41,6 +43,7 @@ export function mediaDurationUs(m: MediaItem | undefined): number | null {
 export function maxFrames(clip: Clip, m: MediaItem | undefined, r: Rational): Frame | null {
   const total = mediaDurationUs(m);
   if (total == null) return null;
+  if (clip.speedCurve && !clip.freeze) return clip.duration + curveRoomAfter(clip, total, r);
   return usToFramesFloor(Math.floor(Math.max(0, total - clip.sourceInUs) / clip.speed), r);
 }
 
@@ -172,7 +175,10 @@ export function trimBounds(
     const m = media.get(mediaIdOf(c));
     if (edge === "start") {
       hi = Math.min(hi, clipEnd(c) - 1);
-      if (mediaDurationUs(m) != null) lo = Math.max(lo, c.start - usToFramesFloor(Math.floor(c.sourceInUs / c.speed), r));
+      if (mediaDurationUs(m) != null) {
+        const room = c.speedCurve && !c.freeze ? curveRoomBefore(c, r) : usToFramesFloor(Math.floor(c.sourceInUs / c.speed), r);
+        lo = Math.max(lo, c.start - room);
+      }
       lo = Math.max(lo, 0);
       if (!ripple) {
         const prev = Math.max(0, ...track.clips.filter((o) => o.id !== c.id && clipEnd(o) <= c.start).map(clipEnd));

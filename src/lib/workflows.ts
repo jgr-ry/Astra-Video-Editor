@@ -413,6 +413,7 @@ async function runTool(start: () => Promise<Uuid>, title: string): Promise<void>
 export const normalizeAudio = (clipIds: Uuid[], targetLufs: number) => runTool(() => api.normalizeAudio(clipIds, targetLufs), "No se pudo normalizar el volumen");
 export const removeSilences = (clipId: Uuid, thresholdDb = -38, minSilence = 0.6) => runTool(() => api.removeSilences(clipId, thresholdDb, minSilence), "No se pudieron quitar los silencios");
 export const duckUnderVoice = (clipId: Uuid, duckDb = -12) => runTool(() => api.duckUnderVoice(clipId, duckDb), "No se pudo bajar el volumen con la voz");
+export const markBeats = (clipId: Uuid, every = 1) => runTool(() => api.markBeats(clipId, every), "No se pudo detectar el ritmo");
 /** Pide un archivo `.cube` y lo añade a las LUT del proyecto. Devuelve su id. */
 export async function importLut(): Promise<Uuid | null> {
   const path = await openDialog({ title: "Importar LUT", multiple: false, directory: false, filters: [{ name: "LUT 3D (.cube)", extensions: ["cube"] }] });

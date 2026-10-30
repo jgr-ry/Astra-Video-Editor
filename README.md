@@ -51,10 +51,13 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
   palabra a palabra o línea a línea.
 - **Fondos** de color liso o degradado (lineal con ángulo, o radial), con ocho
   preajustes; se colocan detrás de todo y se editan en el inspector.
-- **32 transiciones**: fundidos (encadenado, a negro, a blanco, desenfocado, destello),
-  cortinillas (laterales, diagonal, reloj, persianas), formas (iris, rombo, caja, abrir),
-  movimiento (empujar, deslizar, barrido rápido) y zoom y giro (zoom, alejar, zoom cruzado,
-  giro); se arrastran al corte entre dos clips y se editan en el inspector.
+- **59 transiciones**, con las dinámicas de los editores de móvil: barridos con desenfoque
+  de movimiento, rebotes, estirar, voltear, zoom de impacto y zoom con giro; efectos (fallo
+  digital, aberración cromática, sacudida, fuga de luz, quemado de película); fundidos
+  (encadenado, a negro, a blanco, desenfocado, destello); cortinillas (laterales, diagonal,
+  reloj, persianas, barras, cortinillas de borde suave); formas (iris, iris suave, rombo, estrella, corazón, hexágono, cruz, caja, abrir); movimiento (empujar, deslizar,
+  barrido rápido) y zoom y giro. Se arrastran al corte, se editan en el inspector y se pueden
+  **aplicar a todos los cortes** de una vez.
 - **Fotogramas clave** de posición, escala, giro, opacidad y volumen, con curva suave,
   lineal o mantener; se crean con el rombo de cada propiedad o arrastrando en el monitor, y
   se marcan sobre el clip.
@@ -66,16 +69,26 @@ Editor de vídeo de escritorio para Windows 10/11. Interfaz propia, procesamient
   centro.
 - **Color y efectos**: doce filtros con vista previa, **LUT 3D** (.cube, con intensidad;
   la misma interpolación trilineal en WebGL y en la exportación), ajustes de brillo,
-  contraste, saturación, temperatura, matiz, tono y sepia, desenfoque y viñeta.
-- **Animaciones** de entrada y salida (aparecer, deslizar, zoom, Ken Burns) y fundidos.
-- **Velocidad** de 0,1× a 16× manteniendo el tono del sonido; fundidos de sonido y
-  **fundidos cruzados** de potencia constante entre clips de audio.
+  contraste, saturación, temperatura, matiz, tono y sepia, **ruedas de color** de etalonaje
+  (sombras, medios tonos y luces), desenfoque y viñeta.
+- **Efectos de vídeo** que duran todo el clip (temblor, fallo digital, aberración, pulso de
+  zoom, latido, desenfoque pulsante, parpadeo, flotar, balanceo), con intensidad y rapidez.
+- **Animaciones** de entrada y salida (aparecer, deslizar, zoom, girar, rebote, desenfocar,
+  balanceo, caída, deslizar con desenfoque, estirar, voltear, remolino, temblor, fallo
+  digital) con miniaturas animadas, Ken Burns y fundidos.
+- **Velocidad** de 0,1× a 16× manteniendo el tono del sonido, y **curvas de velocidad**
+  (montaje, héroe, bala, salto, entrada y salida rápidas, frenar, acelerar) que aceleran y
+  frenan el clip sin cambiar su duración, con el tono siguiendo a la velocidad; fundidos de sonido y
+  **fundidos cruzados** de potencia constante entre clips de audio, y **efectos de voz**
+  (eco, habitación y sala grande; la sala es una convolución por bloques en el dominio de
+  la frecuencia, la misma respuesta al impulso que usa la vista previa).
 - **Máscaras** rectangulares y elípticas con borde suavizado e inversión, y **recorte** de los bordes.
 - **Congelar fotograma**, **capturar fotograma** como PNG (se añade a la biblioteca) y
   **medidor de nivel** de audio en el monitor.
 - **Subtítulos**: importar SRT o WebVTT como textos editables y exportarlos como SRT.
 - **Herramientas automáticas** (todo en el equipo, con FFmpeg): normalizar el volumen a
-  una sonoridad objetivo (EBU R128), quitar silencios cerrando los huecos, dividir un
+  una sonoridad objetivo (EBU R128), quitar silencios cerrando los huecos, **marcar el
+  ritmo** de una canción (tempo y pulsos detectados en el equipo) para cortar a tiempo, dividir un
   vídeo por cambios de plano, **reducir el ruido** de fondo (midiendo antes el nivel del
   ruido) e **invertir** un clip (imagen y sonido). Cada una se deshace en un paso; las dos
   últimas crean una copia procesada y nunca tocan el original.

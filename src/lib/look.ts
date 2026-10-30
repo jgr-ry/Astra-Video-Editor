@@ -2,7 +2,7 @@
 // la exportación (crates/astra-core/src/timeline/style.rs y render/layer.rs);
 // las pruebas de ambos lados comparten valores de referencia.
 
-import type { Animation, AnimKind, BlendMode, Fill, Reveal, RevealKind, RevealUnit, ChromaKey, ColorAdjust, Ease, Fit, Key, KeyProp, Keyframes, Look, LookData, Mask, TextSpec, Transform, TransitionKind } from "./types";
+import type { Animation, AnimKind, BlendMode, ClipEffect, EffectKind, Fill, Reveal, RevealKind, RevealUnit, ChromaKey, ColorAdjust, ColorWheels, Ease, Fit, Key, KeyProp, Keyframes, Look, LookData, Mask, TextSpec, Transform, TransitionKind } from "./types";
 
 export const NEUTRAL_TRANSFORM: Transform = { x: 0, y: 0, scale: 1, rotation: 0, flipH: false, flipV: false };
 export const NEUTRAL_COLOR: ColorAdjust = { brightness: 1, contrast: 1, saturation: 1, temperature: 0, tint: 0, hue: 0, sepia: 0, blur: 0, vignette: 0 };
@@ -14,7 +14,15 @@ export function mergeLook(base: LookData | undefined, patch: LookData): LookData
   const out: LookData = { ...base };
   for (const [k, v] of Object.entries(patch) as Array<[keyof LookData, unknown]>) {
     const cur = out[k];
-    (out as Record<string, unknown>)[k] = v && typeof v === "object" && cur && typeof cur === "object" ? { ...cur, ...v } : v;
+    let merged = v && typeof v === "object" && cur && typeof cur === "object" ? { ...cur, ...v } : v;
+    // Las ruedas de color van un nivel más abajo (cada rueda por su lado).
+    if (k === "color" && merged && typeof merged === "object") {
+      const c = merged as Partial<ColorAdjust>;
+      const before = (cur as Partial<ColorAdjust> | undefined)?.wheels;
+      const patchW = (v as Partial<ColorAdjust>).wheels;
+      if (before && patchW) merged = { ...c, wheels: { ...before, ...patchW } };
+    }
+    (out as Record<string, unknown>)[k] = merged;
   }
   return out;
 }
@@ -241,6 +249,7 @@ export function lookOf(d: LookData | undefined): Look {
     animIn: { ...NO_ANIM, ...d?.animIn },
     animOut: { ...NO_ANIM, ...d?.animOut },
     mask: { ...DEFAULT_MASK, ...d?.mask },
+    effect: d?.effect ? { ...d.effect, intensity: d.effect.intensity ?? 1, speed: d.effect.speed ?? 1 } : null,
   };
 }
 
@@ -284,6 +293,30 @@ export function maskImage(m: Mask, aspect: number): string | null {
   if (maskCache.size > 64) maskCache.clear();
   maskCache.set(key, url);
   return url;
+}
+
+export const NEUTRAL_WHEELS: ColorWheels = { lift: [0, 0, 0], gamma: [1, 1, 1], gain: [1, 1, 1] };
+
+/** Ruedas de color de un ajuste (neutras si no hay). */
+export const wheelsOf = (c: Partial<ColorAdjust>): ColorWheels => ({ ...NEUTRAL_WHEELS, ...c.wheels });
+
+export function wheelsNeutral(w: Partial<ColorWheels> | undefined): boolean {
+  const full = { ...NEUTRAL_WHEELS, ...w };
+  return (["lift", "gamma", "gain"] as const).every((k) => full[k].every((v, i) => v === NEUTRAL_WHEELS[k][i]));
+}
+
+/** Pendiente, ordenada y exponente de un canal (igual que `ColorWheels::transfer`). */
+export function wheelTransfer(w: ColorWheels, c: 0 | 1 | 2): [number, number, number] {
+  const lift = clamp(w.lift[c], -1, 1);
+  const gain = clamp(w.gain[c], 0, 4);
+  const gamma = clamp(w.gamma[c], 0.2, 5);
+  return [gain * (1 - lift), gain * lift, 1 / gamma];
+}
+
+/** Salida (0–1) de un canal para una entrada en 0–1 (igual que `ColorWheels::apply`). */
+export function wheelApply(w: ColorWheels, c: 0 | 1 | 2, v: number): number {
+  const [slope, intercept, exponent] = wheelTransfer(w, c);
+  return clamp(slope * v + intercept, 0, 1) ** exponent;
 }
 
 export function hasColor(c: ColorAdjust): boolean {
@@ -448,11 +481,29 @@ export interface AnimatedState {
   dx: number;
   dy: number;
   scale: number;
+  /** Giro añadido (grados), desenfoque (fracción de la altura), desenfoque de movimiento,
+   *  estirado y separación de colores (igual que `AnimatedState` en el núcleo). */
+  rotation: number;
+  blur: number;
+  motionBlur: [number, number];
+  stretch: [number, number];
+  rgbSplit: number;
 }
+
+/** Caída con botes al llegar (igual que `ease_out_bounce`). */
+const easeOutBounce = (x: number) => {
+  const t = clamp(x, 0, 1);
+  const n1 = 7.5625;
+  const d1 = 2.75;
+  if (t < 1 / d1) return n1 * t * t;
+  if (t < 2 / d1) return n1 * (t - 1.5 / d1) ** 2 + 0.75;
+  if (t < 2.5 / d1) return n1 * (t - 2.25 / d1) ** 2 + 0.9375;
+  return n1 * (t - 2.625 / d1) ** 2 + 0.984375;
+};
 
 /** Fundidos y animaciones de un clip en el fotograma `local` (0 = primero). */
 export function animate(local: number, duration: number, look: Look): AnimatedState {
-  const st: AnimatedState = { opacity: 1, dx: 0, dy: 0, scale: 1 };
+  const st: AnimatedState = { opacity: 1, dx: 0, dy: 0, scale: 1, rotation: 0, blur: 0, motionBlur: [0, 0], stretch: [1, 1], rgbSplit: 0 };
   const pos = local + 0.5;
   if (look.fadeIn > 0 && pos < look.fadeIn) st.opacity *= clamp(pos / look.fadeIn, 0, 1);
   if (look.fadeOut > 0 && pos > duration - look.fadeOut) st.opacity *= clamp((duration - pos) / look.fadeOut, 0, 1);
@@ -478,6 +529,57 @@ export function animate(local: number, duration: number, look: Look): AnimatedSt
         st.scale *= 0.6 + 0.4 * e;
         st.opacity *= e;
         break;
+      case "rotate":
+        st.rotation -= 180 * (1 - e);
+        st.scale *= 0.5 + 0.5 * e;
+        st.opacity *= e;
+        break;
+      case "bounce":
+        st.scale *= 0.3 + 0.7 * easeOutBack(p);
+        st.opacity *= Math.min(1, 3 * p);
+        break;
+      case "blurIn":
+        st.blur = Math.hypot(st.blur, 0.04 * (1 - e));
+        st.opacity *= e;
+        break;
+      case "swing":
+        st.rotation += 20 * (1 - p) ** 2 * Math.cos(3 * Math.PI * p);
+        st.opacity *= Math.min(1, 3 * p);
+        break;
+      case "drop":
+        st.dy -= 1 - easeOutBounce(p);
+        break;
+      case "swipeIn":
+        st.dx -= 1 - e;
+        st.motionBlur[0] = Math.hypot(st.motionBlur[0], 0.08 * (1 - e));
+        break;
+      case "stretchIn":
+        st.stretch[0] *= 1 + 1.5 * (1 - e);
+        st.opacity *= e;
+        break;
+      case "flip":
+        st.stretch[0] *= Math.sin((Math.PI / 2) * clamp(p, 0, 1));
+        st.opacity *= Math.min(1, 4 * p);
+        break;
+      case "spiral":
+        st.rotation -= 360 * (1 - e);
+        st.scale *= Math.max(e, 0.01);
+        st.opacity *= e;
+        break;
+      case "shake": {
+        const q = clamp(1 - p, 0, 1);
+        st.dx += 0.04 * q * jitter(p, 1);
+        st.dy += 0.03 * q * jitter(p, 3.7);
+        st.opacity *= Math.min(1, 3 * p);
+        break;
+      }
+      case "glitch": {
+        const q = clamp(1 - p, 0, 1);
+        st.dx += 0.03 * q * jitter(p, 0);
+        st.rgbSplit += 0.03 * q;
+        st.opacity *= Math.min(1, 4 * p);
+        break;
+      }
       default:
         break;
     }
@@ -509,11 +611,60 @@ export interface TransitionFrame {
   inIris: number | null;
   /** Unión de polígonos visibles del entrante (`[]` = nada). */
   inPolys: Polygon[] | null;
+  /** Borde suave del entrante (cortinillas e iris difuminados). */
+  inSoft: SoftEdge | null;
   /** Fundido sobre el saliente: [color 0–1, opacidad]. */
   dip: [number, number] | null;
   /** Destello sobre el entrante: [color 0–1, opacidad]. */
   flash: [number, number] | null;
+  /** Escala añadida en horizontal y en vertical (estirar, aplastar, voltear). */
+  outStretch: [number, number];
+  inStretch: [number, number];
+  /** Desenfoque de movimiento en horizontal y en vertical (fracción de la altura). */
+  outMotionBlur: [number, number];
+  inMotionBlur: [number, number];
+  /** Separación de colores (rojo a la izquierda, azul a la derecha), en fracción del ancho. */
+  outRgbSplit: number;
+  inRgbSplit: number;
+  /** Luces sumadas encima (fusión «trama»), sobre el entrante. */
+  glows: Glow[];
 }
+
+/** Mancha de luz redonda (igual que `Glow` en timeline/style.rs). */
+export interface Glow {
+  /** Color (0–1). */
+  color: [number, number, number];
+  alpha: number;
+  /** Centro en fracciones del cuadro y radio en fracción de su altura. */
+  cx: number;
+  cy: number;
+  radius: number;
+}
+
+/** Fondo CSS de una luz en un cuadro de `fw`×`fh` px (degradado lineal del color a transparente). */
+export function glowCss(g: Glow, fw: number, fh: number): string {
+  const [r, gg, b] = g.color.map((c) => Math.round(c * 255));
+  return `radial-gradient(circle ${g.radius * fh}px at ${g.cx * fw}px ${g.cy * fh}px, rgba(${r}, ${gg}, ${b}, ${g.alpha}) 0, rgba(${r}, ${gg}, ${b}, 0) ${g.radius * fh}px)`;
+}
+
+/** Algún lado necesita procesar la imagen (desenfoques o separación de colores). */
+export const processesImage = (t: TransitionFrame) =>
+  t.outBlur > 0 || t.inBlur > 0 || t.outMotionBlur.some((v) => v !== 0) || t.inMotionBlur.some((v) => v !== 0) || t.outRgbSplit !== 0 || t.inRgbSplit !== 0;
+
+/** Rebote al llegar (igual que `ease_out_back`). */
+const easeOutBack = (t: number) => {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  const c1 = 1.70158;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+};
+
+/** Temblor determinista (igual que `jitter`). */
+const jitter = (p: number, seed: number) => clamp(Math.sin(p * 97 + seed) * Math.cos(p * 41 + seed * 1.7), -1, 1);
+
+/** Número de barras de la transición «Barras». */
+export const BARS = 6;
 
 const easeInOut = (t: number) => {
   const x = clamp(t, 0, 1);
@@ -529,6 +680,60 @@ const smoothstep = (a: number, b: number, x: number) => {
 export const BLINDS = 8;
 
 /** Fotograma de una transición (`render/style.rs::transition_frame`). `aspect` = ancho / alto. */
+/** Borde suave (igual que `SoftEdge` en el núcleo): recto con el ángulo de CSS o circular. */
+export type SoftEdge = { kind: "linear"; angle: number; from: number; to: number } | { kind: "radial"; from: number; to: number };
+
+/** Anchura del borde de las transiciones suaves (fracción del recorrido). */
+export const SOFT_WIDTH = 0.3;
+
+/** Opacidad del borde suave en el punto (x, y) de un cuadro de `w`×`h` (como `SoftEdge::alpha`). */
+export function softAlpha(s: SoftEdge, x: number, y: number, w: number, h: number): number {
+  const ramp = (t: number) => (t <= s.from ? 1 : t >= s.to ? 0 : (s.to - t) / (s.to - s.from));
+  if (s.kind === "radial") return ramp(Math.hypot(x - w / 2, y - h / 2) / Math.max(1e-9, Math.hypot(w, h) / 2));
+  const r = (s.angle * Math.PI) / 180;
+  const len = Math.abs(w * Math.sin(r)) + Math.abs(h * Math.cos(r));
+  return ramp(((x - w / 2) * Math.sin(r) - (y - h / 2) * Math.cos(r)) / Math.max(1e-9, len) + 0.5);
+}
+
+/** Máscara CSS equivalente (degradado de opaco a transparente). */
+export function softMaskCss(s: SoftEdge): string {
+  const stops = `#000 ${s.from * 100}%, transparent ${s.to * 100}%`;
+  return s.kind === "radial" ? `radial-gradient(circle farthest-corner at 50% 50%, ${stops})` : `linear-gradient(${s.angle}deg, ${stops})`;
+}
+
+/** Contorno de una forma en unidades de alto, centrado (y hacia abajo), y su radio
+ *  mínimo; igual que `shape_outline` del núcleo. */
+export function shapeOutline(kind: "star" | "heart" | "hexagon" | "cross"): [Polygon, number] {
+  const PI = Math.PI;
+  switch (kind) {
+    case "star": {
+      const inner = 0.45;
+      const pts: Polygon = Array.from({ length: 10 }, (_, i) => {
+        const a = -PI / 2 + (PI * i) / 5;
+        const r = i % 2 === 0 ? 1 : inner;
+        return [Math.cos(a) * r, Math.sin(a) * r];
+      });
+      return [pts, inner];
+    }
+    case "heart": {
+      const n = 48;
+      const pts: Polygon = Array.from({ length: n }, (_, i) => {
+        const t = (2 * PI * i) / n;
+        const x = (16 * Math.sin(t) ** 3) / 17;
+        const y = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) / 17;
+        return [x, y - 0.2];
+      });
+      return [pts, 0.49];
+    }
+    case "hexagon":
+      return [Array.from({ length: 6 }, (_, i) => [Math.cos((PI * i) / 3), Math.sin((PI * i) / 3)] as [number, number]), Math.cos(PI / 6)];
+    default: {
+      const w = 0.19;
+      return [[[w, -1], [w, -w], [1, -w], [1, w], [w, w], [w, 1], [-w, 1], [-w, w], [-1, w], [-1, -w], [-w, -w], [-w, -1]], 0.2687];
+    }
+  }
+}
+
 export function transitionFrame(kind: TransitionKind, progress: number, aspect = 16 / 9): TransitionFrame {
   const p = clamp(progress, 0, 1);
   const f: TransitionFrame = {
@@ -545,11 +750,21 @@ export function transitionFrame(kind: TransitionKind, progress: number, aspect =
     inRect: [0, 0, 1, 1],
     inIris: null,
     inPolys: null,
+    inSoft: null,
     dip: null,
     flash: null,
+    outStretch: [1, 1],
+    inStretch: [1, 1],
+    outMotionBlur: [0, 0],
+    inMotionBlur: [0, 0],
+    outRgbSplit: 0,
+    inRgbSplit: 0,
+    glows: [],
   };
   const e = easeOut(p);
   const io = easeInOut(p);
+  const env = 1 - Math.abs(2 * p - 1);
+  const cut = p >= 0.5 ? 1 : 0;
   switch (kind) {
     case "dissolve":
       f.inOpacity = p;
@@ -690,6 +905,158 @@ export function transitionFrame(kind: TransitionKind, progress: number, aspect =
       f.inOpacity = smoothstep(0.45, 0.55, p);
       f.flash = [1, Math.max(0, 1 - Math.abs(2 * p - 1))];
       break;
+    case "swipeLeft":
+    case "swipeRight":
+    case "swipeUp":
+    case "swipeDown": {
+      const mb = 0.1 * 4 * p * (1 - p);
+      const [dir, blur]: [[number, number], [number, number]] =
+        kind === "swipeLeft" ? [[-1, 0], [mb, 0]] : kind === "swipeRight" ? [[1, 0], [mb, 0]] : kind === "swipeUp" ? [[0, -1], [0, mb]] : [[0, 1], [0, mb]];
+      f.outOffset = [dir[0] * io + 0, dir[1] * io + 0];
+      f.inOffset = [-dir[0] * (1 - io) + 0, -dir[1] * (1 - io) + 0];
+      f.outMotionBlur = blur;
+      f.inMotionBlur = [...blur];
+      break;
+    }
+    case "glitch": {
+      const off: [number, number] = [0.04 * env * jitter(p, 0), 0.015 * env * jitter(p, 2.3)];
+      const stretch: [number, number] = [1 + 0.06 * env * jitter(p, 5.1), 1];
+      f.outOffset = off;
+      f.inOffset = [...off];
+      f.outStretch = stretch;
+      f.inStretch = [...stretch];
+      f.outRgbSplit = 0.025 * env;
+      f.inRgbSplit = 0.025 * env;
+      f.outOpacity = 1 - cut;
+      f.inOpacity = cut;
+      break;
+    }
+    case "rgbSplit":
+      f.inOpacity = smoothstep(0.3, 0.7, p);
+      f.outRgbSplit = 0.03 * env;
+      f.inRgbSplit = 0.03 * env;
+      f.outScale = 1 + 0.06 * env;
+      f.inScale = 1 + 0.06 * env;
+      break;
+    case "shake": {
+      const off: [number, number] = [0.05 * env * jitter(p, 1), 0.035 * env * jitter(p, 3.7)];
+      const rot = 3 * env * jitter(p, 7.9);
+      f.outOffset = off;
+      f.inOffset = [...off];
+      f.outRotation = rot;
+      f.inRotation = rot;
+      f.outScale = 1 + 0.08 * env;
+      f.inScale = 1 + 0.08 * env;
+      f.outBlur = 0.006 * env;
+      f.inBlur = 0.006 * env;
+      f.inOpacity = smoothstep(0.45, 0.55, p);
+      break;
+    }
+    case "lightLeak": {
+      const a = 4 * p * (1 - p);
+      f.inOpacity = smoothstep(0.25, 0.75, p);
+      f.glows = [
+        { color: [1, 0.55, 0.2], alpha: 0.9 * a, cx: -0.2 + 1.4 * p, cy: 0.3, radius: 0.9 },
+        { color: [1, 0.85, 0.45], alpha: 0.8 * a, cx: 1.2 - 1.2 * p, cy: 0.75, radius: 0.7 },
+      ];
+      break;
+    }
+    case "filmBurn":
+      f.inOpacity = smoothstep(0.45, 0.55, p);
+      f.glows = [
+        { color: [1, 0.45, 0.1], alpha: Math.min(1, 2 * env), cx: 0.1, cy: 0.9, radius: 0.3 + 1.8 * env },
+        { color: [1, 0.95, 0.8], alpha: env * env, cx: 0.1, cy: 0.9, radius: 0.2 + 1.2 * env },
+      ];
+      break;
+    case "bounceUp":
+      f.inOffset = [0, 1 - easeOutBack(p)];
+      break;
+    case "bounceLeft":
+      f.inOffset = [1 - easeOutBack(p), 0];
+      break;
+    case "stretch":
+      f.outStretch = [1 + 2 * io, 1];
+      f.outOpacity = 1 - smoothstep(0.3, 0.6, p);
+      f.inStretch = [3 - 2 * io, 1];
+      f.inOpacity = smoothstep(0.35, 0.7, p);
+      f.outMotionBlur = [0.04 * env, 0];
+      f.inMotionBlur = [0.04 * env, 0];
+      break;
+    case "flipH":
+    case "flipV": {
+      const c = Math.abs(Math.cos(Math.PI * p));
+      const squash: [number, number] = kind === "flipH" ? [c, 1] : [1, c];
+      f.outStretch = squash;
+      f.inStretch = [...squash];
+      f.outScale = 1 - 0.15 * env;
+      f.inScale = 1 - 0.15 * env;
+      f.outOpacity = 1 - cut;
+      f.inOpacity = cut;
+      break;
+    }
+    case "zoomSpin":
+      f.outScale = 1 + 0.8 * io;
+      f.outRotation = 120 * io;
+      f.outBlur = 0.02 * env;
+      f.outOpacity = 1 - smoothstep(0.4, 0.6, p);
+      f.inScale = 1.8 - 0.8 * io;
+      f.inRotation = -120 * (1 - io) + 0;
+      f.inBlur = 0.02 * env;
+      f.inOpacity = smoothstep(0.4, 0.6, p);
+      break;
+    case "bars": {
+      const polys: Polygon[] = [];
+      for (let i = 0; i < BARS; i++) {
+        const t = easeInOut((p - i * 0.06) / 0.7);
+        if (t <= 0) continue;
+        const [x0, x1] = [i / BARS, (i + 1) / BARS];
+        const [y0, y1] = i % 2 === 0 ? [0, t] : [1 - t, 1];
+        polys.push([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]);
+      }
+      f.inPolys = polys;
+      break;
+    }
+    case "punchZoom":
+      f.outScale = 1 + 0.25 * smoothstep(0, 0.5, p);
+      f.inScale = 1.25 - 0.25 * Math.max(0, easeOut((p - 0.5) * 2)) * cut;
+      f.outBlur = 0.012 * env;
+      f.inBlur = 0.012 * env;
+      f.outOpacity = 1 - cut;
+      f.inOpacity = cut;
+      break;
+    case "softWipeRight":
+    case "softWipeLeft":
+    case "softWipeUp":
+    case "softWipeDown":
+    case "softWipeDiagonal":
+    case "softIris":
+      if (p < 1) {
+        // El centro del borde va de −w/2 a 1 + w/2: al empezar no se ve nada y al acabar lo cubre todo.
+        const w = SOFT_WIDTH;
+        const e = -w / 2 + io * (1 + w);
+        const [from, to] = [e - w / 2, e + w / 2];
+        const angle = ({ softWipeRight: 90, softWipeLeft: 270, softWipeUp: 0, softWipeDown: 180, softWipeDiagonal: 135, softIris: 0 } as const)[kind];
+        f.inSoft = kind === "softIris" ? { kind: "radial", from, to } : { kind: "linear", angle, from, to };
+      }
+      break;
+    case "star":
+    case "heart":
+    case "hexagon":
+    case "cross":
+      if (p < 1) {
+        const [outline, minR] = shapeOutline(kind);
+        const a = Math.max(0.01, aspect);
+        // Al final, el borde más cercano pasa por las esquinas del cuadro.
+        const cover = (Math.sqrt(a * a + 1) / 2 / minR) * 1.02;
+        const scale = cover * io;
+        // La estrella y el hexágono giran un poco mientras crecen.
+        const turn = ({ star: -72, hexagon: 60, cross: 45, heart: 0 } as const)[kind] * (1 - io);
+        const s = Math.sin((turn * Math.PI) / 180);
+        const c = Math.cos((turn * Math.PI) / 180);
+        const poly: Polygon = outline.map(([x, y]) => [0.5 + ((x * c - y * s) * scale) / a, 0.5 + (x * s + y * c) * scale]);
+        f.inPolys = p > 0 ? [poly] : [];
+      }
+      break;
   }
   return f;
 }
@@ -729,8 +1096,19 @@ export const TRANSITIONS: Array<{ kind: TransitionKind; label: string; group: st
   { kind: "clockWipe", label: "Reloj", group: "Cortinillas" },
   { kind: "blindsH", label: "Persianas horizontales", group: "Cortinillas" },
   { kind: "blindsV", label: "Persianas verticales", group: "Cortinillas" },
+  { kind: "bars", label: "Barras", group: "Cortinillas" },
+  { kind: "softWipeRight", label: "Cortinilla suave a la derecha", group: "Cortinillas" },
+  { kind: "softWipeLeft", label: "Cortinilla suave a la izquierda", group: "Cortinillas" },
+  { kind: "softWipeUp", label: "Cortinilla suave hacia arriba", group: "Cortinillas" },
+  { kind: "softWipeDown", label: "Cortinilla suave hacia abajo", group: "Cortinillas" },
+  { kind: "softWipeDiagonal", label: "Cortinilla suave diagonal", group: "Cortinillas" },
   { kind: "iris", label: "Iris", group: "Formas" },
   { kind: "diamond", label: "Rombo", group: "Formas" },
+  { kind: "star", label: "Estrella", group: "Formas" },
+  { kind: "heart", label: "Corazón", group: "Formas" },
+  { kind: "hexagon", label: "Hexágono", group: "Formas" },
+  { kind: "cross", label: "Cruz", group: "Formas" },
+  { kind: "softIris", label: "Iris suave", group: "Formas" },
   { kind: "boxIn", label: "Caja", group: "Formas" },
   { kind: "doorsOpenH", label: "Abrir en horizontal", group: "Formas" },
   { kind: "doorsOpenV", label: "Abrir en vertical", group: "Formas" },
@@ -748,7 +1126,26 @@ export const TRANSITIONS: Array<{ kind: TransitionKind; label: string; group: st
   { kind: "zoomOut", label: "Alejar", group: "Zoom y giro" },
   { kind: "crossZoom", label: "Zoom cruzado", group: "Zoom y giro" },
   { kind: "spin", label: "Giro", group: "Zoom y giro" },
+  { kind: "zoomSpin", label: "Zoom con giro", group: "Zoom y giro" },
+  { kind: "punchZoom", label: "Zoom de impacto", group: "Zoom y giro" },
+  { kind: "swipeLeft", label: "Barrido a la izquierda", group: "Dinámicas" },
+  { kind: "swipeRight", label: "Barrido a la derecha", group: "Dinámicas" },
+  { kind: "swipeUp", label: "Barrido hacia arriba", group: "Dinámicas" },
+  { kind: "swipeDown", label: "Barrido hacia abajo", group: "Dinámicas" },
+  { kind: "bounceUp", label: "Rebote desde abajo", group: "Dinámicas" },
+  { kind: "bounceLeft", label: "Rebote lateral", group: "Dinámicas" },
+  { kind: "stretch", label: "Estirar", group: "Dinámicas" },
+  { kind: "flipH", label: "Voltear", group: "Dinámicas" },
+  { kind: "flipV", label: "Voltear en vertical", group: "Dinámicas" },
+  { kind: "glitch", label: "Fallo digital", group: "Efectos" },
+  { kind: "rgbSplit", label: "Aberración cromática", group: "Efectos" },
+  { kind: "shake", label: "Sacudida", group: "Efectos" },
+  { kind: "lightLeak", label: "Fuga de luz", group: "Efectos" },
+  { kind: "filmBurn", label: "Quemado de película", group: "Efectos" },
 ];
+
+/** Orden de los grupos en los catálogos: primero las dinámicas, como en los editores de móvil. */
+export const TRANSITION_GROUPS = ["Dinámicas", "Efectos", "Zoom y giro", "Fundidos", "Movimiento", "Cortinillas", "Formas"];
 
 export const transitionLabel = (k: TransitionKind) => TRANSITIONS.find((t) => t.kind === k)?.label ?? k;
 
@@ -761,6 +1158,17 @@ export const ANIMATIONS: Array<{ kind: AnimKind; label: string }> = [
   { kind: "slideDown", label: "Deslizar desde abajo" },
   { kind: "zoom", label: "Zoom" },
   { kind: "kenBurns", label: "Acercamiento lento (Ken Burns)" },
+  { kind: "rotate", label: "Girar" },
+  { kind: "bounce", label: "Rebote" },
+  { kind: "blurIn", label: "Desenfocar" },
+  { kind: "swing", label: "Balanceo" },
+  { kind: "drop", label: "Caída" },
+  { kind: "swipeIn", label: "Deslizar con desenfoque" },
+  { kind: "stretchIn", label: "Estirar" },
+  { kind: "flip", label: "Voltear" },
+  { kind: "spiral", label: "Remolino" },
+  { kind: "shake", label: "Temblor" },
+  { kind: "glitch", label: "Fallo digital" },
 ];
 
 /** Filtros: combinaciones de ajustes de color con nombre (se pueden retocar después). */
@@ -866,3 +1274,72 @@ export const TITLE_PRESETS: Array<{ id: string; label: string; text: Partial<Tex
     look: { animIn: { kind: "slideDown", frames: 20 } },
   },
 ];
+
+// --- Efectos de vídeo (igual que `ClipEffect::apply` en style.rs) ---
+
+/** Catálogo de efectos de vídeo continuos, en el orden en que se ofrecen. */
+export const CLIP_EFFECTS: { kind: EffectKind; label: string; hint: string }[] = [
+  { kind: "shake", label: "Temblor", hint: "Cámara en mano nerviosa" },
+  { kind: "glitch", label: "Fallo digital", hint: "Ráfagas de saltos y colores separados" },
+  { kind: "rgbPulse", label: "Aberración", hint: "Colores que se separan y se juntan" },
+  { kind: "zoomPulse", label: "Pulso de zoom", hint: "Golpes de zoom a ritmo (120 por minuto)" },
+  { kind: "heartbeat", label: "Latido", hint: "Un latido doble que se repite" },
+  { kind: "blurPulse", label: "Desenfoque pulsante", hint: "Se desenfoca y se enfoca" },
+  { kind: "flicker", label: "Parpadeo", hint: "Como una luz que falla" },
+  { kind: "float", label: "Flotar", hint: "Sube, baja y se inclina suavemente" },
+  { kind: "swing", label: "Balanceo", hint: "Se balancea a un lado y a otro" },
+];
+
+/** Suma un efecto al estado animado en el segundo `t` desde el inicio del clip. */
+export function applyEffect(st: AnimatedState, e: ClipEffect, t: number): void {
+  const TAU = 2 * Math.PI;
+  const i = clamp(e.intensity, 0, 1);
+  t *= clamp(e.speed, 0.1, 8);
+  const fract = (v: number) => v - Math.floor(v);
+  switch (e.kind) {
+    case "shake": {
+      const k = Math.floor(t * 12);
+      st.dx += 0.02 * i * jitter(k, 1);
+      st.dy += 0.02 * i * jitter(k, 2);
+      st.rotation += 1.5 * i * jitter(k, 3);
+      st.scale *= 1 + 0.04 * i;
+      break;
+    }
+    case "glitch":
+      if (fract(t * 1.5) < 0.18) {
+        const k = jitter(Math.floor(t * 24), 4);
+        st.dx += 0.03 * i * k;
+        st.rgbSplit += 0.006 * i + 0.02 * i * Math.abs(k);
+        st.stretch = [st.stretch[0] * (1 + 0.04 * i * k), st.stretch[1]];
+      }
+      break;
+    case "rgbPulse":
+      st.rgbSplit += 0.012 * i * (0.5 + 0.5 * Math.sin(TAU * 1.2 * t));
+      break;
+    case "zoomPulse":
+      st.scale *= 1 + 0.08 * i * Math.exp(-8 * fract(t * 2));
+      break;
+    case "heartbeat": {
+      const p = fract(t * 1.2);
+      const bump = (c: number) => Math.exp(-(((p - c) / 0.05) ** 2));
+      st.scale *= 1 + 0.06 * i * (bump(0.1) + 0.6 * bump(0.3));
+      break;
+    }
+    case "blurPulse":
+      st.blur = Math.hypot(st.blur, 0.01 * i * (0.5 - 0.5 * Math.cos(TAU * 0.8 * t)));
+      break;
+    case "flicker":
+      st.opacity *= 1 - 0.5 * i * Math.max(0, jitter(Math.floor(t * 15), 5));
+      break;
+    case "float":
+      st.dy += 0.015 * i * Math.sin(TAU * 0.4 * t);
+      st.rotation += i * Math.sin(TAU * 0.27 * t);
+      break;
+    case "swing":
+      st.rotation += 4 * i * Math.sin(TAU * 0.5 * t);
+      break;
+  }
+}
+
+/** `true` si el efecto desenfoca o separa colores. */
+export const effectProcessesImage = (k: EffectKind) => k === "glitch" || k === "rgbPulse" || k === "blurPulse";

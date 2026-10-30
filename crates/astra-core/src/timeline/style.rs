@@ -73,11 +73,54 @@ pub struct ColorAdjust {
     pub blur: f64,
     /// Viñeta: oscurecimiento de los bordes, 0–1.
     pub vignette: f64,
+    /// Ruedas de color (sombras, medios tonos y luces), después de los ajustes.
+    #[serde(skip_serializing_if = "ColorWheels::is_neutral")]
+    pub wheels: ColorWheels,
 }
 
 impl Default for ColorAdjust {
     fn default() -> Self {
-        Self { brightness: 1.0, contrast: 1.0, saturation: 1.0, temperature: 0.0, tint: 0.0, hue: 0.0, sepia: 0.0, blur: 0.0, vignette: 0.0 }
+        Self { brightness: 1.0, contrast: 1.0, saturation: 1.0, temperature: 0.0, tint: 0.0, hue: 0.0, sepia: 0.0, blur: 0.0, vignette: 0.0, wheels: ColorWheels::default() }
+    }
+}
+
+/// Ruedas de color por canal (R, G, B), como las de los programas de etalonaje:
+/// `salida = (ganancia · (entrada + elevación · (1 − entrada)))^(1 / gamma)`.
+/// La elevación aclara u oscurece sobre todo las sombras, la gamma los medios tonos y
+/// la ganancia las luces. Es una recta y una potencia por canal, lo mismo que dos
+/// `feComponentTransfer` (lineal y gamma) en la vista previa.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ColorWheels {
+    pub lift: [f64; 3],
+    pub gamma: [f64; 3],
+    pub gain: [f64; 3],
+}
+
+impl Default for ColorWheels {
+    fn default() -> Self {
+        Self { lift: [0.0; 3], gamma: [1.0; 3], gain: [1.0; 3] }
+    }
+}
+
+impl ColorWheels {
+    pub fn is_neutral(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Pendiente, ordenada y exponente del canal `c` (0 = R, 1 = G, 2 = B).
+    pub fn transfer(&self, c: usize) -> (f64, f64, f64) {
+        let lift = self.lift[c].clamp(-1.0, 1.0);
+        let gain = self.gain[c].clamp(0.0, 4.0);
+        let gamma = self.gamma[c].clamp(0.2, 5.0);
+        (gain * (1.0 - lift), gain * lift, 1.0 / gamma)
+    }
+
+    /// Valor de salida (0–1) del canal `c` para una entrada en 0–1, con los recortes a
+    /// 0–1 que hace el navegador entre un paso del filtro y el siguiente.
+    pub fn apply(&self, c: usize, v: f64) -> f64 {
+        let (slope, intercept, exponent) = self.transfer(c);
+        (slope * v + intercept).clamp(0.0, 1.0).powf(exponent)
     }
 }
 
@@ -115,7 +158,8 @@ impl ColorAdjust {
         *self == Self::default()
     }
 
-    /// `true` si hay que tocar los colores (sin contar desenfoque y viñeta).
+    /// `true` si hay que tocar los colores con la matriz (sin contar desenfoque, viñeta
+    /// ni ruedas de color).
     pub fn has_color(&self) -> bool {
         let n = Self::default();
         self.brightness != n.brightness
@@ -308,6 +352,35 @@ pub enum AnimKind {
     Zoom,
     /// Acercamiento lento durante todo el clip (efecto Ken Burns).
     KenBurns,
+    /// Gira media vuelta mientras crece y aparece.
+    Rotate,
+    /// Crece desde pequeño pasándose un poco y vuelve (rebote).
+    Bounce,
+    /// Aparece desde desenfocado.
+    BlurIn,
+    /// Se balancea como un péndulo hasta quedarse quieto.
+    Swing,
+    /// Cae desde arriba y rebota al llegar.
+    Drop,
+    /// Entra desde la izquierda con desenfoque de movimiento.
+    SwipeIn,
+    /// Llega estirado en horizontal y recupera su forma.
+    StretchIn,
+    /// Se despliega como una tarjeta que se voltea.
+    Flip,
+    /// Remolino: una vuelta entera mientras crece desde el centro.
+    Spiral,
+    /// Tiembla hasta quedarse quieto.
+    Shake,
+    /// Fallo digital: separación de colores y saltos que se calman.
+    Glitch,
+}
+
+impl AnimKind {
+    /// La animación procesa la imagen en cada fotograma (desenfoques o separación de colores).
+    pub fn processes_image(self) -> bool {
+        matches!(self, AnimKind::BlurIn | AnimKind::SwipeIn | AnimKind::Glitch)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
@@ -325,6 +398,34 @@ pub struct AnimatedState {
     pub dx: f64,
     pub dy: f64,
     pub scale: f64,
+    /// Giro añadido, en grados.
+    pub rotation: f64,
+    /// Desenfoque añadido, en fracción de la altura del cuadro.
+    pub blur: f64,
+    /// Desenfoque de movimiento en horizontal y en vertical.
+    pub motion_blur: (f64, f64),
+    /// Escala añadida en horizontal y en vertical.
+    pub stretch: (f64, f64),
+    /// Separación de colores, en fracción del ancho del cuadro.
+    pub rgb_split: f64,
+}
+
+/// Caída con botes al llegar («bounce out»).
+fn ease_out_bounce(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    let (n1, d1) = (7.5625, 2.75);
+    if t < 1.0 / d1 {
+        n1 * t * t
+    } else if t < 2.0 / d1 {
+        let t = t - 1.5 / d1;
+        n1 * t * t + 0.75
+    } else if t < 2.5 / d1 {
+        let t = t - 2.25 / d1;
+        n1 * t * t + 0.9375
+    } else {
+        let t = t - 2.625 / d1;
+        n1 * t * t + 0.984375
+    }
 }
 
 /// Curva suave de 0 a 1 (`ease-out` cúbica).
@@ -336,7 +437,7 @@ fn ease_out(t: f64) -> f64 {
 /// Opacidad y movimiento de las animaciones y fundidos de un clip.
 /// `local` es el fotograma dentro del clip (0 = primero) y `duration` su duración.
 pub fn animate(local: f64, duration: f64, fade_in: i64, fade_out: i64, anim_in: Animation, anim_out: Animation) -> AnimatedState {
-    let mut st = AnimatedState { opacity: 1.0, dx: 0.0, dy: 0.0, scale: 1.0 };
+    let mut st = AnimatedState { opacity: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, rotation: 0.0, blur: 0.0, motion_blur: (0.0, 0.0), stretch: (1.0, 1.0), rgb_split: 0.0 };
     let pos = local + 0.5; // centro del fotograma
     if fade_in > 0 && pos < fade_in as f64 {
         st.opacity *= (pos / fade_in as f64).clamp(0.0, 1.0);
@@ -357,6 +458,53 @@ pub fn animate(local: f64, duration: f64, fade_in: i64, fade_out: i64, anim_in: 
             AnimKind::Zoom => {
                 st.scale *= 0.6 + 0.4 * e;
                 st.opacity *= e;
+            }
+            AnimKind::Rotate => {
+                st.rotation -= 180.0 * (1.0 - e);
+                st.scale *= 0.5 + 0.5 * e;
+                st.opacity *= e;
+            }
+            AnimKind::Bounce => {
+                st.scale *= 0.3 + 0.7 * ease_out_back(p);
+                st.opacity *= (3.0 * p).min(1.0);
+            }
+            AnimKind::BlurIn => {
+                st.blur = st.blur.hypot(0.04 * (1.0 - e));
+                st.opacity *= e;
+            }
+            AnimKind::Swing => {
+                st.rotation += 20.0 * (1.0 - p).powi(2) * (3.0 * std::f64::consts::PI * p).cos();
+                st.opacity *= (3.0 * p).min(1.0);
+            }
+            AnimKind::Drop => st.dy -= 1.0 - ease_out_bounce(p),
+            AnimKind::SwipeIn => {
+                st.dx -= 1.0 - e;
+                st.motion_blur.0 = st.motion_blur.0.hypot(0.08 * (1.0 - e));
+            }
+            AnimKind::StretchIn => {
+                st.stretch.0 *= 1.0 + 1.5 * (1.0 - e);
+                st.opacity *= e;
+            }
+            AnimKind::Flip => {
+                st.stretch.0 *= (std::f64::consts::FRAC_PI_2 * p.clamp(0.0, 1.0)).sin();
+                st.opacity *= (4.0 * p).min(1.0);
+            }
+            AnimKind::Spiral => {
+                st.rotation -= 360.0 * (1.0 - e);
+                st.scale *= e.max(0.01);
+                st.opacity *= e;
+            }
+            AnimKind::Shake => {
+                let q = (1.0 - p).clamp(0.0, 1.0);
+                st.dx += 0.04 * q * jitter(p, 1.0);
+                st.dy += 0.03 * q * jitter(p, 3.7);
+                st.opacity *= (3.0 * p).min(1.0);
+            }
+            AnimKind::Glitch => {
+                let q = (1.0 - p).clamp(0.0, 1.0);
+                st.dx += 0.03 * q * jitter(p, 0.0);
+                st.rgb_split += 0.03 * q;
+                st.opacity *= (4.0 * p).min(1.0);
             }
         }
     };
@@ -430,11 +578,53 @@ pub enum TransitionKind {
     WipeDiagonal,
     /// Destello blanco en el corte.
     Flash,
+    /// Barrido empujando con desenfoque de movimiento en la dirección del barrido.
+    SwipeLeft,
+    SwipeRight,
+    SwipeUp,
+    SwipeDown,
+    /// Fallo digital: sacudidas, separación de colores y corte en el centro.
+    Glitch,
+    /// Fundido con separación de los canales de color (aberración cromática).
+    RgbSplit,
+    /// Sacudida de cámara que crece hasta el corte y se calma después.
+    Shake,
+    /// Fuga de luz: manchas de luz cálida que cruzan el cuadro mientras se funde.
+    LightLeak,
+    /// Quemado de película: una luz naranja que lo cubre todo desde una esquina.
+    FilmBurn,
+    /// El entrante llega desde abajo o desde la derecha con un pequeño rebote.
+    BounceUp,
+    BounceLeft,
+    /// El saliente se estira hacia los lados y el entrante vuelve a su forma.
+    Stretch,
+    /// Volteo como una tarjeta, en horizontal o en vertical.
+    FlipH,
+    FlipV,
+    /// Zoom con giro y desenfoque.
+    ZoomSpin,
+    /// Barras verticales que entran alternando desde arriba y desde abajo.
+    Bars,
+    /// Zoom de impacto en el corte.
+    PunchZoom,
+    /// Formas que crecen desde el centro (sin deformarse con el formato del cuadro).
+    Star,
+    Heart,
+    Hexagon,
+    Cross,
+    /// Cortinillas con el borde difuminado.
+    SoftWipeRight,
+    SoftWipeLeft,
+    SoftWipeUp,
+    SoftWipeDown,
+    SoftWipeDiagonal,
+    /// Iris con el borde difuminado.
+    SoftIris,
 }
 
 impl TransitionKind {
     /// Todas las transiciones (para pruebas y catálogos).
-    pub const ALL: [TransitionKind; 32] = [
+    pub const ALL: [TransitionKind; 59] = [
         Self::Dissolve,
         Self::DipToBlack,
         Self::DipToWhite,
@@ -467,6 +657,33 @@ impl TransitionKind {
         Self::BoxIn,
         Self::WipeDiagonal,
         Self::Flash,
+        Self::SwipeLeft,
+        Self::SwipeRight,
+        Self::SwipeUp,
+        Self::SwipeDown,
+        Self::Glitch,
+        Self::RgbSplit,
+        Self::Shake,
+        Self::LightLeak,
+        Self::FilmBurn,
+        Self::BounceUp,
+        Self::BounceLeft,
+        Self::Stretch,
+        Self::FlipH,
+        Self::FlipV,
+        Self::ZoomSpin,
+        Self::Bars,
+        Self::PunchZoom,
+        Self::Star,
+        Self::Heart,
+        Self::Hexagon,
+        Self::Cross,
+        Self::SoftWipeRight,
+        Self::SoftWipeLeft,
+        Self::SoftWipeUp,
+        Self::SoftWipeDown,
+        Self::SoftWipeDiagonal,
+        Self::SoftIris,
     ];
 }
 
@@ -517,11 +734,84 @@ pub struct TransitionFrame {
     pub in_iris: Option<f64>,
     /// Parte visible del clip entrante como unión de polígonos (`Some(vec![])` = nada).
     pub in_polys: Option<Vec<Polygon>>,
+    /// Borde suave del clip entrante (cortinillas e iris con degradado).
+    pub in_soft: Option<SoftEdge>,
     /// Color de fondo intermedio sobre el saliente (fundidos a negro o blanco): (color 0–1, opacidad).
     pub dip: Option<(f64, f64)>,
     /// Destello sobre el entrante: (color 0–1, opacidad).
     pub flash: Option<(f64, f64)>,
+    /// Escala añadida en horizontal y en vertical (estirar, aplastar, voltear).
+    pub out_stretch: (f64, f64),
+    pub in_stretch: (f64, f64),
+    /// Desenfoque de movimiento (solo en horizontal y en vertical), en fracción de la altura.
+    pub out_motion_blur: (f64, f64),
+    pub in_motion_blur: (f64, f64),
+    /// Separación de los canales de color: el rojo se desplaza a la izquierda y el
+    /// azul a la derecha, en fracción del ancho del cuadro.
+    pub out_rgb_split: f64,
+    pub in_rgb_split: f64,
+    /// Luces que se suman encima (fusión «trama»), sobre el entrante.
+    pub glows: Vec<Glow>,
 }
+
+/// Mancha de luz redonda que se desvanece hacia fuera (como un `radial-gradient`
+/// de CSS de un color a transparente), fusionada en modo trama.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Glow {
+    /// Color (0–1).
+    pub color: (f64, f64, f64),
+    /// Opacidad en el centro (0–1).
+    pub alpha: f64,
+    /// Centro, en fracciones del cuadro.
+    pub cx: f64,
+    pub cy: f64,
+    /// Radio, en fracción de la altura del cuadro.
+    pub radius: f64,
+}
+
+impl Glow {
+    /// Opacidad a una distancia `d` del centro (en las mismas unidades que el radio).
+    pub fn alpha_at(&self, d: f64) -> f64 {
+        if self.radius <= 0.0 {
+            return 0.0;
+        }
+        (self.alpha * (1.0 - d / self.radius)).clamp(0.0, 1.0)
+    }
+}
+
+impl TransitionFrame {
+    /// Algún lado necesita procesar la imagen (desenfoques o separación de colores).
+    pub fn processes_image(&self) -> bool {
+        self.out_blur > 0.0
+            || self.in_blur > 0.0
+            || self.out_motion_blur != (0.0, 0.0)
+            || self.in_motion_blur != (0.0, 0.0)
+            || self.out_rgb_split != 0.0
+            || self.in_rgb_split != 0.0
+    }
+}
+
+/// Rebote al llegar («back out»): se pasa un poco y vuelve.
+fn ease_out_back(t: f64) -> f64 {
+    // Extremos exactos (la fórmula deja restos de coma flotante).
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let c1 = 1.70158;
+    let c3 = c1 + 1.0;
+    1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
+}
+
+/// Temblor determinista (el mismo en la vista previa y en la exportación), entre −1 y 1.
+fn jitter(p: f64, seed: f64) -> f64 {
+    ((p * 97.0 + seed).sin() * (p * 41.0 + seed * 1.7).cos()).clamp(-1.0, 1.0)
+}
+
+/// Número de barras de la transición «Barras».
+pub const BARS: usize = 6;
 
 /// Curva suave de entrada y salida (cúbica).
 fn ease_in_out(t: f64) -> f64 {
@@ -542,6 +832,83 @@ fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
 /// Número de bandas de las persianas.
 pub const BLINDS: usize = 8;
 
+/// Borde suave: la opacidad del clip entrante baja en rampa a lo largo de un degradado
+/// (lo mismo que una máscara CSS `linear-gradient` o `radial-gradient` en la vista previa).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SoftEdge {
+    /// Degradado recto con el ángulo de CSS (0° hacia arriba, en el sentido del reloj):
+    /// opaco hasta `from` y transparente desde `to`, en fracciones de la línea del
+    /// degradado (que va de una esquina a la opuesta, como en CSS).
+    Linear { angle: f64, from: f64, to: f64 },
+    /// Círculo desde el centro, en fracciones de la media diagonal del cuadro.
+    Radial { from: f64, to: f64 },
+}
+
+impl SoftEdge {
+    /// Opacidad en el punto (x, y) de un cuadro de `w`×`h` (las mismas unidades).
+    pub fn alpha(&self, x: f64, y: f64, w: f64, h: f64) -> f64 {
+        let ramp = |t: f64, from: f64, to: f64| {
+            if t <= from {
+                1.0
+            } else if t >= to {
+                0.0
+            } else {
+                (to - t) / (to - from)
+            }
+        };
+        match *self {
+            SoftEdge::Linear { angle, from, to } => {
+                let (s, c) = angle.to_radians().sin_cos();
+                let len = (w * s).abs() + (h * c).abs();
+                let t = ((x - w / 2.0) * s - (y - h / 2.0) * c) / len.max(1e-9) + 0.5;
+                ramp(t, from, to)
+            }
+            SoftEdge::Radial { from, to } => ramp((x - w / 2.0).hypot(y - h / 2.0) / (w.hypot(h) / 2.0).max(1e-9), from, to),
+        }
+    }
+}
+
+/// Anchura del borde de las transiciones suaves (fracción del recorrido).
+pub const SOFT_WIDTH: f64 = 0.3;
+
+/// Contorno de una forma en unidades de alto, centrado en el origen (y hacia abajo), y
+/// su radio mínimo (la distancia del centro al borde más cercano), para saber cuánto
+/// tiene que crecer hasta cubrir el cuadro.
+pub fn shape_outline(kind: TransitionKind) -> (Vec<(f64, f64)>, f64) {
+    use std::f64::consts::PI;
+    match kind {
+        TransitionKind::Star => {
+            let inner = 0.45;
+            let pts = (0..10)
+                .map(|i| {
+                    let a = -PI / 2.0 + PI * i as f64 / 5.0;
+                    let r = if i % 2 == 0 { 1.0 } else { inner };
+                    (a.cos() * r, a.sin() * r)
+                })
+                .collect();
+            (pts, inner)
+        }
+        TransitionKind::Heart => {
+            let n = 48;
+            let pts = (0..n)
+                .map(|i| {
+                    let t = 2.0 * PI * i as f64 / n as f64;
+                    let x = 16.0 * t.sin().powi(3) / 17.0;
+                    let y = -(13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos()) / 17.0;
+                    (x, y - 0.2)
+                })
+                .collect();
+            (pts, 0.49)
+        }
+        TransitionKind::Hexagon => ((0..6).map(|i| ((PI * i as f64 / 3.0).cos(), (PI * i as f64 / 3.0).sin())).collect(), (PI / 6.0).cos()),
+        _ => {
+            let w = 0.19;
+            let pts = vec![(w, -1.0), (w, -w), (1.0, -w), (1.0, w), (w, w), (w, 1.0), (-w, 1.0), (-w, w), (-1.0, w), (-1.0, -w), (-w, -w), (-w, -1.0)];
+            (pts, 0.2687)
+        }
+    }
+}
+
 /// Fotograma de una transición. `aspect` es ancho / alto del cuadro (algunas
 /// formas, como el reloj, giran en píxeles y no en fracciones).
 pub fn transition_frame(kind: TransitionKind, p: f64, aspect: f64) -> TransitionFrame {
@@ -561,10 +928,22 @@ pub fn transition_frame(kind: TransitionKind, p: f64, aspect: f64) -> Transition
         in_rect: (0.0, 0.0, 1.0, 1.0),
         in_iris: None,
         in_polys: None,
+        in_soft: None,
         dip: None,
         flash: None,
+        out_stretch: (1.0, 1.0),
+        in_stretch: (1.0, 1.0),
+        out_motion_blur: (0.0, 0.0),
+        in_motion_blur: (0.0, 0.0),
+        out_rgb_split: 0.0,
+        in_rgb_split: 0.0,
+        glows: Vec::new(),
     };
     let e = ease_out(p);
+    // Sube hasta el centro de la transición y baja después (0 en los extremos).
+    let env = 1.0 - (2.0 * p - 1.0).abs();
+    // Corte seco en el centro.
+    let cut = if p >= 0.5 { 1.0 } else { 0.0 };
     let io = ease_in_out(p);
     match kind {
         TransitionKind::Dissolve => f.in_opacity = p,
@@ -682,6 +1061,170 @@ pub fn transition_frame(kind: TransitionKind, p: f64, aspect: f64) -> Transition
             f.in_opacity = smoothstep(0.45, 0.55, p);
             f.flash = Some((1.0, (1.0 - (2.0 * p - 1.0).abs()).max(0.0)));
         }
+        TransitionKind::SwipeLeft | TransitionKind::SwipeRight | TransitionKind::SwipeUp | TransitionKind::SwipeDown => {
+            let mb = 0.1 * 4.0 * p * (1.0 - p);
+            let (dir, blur) = match kind {
+                TransitionKind::SwipeLeft => ((-1.0, 0.0), (mb, 0.0)),
+                TransitionKind::SwipeRight => ((1.0, 0.0), (mb, 0.0)),
+                TransitionKind::SwipeUp => ((0.0, -1.0), (0.0, mb)),
+                _ => ((0.0, 1.0), (0.0, mb)),
+            };
+            f.out_offset = (dir.0 * io, dir.1 * io);
+            f.in_offset = (-dir.0 * (1.0 - io), -dir.1 * (1.0 - io));
+            f.out_motion_blur = blur;
+            f.in_motion_blur = blur;
+        }
+        TransitionKind::Glitch => {
+            let (jx, jy, js) = (jitter(p, 0.0), jitter(p, 2.3), jitter(p, 5.1));
+            let off = (0.04 * env * jx, 0.015 * env * jy);
+            let stretch = (1.0 + 0.06 * env * js, 1.0);
+            f.out_offset = off;
+            f.in_offset = off;
+            f.out_stretch = stretch;
+            f.in_stretch = stretch;
+            f.out_rgb_split = 0.025 * env;
+            f.in_rgb_split = 0.025 * env;
+            f.out_opacity = 1.0 - cut;
+            f.in_opacity = cut;
+        }
+        TransitionKind::RgbSplit => {
+            f.in_opacity = smoothstep(0.3, 0.7, p);
+            f.out_rgb_split = 0.03 * env;
+            f.in_rgb_split = 0.03 * env;
+            f.out_scale = 1.0 + 0.06 * env;
+            f.in_scale = 1.0 + 0.06 * env;
+        }
+        TransitionKind::Shake => {
+            let off = (0.05 * env * jitter(p, 1.0), 0.035 * env * jitter(p, 3.7));
+            let rot = 3.0 * env * jitter(p, 7.9);
+            f.out_offset = off;
+            f.in_offset = off;
+            f.out_rotation = rot;
+            f.in_rotation = rot;
+            f.out_scale = 1.0 + 0.08 * env;
+            f.in_scale = 1.0 + 0.08 * env;
+            f.out_blur = 0.006 * env;
+            f.in_blur = 0.006 * env;
+            f.in_opacity = smoothstep(0.45, 0.55, p);
+        }
+        TransitionKind::LightLeak => {
+            // Parábola en vez de seno: exactamente cero en los dos extremos.
+            let a = 4.0 * p * (1.0 - p);
+            f.in_opacity = smoothstep(0.25, 0.75, p);
+            f.glows = vec![
+                Glow { color: (1.0, 0.55, 0.2), alpha: 0.9 * a, cx: -0.2 + 1.4 * p, cy: 0.3, radius: 0.9 },
+                Glow { color: (1.0, 0.85, 0.45), alpha: 0.8 * a, cx: 1.2 - 1.2 * p, cy: 0.75, radius: 0.7 },
+            ];
+        }
+        TransitionKind::FilmBurn => {
+            f.in_opacity = smoothstep(0.45, 0.55, p);
+            f.glows = vec![
+                Glow { color: (1.0, 0.45, 0.1), alpha: (2.0 * env).min(1.0), cx: 0.1, cy: 0.9, radius: 0.3 + 1.8 * env },
+                Glow { color: (1.0, 0.95, 0.8), alpha: env * env, cx: 0.1, cy: 0.9, radius: 0.2 + 1.2 * env },
+            ];
+        }
+        TransitionKind::BounceUp => f.in_offset = (0.0, 1.0 - ease_out_back(p)),
+        TransitionKind::BounceLeft => f.in_offset = (1.0 - ease_out_back(p), 0.0),
+        TransitionKind::Stretch => {
+            f.out_stretch = (1.0 + 2.0 * io, 1.0);
+            f.out_opacity = 1.0 - smoothstep(0.3, 0.6, p);
+            f.in_stretch = (3.0 - 2.0 * io, 1.0);
+            f.in_opacity = smoothstep(0.35, 0.7, p);
+            f.out_motion_blur = (0.04 * env, 0.0);
+            f.in_motion_blur = (0.04 * env, 0.0);
+        }
+        TransitionKind::FlipH | TransitionKind::FlipV => {
+            // Media vuelta: el saliente se pliega hasta el centro y el entrante se despliega.
+            let c = (PI * p).cos().abs();
+            let squash = if kind == TransitionKind::FlipH { (c, 1.0) } else { (1.0, c) };
+            f.out_stretch = squash;
+            f.in_stretch = squash;
+            f.out_scale = 1.0 - 0.15 * env;
+            f.in_scale = 1.0 - 0.15 * env;
+            f.out_opacity = 1.0 - cut;
+            f.in_opacity = cut;
+        }
+        TransitionKind::ZoomSpin => {
+            f.out_scale = 1.0 + 0.8 * io;
+            f.out_rotation = 120.0 * io;
+            f.out_blur = 0.02 * env;
+            f.out_opacity = 1.0 - smoothstep(0.4, 0.6, p);
+            f.in_scale = 1.8 - 0.8 * io;
+            f.in_rotation = -120.0 * (1.0 - io);
+            f.in_blur = 0.02 * env;
+            f.in_opacity = smoothstep(0.4, 0.6, p);
+        }
+        TransitionKind::Bars => {
+            let n = BARS as f64;
+            f.in_polys = Some(
+                (0..BARS)
+                    .filter_map(|i| {
+                        // Cada barra empieza un poco después que la anterior.
+                        let t = ease_in_out((p - i as f64 * 0.06) / 0.7);
+                        if t <= 0.0 {
+                            return None;
+                        }
+                        let (x0, x1) = (i as f64 / n, (i + 1) as f64 / n);
+                        let (y0, y1) = if i % 2 == 0 { (0.0, t) } else { (1.0 - t, 1.0) };
+                        Some(vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+                    })
+                    .collect(),
+            );
+        }
+        TransitionKind::PunchZoom => {
+            f.out_scale = 1.0 + 0.25 * smoothstep(0.0, 0.5, p);
+            f.in_scale = 1.25 - 0.25 * ease_out((p - 0.5) * 2.0).max(0.0) * cut;
+            f.out_blur = 0.012 * env;
+            f.in_blur = 0.012 * env;
+            f.out_opacity = 1.0 - cut;
+            f.in_opacity = cut;
+        }
+        TransitionKind::SoftWipeRight
+        | TransitionKind::SoftWipeLeft
+        | TransitionKind::SoftWipeUp
+        | TransitionKind::SoftWipeDown
+        | TransitionKind::SoftWipeDiagonal
+        | TransitionKind::SoftIris => {
+            if p < 1.0 {
+                // El centro del borde va de −w/2 a 1 + w/2: al empezar no se ve nada y al
+                // acabar lo cubre todo.
+                let w = SOFT_WIDTH;
+                let e = -w / 2.0 + io * (1.0 + w);
+                let (from, to) = (e - w / 2.0, e + w / 2.0);
+                f.in_soft = Some(match kind {
+                    TransitionKind::SoftIris => SoftEdge::Radial { from, to },
+                    _ => {
+                        let angle = match kind {
+                            TransitionKind::SoftWipeRight => 90.0,
+                            TransitionKind::SoftWipeLeft => 270.0,
+                            TransitionKind::SoftWipeUp => 0.0,
+                            TransitionKind::SoftWipeDown => 180.0,
+                            _ => 135.0,
+                        };
+                        SoftEdge::Linear { angle, from, to }
+                    }
+                });
+            }
+        }
+        TransitionKind::Star | TransitionKind::Heart | TransitionKind::Hexagon | TransitionKind::Cross => {
+            if p < 1.0 {
+                let (outline, min_r) = shape_outline(kind);
+                let aspect = aspect.max(0.01);
+                // Al final, el borde más cercano pasa por las esquinas del cuadro.
+                let cover = (aspect * aspect + 1.0).sqrt() / 2.0 / min_r * 1.02;
+                let scale = cover * io;
+                // La estrella y el hexágono giran un poco mientras crecen.
+                let turn = match kind {
+                    TransitionKind::Star => -72.0,
+                    TransitionKind::Hexagon => 60.0,
+                    TransitionKind::Cross => 45.0,
+                    _ => 0.0,
+                } * (1.0 - io);
+                let (s, c) = turn.to_radians().sin_cos();
+                let poly = outline.iter().map(|&(x, y)| (0.5 + (x * c - y * s) * scale / aspect, 0.5 + (x * s + y * c) * scale)).collect();
+                f.in_polys = Some(if p > 0.0 { vec![poly] } else { vec![] });
+            }
+        }
     }
     f
 }
@@ -705,6 +1248,34 @@ pub fn inside_polygons(polys: &[Polygon], x: f64, y: f64) -> bool {
         }
         inside
     })
+}
+
+/// Tramos `[x0, x1)` de la fila `y` que quedan dentro de los polígonos: exactamente los
+/// puntos para los que `inside_polygons` es cierto, pero calculados una vez por fila (en
+/// 4K, un corazón de 48 lados cuesta 48 comprobaciones por píxel si no).
+pub fn polygon_row_spans(polys: &[Polygon], y: f64) -> Vec<(f64, f64)> {
+    let mut spans = Vec::new();
+    let mut xs = Vec::new();
+    for poly in polys {
+        let n = poly.len();
+        if n < 3 {
+            continue;
+        }
+        xs.clear();
+        let mut j = n - 1;
+        for i in 0..n {
+            let (xi, yi) = poly[i];
+            let (xj, yj) = poly[j];
+            if (yi > y) != (yj > y) {
+                xs.push((xj - xi) * (y - yi) / (yj - yi) + xi);
+            }
+            j = i;
+        }
+        xs.sort_by(f64::total_cmp);
+        // Par-impar: dentro entre el cruce 2k (incluido) y el 2k + 1 (excluido).
+        spans.extend(xs.chunks_exact(2).map(|c| (c[0], c[1])));
+    }
+    spans
 }
 
 /// Cómo se mezcla un clip con lo que tiene debajo (como `mix-blend-mode` de CSS).
@@ -907,6 +1478,67 @@ pub enum EqPreset {
     Radio,
 }
 
+/// Efectos de voz (después de la ecualización): eco y reverberación de sala.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum VoiceFx {
+    #[default]
+    None,
+    /// Tres repeticiones que se apagan (como en un valle).
+    Echo,
+    /// Habitación: reverberación corta.
+    Room,
+    /// Sala grande: reverberación larga.
+    Hall,
+}
+
+/// Ruido pseudoaleatorio en −1…1 a partir de un entero (el mismo en `audioFx.ts`, con
+/// aritmética de 32 bits para que dé exactamente lo mismo en los dos lados).
+pub fn noise_u32(k: u32) -> f64 {
+    let mut x = k.wrapping_mul(0x9E37_79B1) ^ 0x85EB_CA6B;
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7FEB_352D);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846C_A68B);
+    x ^= x >> 16;
+    x as f64 / 4_294_967_295.0 * 2.0 - 1.0
+}
+
+impl VoiceFx {
+    /// Repeticiones del eco: (retardo en segundos, ganancia).
+    pub fn echo_taps(self) -> &'static [(f64, f64)] {
+        match self {
+            VoiceFx::Echo => &[(0.28, 0.45), (0.56, 0.2), (0.84, 0.09)],
+            _ => &[],
+        }
+    }
+
+    /// Respuesta al impulso de la reverberación (sin el sonido directo, que se suma
+    /// aparte) a `sample_rate`: ruido que se apaga exponencialmente tras un pequeño
+    /// retardo, con la energía fijada (no depende de la frecuencia de muestreo).
+    pub fn reverb_ir(self, sample_rate: f64) -> Vec<f32> {
+        let (pre, tau, len, wet) = match self {
+            VoiceFx::Room => (0.012, 0.12, 0.7, 0.3),
+            VoiceFx::Hall => (0.03, 0.55, 2.6, 0.4),
+            _ => return Vec::new(),
+        };
+        let n = (len * sample_rate).round() as usize;
+        let raw: Vec<f64> = (0..n)
+            .map(|i| {
+                let t = i as f64 / sample_rate;
+                if t < pre {
+                    0.0
+                } else {
+                    noise_u32((t * 48_000.0).floor() as u32) * (-(t - pre) / tau).exp()
+                }
+            })
+            .collect();
+        let energy: f64 = raw.iter().map(|v| v * v).sum();
+        let k = if energy > 0.0 { wet / energy.sqrt() } else { 0.0 };
+        raw.iter().map(|v| (v * k) as f32).collect()
+    }
+}
+
 /// Tipo de filtro biquad («Audio EQ Cookbook»), el mismo en Web Audio y en FFmpeg.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -926,6 +1558,43 @@ pub struct Biquad {
     pub freq: f64,
     pub q: f64,
     pub gain: f64,
+}
+
+impl Biquad {
+    /// Coeficientes normalizados `[b0, b1, b2, a1, a2]` («Audio EQ Cookbook», las mismas
+    /// fórmulas que los filtros de FFmpeg de `EqPreset::ffmpeg_chain`).
+    pub fn coefficients(&self, sample_rate: f64) -> [f64; 5] {
+        let w0 = 2.0 * std::f64::consts::PI * (self.freq / sample_rate).clamp(1e-6, 0.4999);
+        let (sin, cos) = w0.sin_cos();
+        let a = 10f64.powf(self.gain / 40.0);
+        let (b, d) = match self.kind {
+            BiquadKind::Lowpass | BiquadKind::Highpass | BiquadKind::Peaking => {
+                let alpha = sin / (2.0 * self.q.max(1e-6));
+                match self.kind {
+                    BiquadKind::Lowpass => ([(1.0 - cos) / 2.0, 1.0 - cos, (1.0 - cos) / 2.0], [1.0 + alpha, -2.0 * cos, 1.0 - alpha]),
+                    BiquadKind::Highpass => ([(1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0], [1.0 + alpha, -2.0 * cos, 1.0 - alpha]),
+                    _ => ([1.0 + alpha * a, -2.0 * cos, 1.0 - alpha * a], [1.0 + alpha / a, -2.0 * cos, 1.0 - alpha / a]),
+                }
+            }
+            BiquadKind::Lowshelf | BiquadKind::Highshelf => {
+                // Pendiente S = 1, como en Web Audio y en la cadena de FFmpeg.
+                let alpha = sin / 2.0 * std::f64::consts::SQRT_2;
+                let k = 2.0 * a.sqrt() * alpha;
+                if self.kind == BiquadKind::Lowshelf {
+                    (
+                        [a * ((a + 1.0) - (a - 1.0) * cos + k), 2.0 * a * ((a - 1.0) - (a + 1.0) * cos), a * ((a + 1.0) - (a - 1.0) * cos - k)],
+                        [(a + 1.0) + (a - 1.0) * cos + k, -2.0 * ((a - 1.0) + (a + 1.0) * cos), (a + 1.0) + (a - 1.0) * cos - k],
+                    )
+                } else {
+                    (
+                        [a * ((a + 1.0) + (a - 1.0) * cos + k), -2.0 * a * ((a - 1.0) + (a + 1.0) * cos), a * ((a + 1.0) + (a - 1.0) * cos - k)],
+                        [(a + 1.0) - (a - 1.0) * cos + k, 2.0 * ((a - 1.0) - (a + 1.0) * cos), (a + 1.0) - (a - 1.0) * cos - k],
+                    )
+                }
+            }
+        };
+        [b[0] / d[0], b[1] / d[0], b[2] / d[0], d[1] / d[0], d[2] / d[0]]
+    }
 }
 
 const fn bq(kind: BiquadKind, freq: f64, q: f64, gain: f64) -> Biquad {
@@ -1279,6 +1948,105 @@ pub struct Look {
     /// LUT 3D del proyecto que se aplica al clip (tras la clave y antes del color).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lut: Option<LutRef>,
+    /// Efecto continuo (temblor, pulso, fallo digital…) durante todo el clip.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effect: Option<ClipEffect>,
+}
+
+/// Efectos de vídeo que duran todo el clip, como los de los editores de móvil.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EffectKind {
+    /// Cámara en mano nerviosa.
+    Shake,
+    /// Ráfagas de fallo digital: saltos, estirones y separación de colores.
+    Glitch,
+    /// Separación de colores que va y viene.
+    RgbPulse,
+    /// Golpes de zoom a ritmo (dos por segundo a velocidad normal).
+    ZoomPulse,
+    /// Latido doble.
+    Heartbeat,
+    /// Desenfoque que va y viene.
+    BlurPulse,
+    /// Parpadeo como de luz que falla.
+    Flicker,
+    /// Flota suavemente.
+    Float,
+    /// Se balancea a un lado y a otro.
+    Swing,
+}
+
+impl EffectKind {
+    pub const ALL: [EffectKind; 9] = [
+        Self::Shake,
+        Self::Glitch,
+        Self::RgbPulse,
+        Self::ZoomPulse,
+        Self::Heartbeat,
+        Self::BlurPulse,
+        Self::Flicker,
+        Self::Float,
+        Self::Swing,
+    ];
+
+    /// `true` si desenfoca o separa colores (la imagen tiene que procesarse entera).
+    pub fn processes_image(self) -> bool {
+        matches!(self, Self::Glitch | Self::RgbPulse | Self::BlurPulse)
+    }
+}
+
+/// Efecto aplicado a un clip: intensidad (0–1) y rapidez (1 = normal).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipEffect {
+    pub kind: EffectKind,
+    #[serde(default = "full_intensity")]
+    pub intensity: f64,
+    #[serde(default = "full_intensity")]
+    pub speed: f64,
+}
+
+impl ClipEffect {
+    /// Suma el efecto al estado animado en el segundo `t` desde el inicio del clip.
+    pub fn apply(&self, st: &mut AnimatedState, t: f64) {
+        use std::f64::consts::TAU;
+        let i = self.intensity.clamp(0.0, 1.0);
+        let t = t * self.speed.clamp(0.1, 8.0);
+        match self.kind {
+            EffectKind::Shake => {
+                // Cambia unas doce veces por segundo, como una cámara en mano.
+                let k = (t * 12.0).floor();
+                st.dx += 0.02 * i * jitter(k, 1.0);
+                st.dy += 0.02 * i * jitter(k, 2.0);
+                st.rotation += 1.5 * i * jitter(k, 3.0);
+                st.scale *= 1.0 + 0.04 * i;
+            }
+            EffectKind::Glitch => {
+                // Una ráfaga corta cada dos tercios de segundo.
+                if (t * 1.5).fract() < 0.18 {
+                    let k = jitter((t * 24.0).floor(), 4.0);
+                    st.dx += 0.03 * i * k;
+                    st.rgb_split += 0.006 * i + 0.02 * i * k.abs();
+                    st.stretch.0 *= 1.0 + 0.04 * i * k;
+                }
+            }
+            EffectKind::RgbPulse => st.rgb_split += 0.012 * i * (0.5 + 0.5 * (TAU * 1.2 * t).sin()),
+            EffectKind::ZoomPulse => st.scale *= 1.0 + 0.08 * i * (-8.0 * (t * 2.0).fract()).exp(),
+            EffectKind::Heartbeat => {
+                let p = (t * 1.2).fract();
+                let bump = |c: f64| (-((p - c) / 0.05).powi(2)).exp();
+                st.scale *= 1.0 + 0.06 * i * (bump(0.1) + 0.6 * bump(0.3));
+            }
+            EffectKind::BlurPulse => st.blur = st.blur.hypot(0.01 * i * (0.5 - 0.5 * (TAU * 0.8 * t).cos())),
+            EffectKind::Flicker => st.opacity *= 1.0 - 0.5 * i * jitter((t * 15.0).floor(), 5.0).max(0.0),
+            EffectKind::Float => {
+                st.dy += 0.015 * i * (TAU * 0.4 * t).sin();
+                st.rotation += i * (TAU * 0.27 * t).sin();
+            }
+            EffectKind::Swing => st.rotation += 4.0 * i * (TAU * 0.5 * t).sin(),
+        }
+    }
 }
 
 /// Una LUT de la lista del proyecto aplicada a un clip.
@@ -1320,6 +2088,7 @@ impl Default for Look {
             blend: BlendMode::Normal,
             chroma: None,
             lut: None,
+            effect: None,
         }
     }
 }
@@ -1364,6 +2133,15 @@ impl Look {
             && ok(c.vignette, 0.0, 1.0))
         {
             return Err("Un ajuste de color está fuera de rango.".into());
+        }
+        let w = &c.wheels;
+        if !(w.lift.iter().all(|&v| ok(v, -1.0, 1.0)) && w.gamma.iter().all(|&v| ok(v, 0.2, 5.0)) && w.gain.iter().all(|&v| ok(v, 0.0, 4.0))) {
+            return Err("Una rueda de color está fuera de rango.".into());
+        }
+        if let Some(e) = &self.effect {
+            if !(ok(e.intensity, 0.0, 1.0) && ok(e.speed, 0.1, 8.0)) {
+                return Err("La intensidad del efecto debe estar entre 0 y 100 % y su rapidez entre 0,1× y 8×.".into());
+            }
         }
         let cr = &self.crop;
         if !(ok(cr.left, 0.0, 0.95) && ok(cr.right, 0.0, 0.95) && ok(cr.top, 0.0, 0.95) && ok(cr.bottom, 0.0, 0.95)) || cr.left + cr.right > 0.95 || cr.top + cr.bottom > 0.95 {
@@ -1479,7 +2257,8 @@ mod tests {
             (dx * dx + dy * dy).sqrt() <= r * ((16.0f64 / 9.0).powi(2) + 1.0).sqrt() / 2.0
         });
         let in_polys = f.in_polys.as_ref().is_none_or(|p| inside_polygons(p, x, y));
-        f.in_opacity > 0.0 && in_rect && in_iris && in_polys
+        let in_soft = f.in_soft.is_none_or(|s| s.alpha(x * 16.0 / 9.0, y, 16.0 / 9.0, 1.0) > 0.0);
+        f.in_opacity > 0.0 && in_rect && in_iris && in_polys && in_soft
     }
 
     #[test]
@@ -1489,12 +2268,16 @@ mod tests {
             let a = transition_frame(kind, 0.0, 16.0 / 9.0);
             assert_eq!((a.out_opacity, a.out_offset, a.out_scale, a.out_rotation, a.out_blur), (1.0, (0.0, 0.0), 1.0, 0.0, 0.0), "{kind:?}: el saliente intacto al empezar");
             assert!(a.dip.is_none_or(|d| d.1 == 0.0) && a.flash.is_none_or(|d| d.1 == 0.0), "{kind:?}");
+            assert_eq!((a.out_stretch, a.out_motion_blur, a.out_rgb_split), ((1.0, 1.0), (0.0, 0.0), 0.0), "{kind:?}: sin efectos al empezar");
+            assert!(a.glows.iter().all(|g| g.alpha == 0.0), "{kind:?}: sin luces al empezar");
             let hidden = a.in_offset.0.abs() >= 1.0 || a.in_offset.1.abs() >= 1.0 || a.in_scale <= 0.05 && a.in_opacity <= 0.0 || grid.iter().all(|&(x, y)| !in_visible(&a, x, y));
             assert!(hidden, "{kind:?}: el entrante no se ve al empezar");
             let b = transition_frame(kind, 1.0, 16.0 / 9.0);
             assert_eq!((b.in_opacity, b.in_offset, b.in_scale, b.in_rotation, b.in_blur), (1.0, (0.0, 0.0), 1.0, 0.0, 0.0), "{kind:?}: el entrante en su sitio al terminar");
             assert!(grid.iter().all(|&(x, y)| in_visible(&b, x, y)), "{kind:?}: el entrante cubre todo al terminar");
             assert!(b.flash.is_none_or(|d| d.1 == 0.0), "{kind:?}");
+            assert_eq!((b.in_stretch, b.in_motion_blur, b.in_rgb_split), ((1.0, 1.0), (0.0, 0.0), 0.0), "{kind:?}: sin efectos al terminar");
+            assert!(b.glows.iter().all(|g| g.alpha == 0.0), "{kind:?}: sin luces al terminar");
         }
     }
 
@@ -1515,6 +2298,217 @@ mod tests {
         assert_eq!(fl.flash, Some((1.0, 1.0)));
         let w = transition_frame(TransitionKind::WhipLeft, 0.5, 1.0);
         assert!((w.out_offset.0 + 0.5).abs() < 1e-9 && (w.in_blur - 0.04).abs() < 1e-9);
+    }
+
+    #[test]
+    fn clip_animations_end_in_place_and_match_shared_reference_values() {
+        // Los mismos casos están en src/lib/look.test.ts.
+        let kinds = [
+            AnimKind::Rotate,
+            AnimKind::Bounce,
+            AnimKind::BlurIn,
+            AnimKind::Swing,
+            AnimKind::Drop,
+            AnimKind::SwipeIn,
+            AnimKind::StretchIn,
+            AnimKind::Flip,
+            AnimKind::Spiral,
+            AnimKind::Shake,
+            AnimKind::Glitch,
+        ];
+        let none = Animation { kind: AnimKind::None, frames: 0 };
+        for kind in kinds {
+            let a = Animation { kind, frames: 30 };
+            // Pasada la animación de entrada, el clip está tal cual.
+            let s = animate(40.0, 100.0, 0, 0, a, none);
+            assert_eq!((s.opacity, s.dx, s.dy, s.scale, s.rotation, s.blur), (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), "{kind:?}");
+            assert_eq!((s.motion_blur, s.stretch, s.rgb_split), ((0.0, 0.0), (1.0, 1.0), 0.0), "{kind:?}");
+            // Al empezar la entrada (y al acabar la salida) el clip no se ve o está fuera.
+            let first = animate(-0.5, 100.0, 0, 0, a, none);
+            let hidden = |s: &AnimatedState| s.opacity <= 0.0 || s.dx.abs() >= 1.0 || s.dy.abs() >= 1.0 || s.stretch.0 <= 0.0;
+            assert!(hidden(&first), "{kind:?}: se ve al empezar {first:?}");
+            let last = animate(99.5, 100.0, 0, 0, none, a);
+            assert!(hidden(&last), "{kind:?}: se ve al acabar {last:?}");
+        }
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let at = |kind| animate(9.0, 100.0, 0, 0, Animation { kind, frames: 30 }, none);
+        let r = at(AnimKind::Rotate);
+        assert!(near(r.rotation, -57.43416666666667) && near(r.scale, 0.8404606481481481));
+        assert!(near(at(AnimKind::Bounce).scale, 0.9527686783981482));
+        assert!(near(at(AnimKind::Swing).rotation, -9.223911669669036));
+        assert!(near(at(AnimKind::Drop).dy, -0.24164930555555564));
+        let g = at(AnimKind::Glitch);
+        assert!(near(g.dx, -0.012064361505770251) && near(g.rgb_split, 0.0205));
+    }
+
+    #[test]
+    fn eq_biquads_have_the_expected_response() {
+        // |H(e^{jw})| de unos coeficientes [b0, b1, b2, a1, a2].
+        let mag = |k: [f64; 5], f: f64, sr: f64| {
+            let w = 2.0 * std::f64::consts::PI * f / sr;
+            let z1 = (w.cos(), -w.sin());
+            let z2 = ((2.0 * w).cos(), -(2.0 * w).sin());
+            let num = (k[0] + k[1] * z1.0 + k[2] * z2.0, k[1] * z1.1 + k[2] * z2.1);
+            let den = (1.0 + k[3] * z1.0 + k[4] * z2.0, k[3] * z1.1 + k[4] * z2.1);
+            num.0.hypot(num.1) / den.0.hypot(den.1)
+        };
+        let db = |m: f64| 20.0 * m.log10();
+        let sr = 48_000.0;
+        let peak = Biquad { kind: BiquadKind::Peaking, freq: 3000.0, q: 1.0, gain: 4.0 }.coefficients(sr);
+        assert!((db(mag(peak, 3000.0, sr)) - 4.0).abs() < 1e-9 && db(mag(peak, 50.0, sr)).abs() < 0.05);
+        let low = Biquad { kind: BiquadKind::Lowshelf, freq: 120.0, q: 0.7, gain: 6.0 }.coefficients(sr);
+        assert!((db(mag(low, 1.0, sr)) - 6.0).abs() < 0.01 && db(mag(low, 10_000.0, sr)).abs() < 0.05);
+        assert!((db(mag(low, 120.0, sr)) - 3.0).abs() < 0.05, "a mitad de ganancia en la frecuencia del estante");
+        let high = Biquad { kind: BiquadKind::Highshelf, freq: 6000.0, q: 0.7, gain: 5.0 }.coefficients(sr);
+        assert!((db(mag(high, 23_900.0, sr)) - 5.0).abs() < 0.05 && db(mag(high, 100.0, sr)).abs() < 0.05);
+        let hp = Biquad { kind: BiquadKind::Highpass, freq: 400.0, q: std::f64::consts::FRAC_1_SQRT_2, gain: 0.0 }.coefficients(sr);
+        assert!((db(mag(hp, 400.0, sr)) + 3.0103).abs() < 0.01 && mag(hp, 10.0, sr) < 0.001);
+        let lp = Biquad { kind: BiquadKind::Lowpass, freq: 3000.0, q: std::f64::consts::FRAC_1_SQRT_2, gain: 0.0 }.coefficients(sr);
+        assert!((db(mag(lp, 3000.0, sr)) + 3.0103).abs() < 0.01 && db(mag(lp, 20.0, sr)).abs() < 0.001);
+    }
+
+    #[test]
+    fn clip_effects_match_shared_reference_values() {
+        // Los mismos valores se comprueban en src/lib/look.test.ts.
+        let neutral = AnimatedState { opacity: 1.0, dx: 0.0, dy: 0.0, scale: 1.0, rotation: 0.0, blur: 0.0, motion_blur: (0.0, 0.0), stretch: (1.0, 1.0), rgb_split: 0.0 };
+        let at = |kind, t: f64| {
+            let mut st = neutral;
+            ClipEffect { kind, intensity: 0.8, speed: 1.0 }.apply(&mut st, t);
+            st
+        };
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        let s = at(EffectKind::Shake, 0.37);
+        assert!(close(s.dx, 0.005870721907204586) && close(s.dy, -0.004282502540314004) && close(s.rotation, 1.0171010204956459) && close(s.scale, 1.032));
+        let g = at(EffectKind::Glitch, 0.05);
+        assert!(close(g.dx, -0.00846206063877689) && close(g.stretch.0, 0.9887172524816308) && close(g.rgb_split, 0.010441373759184594));
+        assert_eq!(at(EffectKind::Glitch, 0.3), neutral, "entre ráfagas, nada");
+        assert!(close(at(EffectKind::ZoomPulse, 0.6).scale, 1.0129213771516579));
+        assert!(close(at(EffectKind::Heartbeat, 0.1).scale, 1.040902969624544));
+        assert!(close(at(EffectKind::Flicker, 0.3).opacity, 0.8863104404264819));
+        let f = at(EffectKind::Float, 1.3);
+        assert!(close(f.dy, -0.0015039988027716516) && close(f.rotation, 0.6442463085688974));
+        // Sin intensidad no hace nada.
+        let mut st = neutral;
+        ClipEffect { kind: EffectKind::Shake, intensity: 0.0, speed: 1.0 }.apply(&mut st, 0.37);
+        assert_eq!(st, neutral);
+    }
+
+    #[test]
+    fn voice_effects_match_shared_reference_values() {
+        // Los mismos valores se comprueban en src/lib/audioFx.test.ts.
+        assert!((noise_u32(0) + 0.7578458254593066).abs() < 1e-15 && (noise_u32(12345) - 0.8089294973315972).abs() < 1e-15);
+        let room = VoiceFx::Room.reverb_ir(8000.0);
+        assert_eq!(room.len(), 5600);
+        assert!((room[200] - 0.000069433714).abs() < 1e-9 && (VoiceFx::Hall.reverb_ir(8000.0)[5000] + 0.0047021424).abs() < 1e-9);
+        // La energía no depende de la frecuencia de muestreo.
+        let energy = |ir: Vec<f32>| ir.iter().map(|v| (*v as f64).powi(2)).sum::<f64>();
+        assert!((energy(VoiceFx::Hall.reverb_ir(44_100.0)) - 0.16).abs() < 1e-6 && (energy(VoiceFx::Hall.reverb_ir(48_000.0)) - 0.16).abs() < 1e-6);
+        assert!(VoiceFx::Echo.reverb_ir(48_000.0).is_empty() && VoiceFx::None.echo_taps().is_empty());
+    }
+
+    #[test]
+    fn color_wheels_match_shared_reference_values() {
+        // Los mismos valores se comprueban en src/lib/look.test.ts.
+        let w = ColorWheels { lift: [0.1, 0.0, -0.05], gamma: [1.2, 1.0, 0.8], gain: [1.1, 0.9, 1.0] };
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        let (s, i, e) = w.transfer(0);
+        assert!(close(s, 0.9900000000000001) && close(i, 0.11000000000000001) && close(e, 0.8333333333333334));
+        assert!(close(w.apply(0, 0.3), 0.47278316937950327));
+        assert!(close(w.apply(1, 0.7), 0.63));
+        assert!(close(w.apply(2, 0.02), 0.0));
+        assert!(close(w.apply(2, 0.5), 0.3943365313847017));
+        // Neutras: no cambian nada y no se guardan en el proyecto.
+        let n = ColorWheels::default();
+        assert!((0..=10).all(|v| close(n.apply(1, v as f64 / 10.0), v as f64 / 10.0)));
+        let json = serde_json::to_value(ColorAdjust::default()).unwrap();
+        assert!(json.get("wheels").is_none());
+    }
+
+    #[test]
+    fn soft_edges_match_shared_reference_values() {
+        // Los mismos valores se comprueban en src/lib/look.test.ts.
+        let lin = SoftEdge::Linear { angle: 90.0, from: 0.3, to: 0.6 };
+        assert!((lin.alpha(0.45 * 16.0, 4.0, 16.0, 9.0) - 0.5).abs() < 1e-12);
+        assert_eq!(lin.alpha(1.0, 4.0, 16.0, 9.0), 1.0);
+        assert_eq!(lin.alpha(15.0, 4.0, 16.0, 9.0), 0.0);
+        let diag = SoftEdge::Linear { angle: 135.0, from: 0.2, to: 0.7 };
+        assert!((diag.alpha(5.0, 3.0, 16.0, 9.0) - 0.76).abs() < 1e-12);
+        assert!((SoftEdge::Radial { from: 0.1, to: 0.5 }.alpha(11.0, 2.0, 16.0, 9.0) - 0.18637147556950326).abs() < 1e-12);
+        let mid = transition_frame(TransitionKind::SoftWipeRight, 0.5, 16.0 / 9.0).in_soft.unwrap();
+        assert_eq!(mid, SoftEdge::Linear { angle: 90.0, from: 0.5 - SOFT_WIDTH / 2.0, to: 0.5 + SOFT_WIDTH / 2.0 });
+    }
+
+    #[test]
+    fn row_spans_give_the_same_answer_as_the_point_test() {
+        // Formas de todas las transiciones con polígonos, en muchos puntos de cada fila.
+        for kind in TransitionKind::ALL {
+            for p in [0.2, 0.5, 0.8] {
+                let Some(polys) = transition_frame(kind, p, 16.0 / 9.0).in_polys else { continue };
+                for j in 0..60 {
+                    let y = (j as f64 + 0.5) / 60.0;
+                    let spans = polygon_row_spans(&polys, y);
+                    for i in 0..107 {
+                        let x = (i as f64 + 0.5) / 107.0;
+                        let by_spans = spans.iter().any(|&(a, b)| x >= a && x < b);
+                        assert_eq!(by_spans, inside_polygons(&polys, x, y), "{kind:?} p={p} ({x}, {y})");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shapes_grow_from_the_center_and_cover_the_frame() {
+        for kind in [TransitionKind::Star, TransitionKind::Heart, TransitionKind::Hexagon, TransitionKind::Cross] {
+            for aspect in [16.0 / 9.0, 9.0 / 16.0, 1.0, 2.35] {
+                let early = transition_frame(kind, 0.3, aspect).in_polys.unwrap();
+                assert!(inside_polygons(&early, 0.5, 0.5), "{kind:?}: el centro aparece primero");
+                assert!(!inside_polygons(&early, 0.01, 0.01), "{kind:?}: las esquinas, después");
+                let late = transition_frame(kind, 0.97, aspect).in_polys.unwrap();
+                for i in 0..=10 {
+                    for j in 0..=10 {
+                        let (x, y) = (i as f64 / 10.0, j as f64 / 10.0);
+                        assert!(inside_polygons(&late, x.clamp(0.001, 0.999), y.clamp(0.001, 0.999)), "{kind:?} {aspect}: ({x}, {y})");
+                    }
+                }
+            }
+        }
+        // Valores de referencia (los mismos en src/lib/look.test.ts).
+        let close = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-12 && (a.1 - b.1).abs() < 1e-12;
+        assert!(close(transition_frame(TransitionKind::Star, 0.4, 16.0 / 9.0).in_polys.unwrap()[0][0], (0.23217430292190383, 0.14855268036953984)));
+        assert!(close(transition_frame(TransitionKind::Heart, 0.5, 16.0 / 9.0).in_polys.unwrap()[0][12], (1.0619661148169128, 0.03793897226164933)));
+        assert!(close(transition_frame(TransitionKind::Cross, 0.6, 9.0 / 16.0).in_polys.unwrap()[0][3], (3.2130473027946773, 1.1252092999441101)));
+    }
+
+    #[test]
+    fn capcut_style_transitions_match_shared_reference_values() {
+        // Los mismos casos están en src/lib/look.test.ts.
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let sw = transition_frame(TransitionKind::SwipeLeft, 0.5, 16.0 / 9.0);
+        assert_eq!((sw.out_offset, sw.in_offset), ((-0.5, 0.0), (0.5, 0.0)));
+        assert!(near(sw.out_motion_blur.0, 0.1) && sw.out_motion_blur.1 == 0.0 && sw.in_motion_blur == sw.out_motion_blur);
+        let gl = transition_frame(TransitionKind::Glitch, 0.3, 16.0 / 9.0);
+        assert!(near(gl.in_offset.0, -0.01701787453598047) && near(gl.in_offset.1, 0.0001256461140015889), "{:?}", gl.in_offset);
+        assert!(near(gl.in_stretch.0, 0.9934188396602036) && near(gl.in_rgb_split, 0.015));
+        assert_eq!((gl.out_opacity, gl.in_opacity), (1.0, 0.0), "corte seco en el centro");
+        let sh = transition_frame(TransitionKind::Shake, 0.4, 16.0 / 9.0);
+        assert!(near(sh.out_offset.0, 0.02526133823288354) && near(sh.out_offset.1, 0.021352394385651008) && near(sh.out_rotation, -0.014935092467102));
+        let bo = transition_frame(TransitionKind::BounceUp, 0.5, 16.0 / 9.0);
+        assert!(near(bo.in_offset.1, -0.08769749999999998), "se pasa un poco: {:?}", bo.in_offset);
+        let fl = transition_frame(TransitionKind::FlipV, 0.25, 16.0 / 9.0);
+        assert!(near(fl.out_stretch.1, std::f64::consts::FRAC_1_SQRT_2) && fl.out_stretch.0 == 1.0 && near(fl.out_scale, 0.925));
+        let ll = transition_frame(TransitionKind::LightLeak, 0.25, 16.0 / 9.0);
+        assert_eq!(ll.glows.len(), 2);
+        assert!(near(ll.glows[0].alpha, 0.675) && near(ll.glows[0].cx, 0.15) && near(ll.glows[1].cx, 0.9));
+        let bars = transition_frame(TransitionKind::Bars, 0.5, 16.0 / 9.0).in_polys.unwrap();
+        assert_eq!(bars.len(), BARS);
+        let t0 = ease_in_out(0.5 / 0.7);
+        assert!(near(bars[0][2].1, t0) && near(bars[1][0].1, 1.0 - ease_in_out(0.44 / 0.7)));
+        let pz = transition_frame(TransitionKind::PunchZoom, 0.75, 16.0 / 9.0);
+        assert!(near(pz.in_scale, 1.25 - 0.25 * 0.875) && near(pz.out_scale, 1.25));
+        // Luz: opacidad entera en el centro y cero en el radio.
+        let g = Glow { color: (1.0, 1.0, 1.0), alpha: 0.8, cx: 0.5, cy: 0.5, radius: 0.4 };
+        assert!(near(g.alpha_at(0.0), 0.8) && near(g.alpha_at(0.2), 0.4) && g.alpha_at(0.5) == 0.0);
     }
 
     #[test]

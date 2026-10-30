@@ -106,6 +106,7 @@ pub enum TimelineOp {
         #[serde(default)] audio_fade_in: Option<Frame>,
         #[serde(default)] audio_fade_out: Option<Frame>,
         #[serde(default)] eq: Option<EqPreset>,
+        #[serde(default)] voice: Option<super::style::VoiceFx>,
     },
     /// Cambia el aspecto (encuadre, transformación, color…) con un parche JSON
     /// que se fusiona con el actual (`null` restablece un valor).
@@ -150,12 +151,17 @@ pub enum TimelineOp {
     AddMarker { frame: Frame, #[serde(default)] name: Option<String>, #[serde(default)] color: Option<String> },
     UpdateMarker { marker_id: Uuid, #[serde(default)] frame: Option<Frame>, #[serde(default)] name: Option<String>, #[serde(default)] color: Option<String> },
     RemoveMarker { marker_id: Uuid },
+    /// Varios marcadores de una vez (p. ej. el ritmo de una canción), en un solo paso de
+    /// deshacer. Los fotogramas que ya tienen un marcador se saltan.
+    AddMarkers { frames: Vec<Frame>, #[serde(default)] name: Option<String>, #[serde(default)] color: Option<String>, #[serde(default)] label: Option<String> },
     /// Añade un fondo de color o degradado (por defecto, en la pista de vídeo de más abajo).
     AddFill { fill: Fill, #[serde(default)] track_id: Option<Uuid>, start: Frame, #[serde(default)] duration: Option<Frame> },
     /// Cambia el relleno de un fondo con un parche JSON.
     UpdateFill { clip_id: Uuid, patch: serde_json::Value },
     /// Varias operaciones como un solo paso de deshacer (todas o ninguna).
     Batch { ops: Vec<TimelineOp>, label: String },
+    /// Aplica (o quita, con `None`) una curva de velocidad a unos clips y sus vinculados.
+    SetSpeedCurve { clip_ids: Vec<Uuid>, preset: Option<super::speed::SpeedPreset> },
     /// Cambia el medio de unos clips (p. ej. por su versión invertida o sin ruido)
     /// sin mover nada en la línea de tiempo.
     ReplaceSource { items: Vec<SourceSwap>, #[serde(default)] label: Option<String> },
@@ -249,8 +255,8 @@ pub fn apply(tl: &mut Timeline, op: TimelineOp, ctx: &Ctx) -> Result<OpOutcome> 
         TimelineOp::Roll { left_clip_id, right_clip_id, frame } => roll(tl, left_clip_id, right_clip_id, frame, ctx)?,
         TimelineOp::DuplicateClips { clip_ids } => duplicate(tl, &clip_ids, ctx.tb)?,
         TimelineOp::PasteClips { clips, at } => paste(tl, clips, at, ctx.tb)?,
-        TimelineOp::SetClipProps { clip_ids, enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out, eq } => {
-            set_props(tl, &clip_ids, ClipProps { enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out, eq })?
+        TimelineOp::SetClipProps { clip_ids, enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out, eq, voice } => {
+            set_props(tl, &clip_ids, ClipProps { enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out, eq, voice })?
         }
         TimelineOp::UpdateLook { clip_ids, patch, label } => update_look(tl, &clip_ids, &patch, label)?,
         TimelineOp::SetSpeed { clip_ids, speed } => set_speed(tl, &clip_ids, speed, ctx)?,
@@ -324,6 +330,7 @@ pub fn apply(tl: &mut Timeline, op: TimelineOp, ctx: &Ctx) -> Result<OpOutcome> 
         }
         TimelineOp::SeparateAudio { clip_ids } => separate_audio(tl, &clip_ids, ctx)?,
         TimelineOp::ReplaceSource { items, label } => replace_source(tl, &items, label, ctx)?,
+        TimelineOp::SetSpeedCurve { clip_ids, preset } => set_speed_curve(tl, &clip_ids, preset, ctx)?,
         TimelineOp::Link { clip_ids } => link(tl, &clip_ids)?,
         TimelineOp::Unlink { clip_ids } => unlink(tl, &clip_ids)?,
         TimelineOp::AddTrack { kind, index } => {
@@ -361,6 +368,24 @@ pub fn apply(tl: &mut Timeline, op: TimelineOp, ctx: &Ctx) -> Result<OpOutcome> 
                 m.color = c;
             }
             OpOutcome::new("Editar marcador", vec![])
+        }
+        TimelineOp::AddMarkers { frames, name, color, label } => {
+            if frames.len() > 10_000 {
+                return err("Demasiados marcadores de una vez.");
+            }
+            let taken: std::collections::HashSet<Frame> = tl.markers.iter().map(|m| m.frame).collect();
+            let color = color.filter(|c| is_hex(c)).unwrap_or_else(default_marker_color);
+            let name: String = name.unwrap_or_default().trim().chars().take(200).collect();
+            let mut wanted: Vec<Frame> = frames.into_iter().map(|f| f.max(0)).filter(|f| !taken.contains(f)).collect();
+            wanted.sort_unstable();
+            wanted.dedup();
+            if wanted.is_empty() {
+                return err("Ya hay un marcador en cada uno de esos puntos.");
+            }
+            for frame in wanted {
+                tl.markers.push(Marker { id: Uuid::new_v4(), frame, name: name.clone(), color: color.clone() });
+            }
+            OpOutcome::new(label.as_deref().unwrap_or("Añadir marcadores"), vec![])
         }
         TimelineOp::RemoveMarker { marker_id } => {
             let before = tl.markers.len();
@@ -430,8 +455,7 @@ fn take_clips(tl: &mut Timeline, ids: &[Uuid]) -> Result<Vec<(usize, Clip)>> {
 /// Recorta `c` para que empiece en `new_start` (manteniendo su final), ajustando el origen.
 fn cut_head(c: &mut Clip, new_start: Frame, tb: TimeBase) {
     let consumed = new_start - c.start;
-    c.source_in_us += c.source_advance(tb, consumed);
-    c.duration -= consumed;
+    c.reshape(tb, consumed, c.duration);
     c.start = new_start;
     // Las animaciones siguen pegadas al contenido.
     c.look.keyframes.shift(-consumed);
@@ -456,12 +480,13 @@ fn carve(track: &mut Track, start: Frame, end: Frame, tb: TimeBase) {
             right.id = Uuid::new_v4();
             right.link_id = None;
             cut_head(&mut right, end, tb);
-            c.duration = start - cs;
+            // (Con curva de velocidad, la parte que queda conserva su trozo de curva.)
+            c.reshape(tb, 0, start - cs);
             c.link_id = None;
             result.push(c);
             result.push(right);
         } else if cs < start {
-            c.duration = start - cs;
+            c.reshape(tb, 0, start - cs);
             c.link_id = None;
             result.push(c);
         } else {
@@ -657,6 +682,8 @@ fn add_clips(tl: &mut Timeline, items: Vec<NewClip>, mode: PlaceMode, ctx: &Ctx)
             look: Look::default(),
             freeze: false,
             eq: Default::default(),
+            speed_curve: None,
+            voice: Default::default(),
         };
         created.push(clip.id);
         tl.tracks[ti].clips.push(clip);
@@ -778,8 +805,7 @@ fn trim_clip(tl: &mut Timeline, clip_id: Uuid, edge: Edge, frame: Frame, ripple:
                 hi = hi.min(c.end() - 1);
                 if lim.duration_us.is_some() {
                     // No se puede retroceder más allá del principio del material.
-                    let back = ctx.tb.us_to_frames_floor((c.source_in_us as f64 / c.speed).floor() as i64);
-                    lo = lo.max(c.start - back);
+                    lo = lo.max(c.start - c.room_before(ctx.tb));
                 }
                 lo = lo.max(0);
                 if !ripple {
@@ -789,8 +815,8 @@ fn trim_clip(tl: &mut Timeline, clip_id: Uuid, edge: Edge, frame: Frame, ripple:
             }
             Edge::End => {
                 lo = lo.max(c.start + 1);
-                if let Some(max) = ctx.max_frames(&lim, c.source_in_us, c.speed) {
-                    hi = hi.min(c.start + max);
+                if let Some(total) = lim.duration_us {
+                    hi = hi.min(c.end() + c.room_after(ctx.tb, total));
                 }
                 if !ripple {
                     let next_start = t.clips.iter().filter(|o| o.start >= c.end() && o.id != c.id).map(|o| o.start).min().unwrap_or(Frame::MAX);
@@ -827,14 +853,18 @@ fn trim_clip(tl: &mut Timeline, clip_id: Uuid, edge: Edge, frame: Frame, ripple:
         match edge {
             Edge::Start => {
                 let delta = target - clip.start; // > 0 acorta, < 0 alarga
-                clip.source_in_us = (clip.source_in_us + clip.source_advance(ctx.tb, delta)).max(0);
-                clip.duration -= delta;
+                let d = clip.duration;
+                clip.reshape(ctx.tb, delta, d);
+                clip.source_in_us = clip.source_in_us.max(0);
                 clip.look.keyframes.shift(-delta);
                 if !ripple {
                     clip.start = target;
                 }
             }
-            Edge::End => clip.duration += target - clip.end(),
+            Edge::End => {
+                let b = target - clip.start;
+                clip.reshape(ctx.tb, 0, b);
+            }
         }
     }
     if ripple && shift < 0 {
@@ -869,7 +899,8 @@ fn split(tl: &mut Timeline, frame: Frame, ids: Option<Vec<Uuid>>, ctx: &Ctx) -> 
         right.link_id = c.link_id.map(|l| *new_links.entry(l).or_insert_with(Uuid::new_v4));
         cut_head(&mut right, frame, ctx.tb);
         let left = tl.tracks[ti].clips.iter_mut().find(|x| x.id == id).expect("existe");
-        left.duration = frame - left.start;
+        let keep = frame - left.start;
+        left.reshape(ctx.tb, 0, keep);
         // Los fundidos y animaciones de salida pasan a la parte derecha; los de entrada se quedan.
         left.look.fade_out = 0;
         left.look.anim_out = Default::default();
@@ -981,12 +1012,11 @@ fn roll(tl: &mut Timeline, left: Uuid, right: Uuid, frame: Frame, ctx: &Ctx) -> 
     let rl = ctx.clip_limits(&rc)?;
     let mut lo = lc.start + 1;
     let mut hi = rc.end() - 1;
-    if let Some(max) = ctx.max_frames(&ll, lc.source_in_us, lc.speed) {
-        hi = hi.min(lc.start + max);
+    if let Some(total) = ll.duration_us {
+        hi = hi.min(lc.end() + lc.room_after(ctx.tb, total));
     }
     if rl.duration_us.is_some() {
-        let back = ctx.tb.us_to_frames_floor((rc.source_in_us as f64 / rc.speed).floor() as i64);
-        lo = lo.max(point - back);
+        lo = lo.max(point - rc.room_before(ctx.tb));
     }
     if lo > hi {
         return err("No se puede mover este punto de edición.");
@@ -994,11 +1024,13 @@ fn roll(tl: &mut Timeline, left: Uuid, right: Uuid, frame: Frame, ctx: &Ctx) -> 
     let f = frame.clamp(lo, hi);
     let delta = f - point;
     let l = tl.find_clip_mut(left).expect("existe");
-    l.duration += delta;
+    let ld = l.duration;
+    l.reshape(ctx.tb, 0, ld + delta);
     let r = tl.find_clip_mut(right).expect("existe");
     r.start += delta;
-    r.duration -= delta;
-    r.source_in_us = (r.source_in_us + r.source_advance(ctx.tb, delta)).max(0);
+    let rd = r.duration;
+    r.reshape(ctx.tb, delta, rd);
+    r.source_in_us = r.source_in_us.max(0);
     r.look.keyframes.shift(-delta);
     Ok(OpOutcome::new("Mover punto de edición", vec![left, right]))
 }
@@ -1055,10 +1087,11 @@ struct ClipProps {
     audio_fade_in: Option<Frame>,
     audio_fade_out: Option<Frame>,
     eq: Option<EqPreset>,
+    voice: Option<super::style::VoiceFx>,
 }
 
 fn set_props(tl: &mut Timeline, ids: &[Uuid], p: ClipProps) -> Result<OpOutcome> {
-    let ClipProps { enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out, eq } = p;
+    let ClipProps { enabled, muted, volume, audio_detached, audio_fade_in, audio_fade_out, eq, voice } = p;
     if audio_fade_in.is_some_and(|f| f < 0) || audio_fade_out.is_some_and(|f| f < 0) {
         return err("Los fundidos no pueden ser negativos.");
     }
@@ -1094,6 +1127,9 @@ fn set_props(tl: &mut Timeline, ids: &[Uuid], p: ClipProps) -> Result<OpOutcome>
             if let Some(e) = eq {
                 c.eq = e;
             }
+            if let Some(v) = voice {
+                c.voice = v;
+            }
         }
     }
     let label = match (enabled, muted, volume) {
@@ -1104,6 +1140,7 @@ fn set_props(tl: &mut Timeline, ids: &[Uuid], p: ClipProps) -> Result<OpOutcome>
         (_, _, Some(_)) => "Cambiar volumen",
         _ if audio_fade_in.is_some() || audio_fade_out.is_some() => "Fundido de audio",
         _ if eq.is_some() => "Ecualización",
+        _ if voice.is_some() => "Efecto de voz",
         _ => "Restaurar audio del vídeo",
     };
     Ok(OpOutcome::new(label, ids.to_vec()))
@@ -1408,6 +1445,8 @@ fn add_text(tl: &mut Timeline, text: TextSpec, track_id: Option<Uuid>, start: Fr
         look,
         freeze: false,
         eq: Default::default(),
+        speed_curve: None,
+        voice: Default::default(),
     };
     let id = clip.id;
     tl.tracks[ti].clips.push(clip);
@@ -1478,7 +1517,8 @@ fn freeze_frame(tl: &mut Timeline, clip_id: Uuid, frame: Frame, duration: Frame,
     let ti = track_index(tl, t.id)?;
     let mut still = c.clone();
     still.id = Uuid::new_v4();
-    still.source_in_us = c.source_in_us + c.source_advance(ctx.tb, frame - c.start);
+    still.source_in_us = c.source_at(ctx.tb, (frame - c.start) as f64).round() as i64;
+    still.speed_curve = None;
     still.look.keyframes.shift(c.start - frame);
     still.start = frame;
     still.duration = duration;
@@ -1536,10 +1576,38 @@ fn add_fill(tl: &mut Timeline, fill: Fill, track_id: Option<Uuid>, start: Frame,
         look: Look::default(),
         freeze: false,
         eq: Default::default(),
+        speed_curve: None,
+        voice: Default::default(),
     };
     let id = clip.id;
     tl.tracks[ti].clips.push(clip);
     Ok(OpOutcome::new("Añadir fondo", vec![id]))
+}
+
+fn set_speed_curve(tl: &mut Timeline, ids: &[Uuid], preset: Option<super::speed::SpeedPreset>, ctx: &Ctx) -> Result<OpOutcome> {
+    let ids = tl.with_linked(ids);
+    let mut changed = Vec::new();
+    for (ti, id) in locate(tl, &ids)? {
+        ensure_unlocked(&tl.tracks[ti])?;
+        let c = tl.tracks[ti].clips.iter().find(|c| c.id == id).expect("existe");
+        let lim = ctx.limits(c.media_id())?;
+        if lim.duration_us.is_none() || c.freeze {
+            continue; // imágenes, textos y congelados no tienen velocidad
+        }
+        let c = tl.find_clip_mut(id).expect("existe");
+        // Un trozo de un clip con curva puede tener una media fuera de lo que admite la
+        // velocidad constante: sin curva, se quedaría a una velocidad imposible de elegir.
+        if preset.is_none() && c.speed_curve.is_some() && !(MIN_SPEED..=MAX_SPEED).contains(&c.speed) {
+            let v = format!("{:.2}", c.speed).replace('.', ",");
+            return err(format!("Sin la curva, este clip iría a {v}×; sin curva la velocidad debe estar entre {MIN_SPEED}× y {MAX_SPEED}×. Cambia antes su velocidad."));
+        }
+        c.speed_curve = preset.map(super::speed::SpeedCurve::new);
+        changed.push(id);
+    }
+    if changed.is_empty() {
+        return err("La curva de velocidad solo se puede aplicar a clips de vídeo o audio.");
+    }
+    Ok(OpOutcome::new(if preset.is_some() { "Curva de velocidad" } else { "Quitar curva de velocidad" }, changed))
 }
 
 fn replace_source(tl: &mut Timeline, items: &[SourceSwap], label: Option<String>, ctx: &Ctx) -> Result<OpOutcome> {
@@ -1609,6 +1677,8 @@ fn add_text_track(tl: &mut Timeline, name: String, items: Vec<TextItem>, look: O
             look: look.clone(),
             freeze: false,
             eq: Default::default(),
+            speed_curve: None,
+            voice: Default::default(),
         };
         last_end = end;
         created.push(clip.id);

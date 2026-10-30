@@ -5,12 +5,14 @@ import { useTimeline } from "@/stores/timeline";
 import { useProject } from "@/stores/project";
 import { usePlayback } from "@/stores/playback";
 import { useJobs } from "@/stores/jobs";
+import { speedAt } from "@/lib/speed";
 import { audibleClipsAt, audioFadeGain, clipEnd, fillOf, mediaIdOf, sourceSecondsAt, textOf, visualItems, windowProgress, type VisualItem } from "@/lib/timeline";
-import { animate, BLEND_CSS, fillCss, revealProgress, revealRects, chromaParams, colorMatrix, evalKeys, fitSize, hasColor, lookOf, maskImage, matrixValues, mergeLook, opacityAt, polygonsPath, transformAt, transitionFrame } from "@/lib/look";
+import { applyEffect, softMaskCss, wheelApply, wheelsNeutral, wheelsOf } from "@/lib/look";
+import { animate, BLEND_CSS, fillCss, glowCss, type Glow, revealProgress, revealRects, chromaParams, colorMatrix, evalKeys, fitSize, hasColor, lookOf, maskImage, matrixValues, mergeLook, opacityAt, polygonsPath, transformAt, transitionFrame } from "@/lib/look";
 import { displaySize } from "@/lib/format";
 import { textPreview } from "@/lib/textPreviews";
 import { mediaErrorReason, pickSource } from "@/lib/mediaSource";
-import { resumeAudio, setElementEq, setElementGain } from "@/lib/audioGraph";
+import { resumeAudio, setElementEq, setElementVoice, setElementGain } from "@/lib/audioGraph";
 import { eqFilters } from "@/lib/audioFx";
 import { logError } from "@/lib/log";
 import * as flows from "@/lib/workflows";
@@ -157,14 +159,22 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
   }
   const local = f - clip.start;
   const st = animate(local, clip.duration, look);
+  if (look.effect) applyEffect(st, look.effect, (local + 0.5) / tl.fps);
   const tr = transformAt(look, local);
   let opacity = opacityAt(look, local) * st.opacity;
   let { dx, dy, scale: k } = st;
-  let rot = 0;
+  // Las animaciones de entrada y salida usan las mismas piezas que las transiciones.
+  let rot = st.rotation;
   let blurOut = 0;
   let blurIn = 0;
+  // Estirado, desenfoque de movimiento, separación de colores y luces (igual que draw_layer).
+  let [sx, sy] = st.stretch;
+  let [mbx, mby] = st.motionBlur;
+  let rgb = st.rgbSplit;
+  let glows: Glow[] = [];
   let clipPath: string | undefined;
   let clipPoly: LayerView["clipPoly"] = null;
+  let softMask: string | undefined;
   let dip: LayerView["dip"] = null;
   const aspect = fw / fh;
   const pOut = windowProgress(v.trOut, f);
@@ -176,6 +186,11 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
     k *= t.outScale;
     rot += t.outRotation;
     blurOut = t.outBlur;
+    sx *= t.outStretch[0];
+    sy *= t.outStretch[1];
+    mbx = Math.hypot(mbx, t.outMotionBlur[0]);
+    mby = Math.hypot(mby, t.outMotionBlur[1]);
+    rgb += t.outRgbSplit;
     if (t.dip) dip = { color: t.dip[0], alpha: t.dip[1] };
   }
   const pIn = windowProgress(v.trIn, f);
@@ -187,6 +202,12 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
     k *= t.inScale;
     rot += t.inRotation;
     blurIn = t.inBlur;
+    sx *= t.inStretch[0];
+    sy *= t.inStretch[1];
+    mbx = Math.hypot(mbx, t.inMotionBlur[0]);
+    mby = Math.hypot(mby, t.inMotionBlur[1]);
+    rgb += t.inRgbSplit;
+    glows = t.glows;
     const [x0, y0, x1, y1] = t.inRect;
     if (x0 !== 0 || y0 !== 0 || x1 !== 1 || y1 !== 1) clipPath = `inset(${y0 * 100}% ${(1 - x1) * 100}% ${(1 - y1) * 100}% ${x0 * 100}%)`;
     if (t.inIris != null) clipPath = `circle(${(t.inIris * Math.hypot(fw, fh)) / 2}px at 50% 50%)`;
@@ -196,13 +217,24 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
       clipPath = `url(#${clipPoly.id})`;
     }
     if (t.flash) dip = { color: t.flash[0], alpha: t.flash[1] };
+    // Borde suave: máscara de degradado sobre el cuadro (como `SoftEdge::alpha`).
+    if (t.inSoft) softMask = softMaskCss(t.inSoft);
   }
   const s = tr.scale * k;
   const color = look.color;
-  // Desenfoque estático y de la transición combinados (dos gaussianas seguidas = una de σ² sumadas).
-  const trBlur = Math.hypot(blurOut, blurIn);
-  const blur = Math.hypot(color.blur, trBlur) * fh;
-  const needsFilter = hasColor(color) || blur > 0;
+  // Desenfoque estático (antes del color, como al decodificar) y el de transiciones,
+  // animaciones y movimiento (después del color y las ruedas, como `finish` en draw_layer).
+  const trBlur = Math.hypot(blurOut, blurIn, st.blur);
+  const staticBlur = color.blur * fh;
+  const blur: [number, number] = [Math.hypot(trBlur, mbx) * fh, Math.hypot(trBlur, mby) * fh];
+  // Separación de colores en píxeles del cuadro, antes de escalar (como en la exportación).
+  const rgbPx = Math.round(rgb * fw);
+  // Ruedas: una tabla por canal con los mismos 256 valores que la exportación (el
+  // navegador trunca al pasar a 8 bits; el +¼ hace que el truncado dé el redondeo).
+  const wheels = wheelsNeutral(color.wheels)
+    ? null
+    : ([0, 1, 2] as const).map((c) => Array.from({ length: 256 }, (_, i) => ((Math.round(wheelApply(wheelsOf(color), c, i / 255) * 255) + 0.25) / 255).toFixed(5)).join(" "));
+  const needsFilter = hasColor(color) || !!wheels || staticBlur > 0 || blur[0] > 0 || blur[1] > 0 || rgbPx !== 0;
   const fid = `lk-${clip.id}`;
   return {
     slot,
@@ -210,14 +242,20 @@ function layerView(slot: Slot, f: number, fw: number, fh: number): LayerView | n
     tf: tr,
     clipPath,
     clipPoly,
+    softMask,
     box: { left: fw / 2 - base[0] / 2, top: fh / 2 - base[1] / 2, width: base[0], height: base[1] },
     center: [fw / 2 + (tr.x + dx) * fw, fh / 2 + (tr.y + dy) * fh],
     scale: s,
-    transform: `translate(${(tr.x + dx) * fw}px, ${(tr.y + dy) * fh}px) rotate(${tr.rotation + rot}deg) scale(${s * (tr.flipH ? -1 : 1)}, ${s * (tr.flipV ? -1 : 1)})`,
+    transform: `translate(${(tr.x + dx) * fw}px, ${(tr.y + dy) * fh}px) rotate(${tr.rotation + rot}deg) scale(${s * sx * (tr.flipH ? -1 : 1)}, ${s * sy * (tr.flipV ? -1 : 1)})`,
     opacity: Math.max(0, Math.min(1, opacity)),
     z: v.trackZ * 1000 + v.order * 2,
     filter: needsFilter ? `url(#${fid})` : undefined,
-    filterDef: needsFilter ? { id: fid, matrix: hasColor(color) ? matrixValues(colorMatrix(color)) : null, blur } : null,
+    // (Volteado, la exportación desplaza el rojo sobre la imagen ya volteada; aquí el
+    // filtro va antes del volteo, así que el desplazamiento cambia de sentido.)
+    filterDef: needsFilter ? { id: fid, matrix: hasColor(color) ? matrixValues(colorMatrix(color)) : null, wheels, staticBlur, blur, rgb: tr.flipH ? -rgbPx : rgbPx } : null,
+    stretch: [sx, sy],
+    drawnRotation: tr.rotation + rot,
+    glows: glows.filter((g) => g.alpha > 0).map((g) => glowCss(g, fw, fh)),
     vignette: color.vignette,
     dip,
     textUrl,
@@ -263,6 +301,7 @@ function applyAudio(el: HTMLMediaElement, slot: Slot, f: number) {
   const silent = !slot.audible || playback.muted;
   const volume = evalKeys(lookOf(slot.clip.look).keyframes.volume, f - slot.clip.start) ?? slot.clip.volume;
   setElementEq(el, eqFilters(slot.clip.eq));
+  setElementVoice(el, slot.clip.voice ?? "none");
   setElementGain(el, silent ? 0 : volume * slot.trackGain * audioFadeGain(slot.clip, f, slot.audio?.xIn ?? null, slot.audio?.xOut ?? null) * playback.volume);
 }
 
@@ -271,7 +310,11 @@ function sync(f: number, playing: boolean) {
     const el = elements.get(slot.clip.id);
     if (!el || !slot.src) continue;
     applyAudio(el, slot, f);
-    const rate = slot.clip.speed * tl.playRate;
+    // Con curva de velocidad, la del instante (el navegador admite de 1/16 a 16; fuera
+    // de eso se recoloca al desviarse) y el tono cambia con ella, como al exportar.
+    const curved = !!slot.clip.speedCurve && !slot.clip.freeze;
+    const rate = Math.min(16, Math.max(0.0625, (curved ? speedAt(slot.clip, f + 0.5 - slot.clip.start) : slot.clip.speed) * tl.playRate));
+    if (el.preservesPitch !== !curved) el.preservesPitch = !curved;
     if (Math.abs(el.playbackRate - rate) > 0.001) el.playbackRate = rate;
     const from = slot.visual?.from ?? slot.audio?.from ?? slot.clip.start;
     const to = slot.visual?.to ?? slot.audio?.to ?? clipEnd(slot.clip);
@@ -428,13 +471,32 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
             :id="l.filterDef!.id"
             :key="l.filterDef!.id"
             color-interpolation-filters="sRGB"
-            x="-20%"
-            y="-20%"
-            width="140%"
-            height="140%"
+            x="0"
+            y="0"
+            width="100%"
+            height="100%"
           >
-            <feGaussianBlur v-if="l.filterDef!.blur > 0" :stdDeviation="l.filterDef!.blur" />
+            <feGaussianBlur v-if="l.filterDef!.staticBlur > 0" :stdDeviation="l.filterDef!.staticBlur" />
             <feColorMatrix v-if="l.filterDef!.matrix" type="matrix" :values="l.filterDef!.matrix" />
+            <!-- Ruedas de color: tabla por canal (como Grade::apply). -->
+            <feComponentTransfer v-if="l.filterDef!.wheels">
+              <feFuncR type="table" :tableValues="l.filterDef!.wheels[0]" />
+              <feFuncG type="table" :tableValues="l.filterDef!.wheels[1]" />
+              <feFuncB type="table" :tableValues="l.filterDef!.wheels[2]" />
+            </feComponentTransfer>
+            <feGaussianBlur v-if="l.filterDef!.blur[0] > 0 || l.filterDef!.blur[1] > 0" :stdDeviation="`${l.filterDef!.blur[0]} ${l.filterDef!.blur[1]}`" />
+            <template v-if="l.filterDef!.rgb">
+              <!-- Separación de colores: rojo a la izquierda, azul a la derecha, sumados (como rgb_split). -->
+              <feColorMatrix type="saturate" values="1" result="base" />
+              <feColorMatrix in="base" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="sr" />
+              <feOffset in="sr" :dx="-l.filterDef!.rgb" dy="0" result="r" />
+              <feColorMatrix in="base" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="g" />
+              <feColorMatrix in="base" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="sb" />
+              <feOffset in="sb" :dx="l.filterDef!.rgb" dy="0" result="b" />
+              <!-- k1 = −1: los colores se suman (no se solapan) y la opacidad es la unión. -->
+              <feComposite in="r" in2="g" operator="arithmetic" k1="-1" k2="1" k3="1" k4="0" result="rg" />
+              <feComposite in="rg" in2="b" operator="arithmetic" k1="-1" k2="1" k3="1" k4="0" />
+            </template>
           </filter>
           <clipPath v-for="l in layers.filter((x) => x.clipPoly)" :id="l.clipPoly!.id" :key="l.clipPoly!.id" clipPathUnits="objectBoundingBox">
             <path :d="l.clipPoly!.d" />
@@ -451,7 +513,13 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
           class="clipbox"
           :class="{ shown: layerById.has(s.clip.id) }"
           :data-clip="s.clip.id"
-          :style="{ zIndex: layerById.get(s.clip.id)?.z ?? 0, clipPath: layerById.get(s.clip.id)?.clipPath, mixBlendMode: layerById.get(s.clip.id)?.blend }"
+          :style="{
+            zIndex: layerById.get(s.clip.id)?.z ?? 0,
+            clipPath: layerById.get(s.clip.id)?.clipPath,
+            mixBlendMode: layerById.get(s.clip.id)?.blend,
+            maskImage: layerById.get(s.clip.id)?.softMask,
+            WebkitMaskImage: layerById.get(s.clip.id)?.softMask,
+          }"
         >
           <div class="layer" :style="layerStyle(s.clip.id)">
             <div class="cropbox" :style="{ clipPath: layerById.get(s.clip.id)?.crop }">
@@ -507,6 +575,12 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
             background: layerById.get(s.clip.id)!.dip!.color ? '#fff' : '#000',
             opacity: layerById.get(s.clip.id)!.dip!.alpha,
           }"
+        />
+        <div
+          v-for="(g, gi) in layerById.get(s.clip.id)?.glows ?? []"
+          :key="`glow-${gi}`"
+          class="glow"
+          :style="{ zIndex: layerById.get(s.clip.id)!.z + 1, background: g, mixBlendMode: 'screen' }"
         />
         <PooledMedia
           v-if="s.kind === 'audio' && s.src"
@@ -591,7 +665,8 @@ const isEmpty = computed(() => tl.timeline.tracks.every((t) => !t.clips.length))
   object-fit: fill;
 }
 
-.dip {
+.dip,
+.glow {
   position: absolute;
   inset: 0;
   pointer-events: none;

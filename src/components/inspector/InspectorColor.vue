@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { RotateCcw } from "@lucide/vue";
-import type { Clip, ColorAdjust, Track } from "@/lib/types";
-import { colorMatrix, FILTERS, hasColor, lookOf, matrixValues, NEUTRAL_COLOR } from "@/lib/look";
+import type { Clip, ColorAdjust, ColorWheels, Track } from "@/lib/types";
+import { colorMatrix, FILTERS, hasColor, lookOf, matrixValues, NEUTRAL_COLOR, NEUTRAL_WHEELS, wheelsNeutral, wheelsOf } from "@/lib/look";
+import ColorWheel from "./ColorWheel.vue";
 import { mediaIdOf } from "@/lib/timeline";
 import { fileUrl } from "@/lib/api";
 import { useTimeline } from "@/stores/timeline";
@@ -12,6 +13,8 @@ import * as flows from "@/lib/workflows";
 import { lutFor, lutMissing } from "@/lib/lutCache";
 
 const props = defineProps<{ items: Array<{ track: Track; clip: Clip }> }>();
+/** Ajustes numéricos (las ruedas de color van aparte). */
+type NumKey = Exclude<keyof ColorAdjust, "wheels">;
 const tl = useTimeline();
 const project = useProject();
 
@@ -59,7 +62,7 @@ const commit = (c: Partial<ColorAdjust>, label = "Ajuste de color") => tl.update
 /** El filtro activo es el que coincide exactamente con los ajustes actuales. */
 const activeFilter = computed(() => {
   const c = color.value;
-  return FILTERS.find((f) => (Object.keys(NEUTRAL_COLOR) as Array<keyof ColorAdjust>).every((k) => Math.abs((f.color[k] ?? NEUTRAL_COLOR[k]) - c[k]) < 1e-9))?.id;
+  return FILTERS.find((f) => (Object.keys(NEUTRAL_COLOR) as NumKey[]).every((k) => Math.abs((f.color[k] ?? NEUTRAL_COLOR[k]) - c[k]) < 1e-9))?.id;
 });
 
 function applyFilter(f: (typeof FILTERS)[number]) {
@@ -67,9 +70,21 @@ function applyFilter(f: (typeof FILTERS)[number]) {
   void commit({ ...NEUTRAL_COLOR, ...f.color }, f.id === "none" ? "Quitar filtro" : `Filtro: ${f.label}`);
 }
 
+// --- Ruedas de color ---
+const wheels = computed(() => wheelsOf(color.value));
+const WHEELS = [
+  { key: "lift", label: "Sombras", neutral: 0, range: 0.15, levelRange: 0.3, log: false },
+  { key: "gamma", label: "Medios", neutral: 1, range: 0.5, levelRange: 1, log: true },
+  { key: "gain", label: "Luces", neutral: 1, range: 0.3, levelRange: 0.6, log: false },
+] as const;
+const WHEEL_LABEL = { lift: "Sombras", gamma: "Medios tonos", gain: "Luces" } as const;
+// Solo la rueda que cambia: con varios clips, cada uno conserva sus otras dos ruedas.
+const previewWheel = (key: keyof ColorWheels, v: [number, number, number]) => preview({ wheels: { [key]: v } });
+const commitWheel = (key: keyof ColorWheels, v: [number, number, number]) => commit({ wheels: { [key]: v } }, `Rueda de color: ${WHEEL_LABEL[key]}`);
+
 const changed = computed(() => hasColor(color.value) || color.value.blur > 0 || color.value.vignette > 0);
 
-const SLIDERS: Array<{ key: keyof ColorAdjust; label: string; min: number; max: number; step: number; pct?: boolean; unit?: string; scale?: number; decimals?: number }> = [
+const SLIDERS: Array<{ key: NumKey; label: string; min: number; max: number; step: number; pct?: boolean; unit?: string; scale?: number; decimals?: number }> = [
   { key: "brightness", label: "Brillo", min: 0, max: 2, step: 0.01, pct: true },
   { key: "contrast", label: "Contraste", min: 0, max: 2, step: 0.01, pct: true },
   { key: "saturation", label: "Saturación", min: 0, max: 2, step: 0.01, pct: true },
@@ -167,6 +182,30 @@ const SLIDERS: Array<{ key: keyof ColorAdjust; label: string; min: number; max: 
         @preview="(v) => preview({ [s.key]: v })"
         @commit="(v) => commit({ [s.key]: v })"
       />
+    </section>
+
+    <section class="group">
+      <header class="g-head">
+        <h3>Ruedas de color</h3>
+        <button v-if="!wheelsNeutral(color.wheels)" type="button" class="link" aria-label="Restablecer ruedas de color" @click="commit({ wheels: { ...NEUTRAL_WHEELS } }, 'Restablecer ruedas de color')">
+          <RotateCcw :size="12" />Restablecer
+        </button>
+      </header>
+      <div class="wheels">
+        <ColorWheel
+          v-for="w in WHEELS"
+          :key="w.key"
+          :label="w.label"
+          :model-value="wheels[w.key]"
+          :neutral="w.neutral"
+          :range="w.range"
+          :level-range="w.levelRange"
+          :log="w.log"
+          @preview="(v) => previewWheel(w.key, v)"
+          @commit="(v) => commitWheel(w.key, v)"
+        />
+      </div>
+      <p class="hint faint">Arrastra el punto hacia un color para teñir las sombras, los medios tonos o las luces; la barra sube o baja su nivel. Doble clic para dejarla como estaba.</p>
     </section>
 
     <section class="group">
@@ -319,5 +358,11 @@ h3 {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.wheels {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
 }
 </style>

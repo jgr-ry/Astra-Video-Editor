@@ -5,7 +5,7 @@
 //! `clip-path`) y SVG (`feColorMatrix`, `feGaussianBlur`) sobre cada elemento.
 
 use super::compose::Canvas;
-use crate::timeline::style::{inside_polygons, BlendMode, ChromaParams, ColorMatrix, Crop, Fit, Polygon};
+use crate::timeline::style::{polygon_row_spans, BlendMode, ChromaParams, ColorMatrix, Crop, Fit, Polygon};
 
 /// Tamaño (en píxeles del lienzo) del encuadre de un medio de tamaño `src`.
 pub fn fit_size(src: (u32, u32), canvas: (u32, u32), fit: Fit) -> (f64, f64) {
@@ -71,6 +71,44 @@ pub fn apply_color(buf: &mut [u8], width: u32, m: &ColorMatrix) {
             }
         }
     });
+}
+
+/// Corrección de color de una capa: la matriz de ajustes y, después, las ruedas de color
+/// (tablas por canal), en el mismo orden que el filtro de la vista previa.
+pub struct Grade {
+    matrix: Option<ColorMatrix>,
+    wheels: Option<Box<[[u8; 256]; 3]>>,
+}
+
+impl Grade {
+    pub fn of(c: &crate::timeline::style::ColorAdjust) -> Option<Self> {
+        let matrix = c.has_color().then(|| c.matrix());
+        let wheels = (!c.wheels.is_neutral()).then(|| {
+            let mut t = Box::new([[0u8; 256]; 3]);
+            for (ch, table) in t.iter_mut().enumerate() {
+                for (v, slot) in table.iter_mut().enumerate() {
+                    *slot = (c.wheels.apply(ch, v as f64 / 255.0) * 255.0).round() as u8;
+                }
+            }
+            t
+        });
+        (matrix.is_some() || wheels.is_some()).then_some(Self { matrix, wheels })
+    }
+
+    pub fn apply(&self, buf: &mut [u8], width: u32) {
+        if let Some(m) = &self.matrix {
+            apply_color(buf, width, m);
+        }
+        if let Some(t) = &self.wheels {
+            parallel_rows(buf, width as usize * 4, |_, row| {
+                for px in row.chunks_exact_mut(4) {
+                    for c in 0..3 {
+                        px[c] = t[c][px[c] as usize];
+                    }
+                }
+            });
+        }
+    }
 }
 
 /// Clave de color: quita el color clave (alfa) y su reflejo en el sujeto.
@@ -168,7 +206,12 @@ pub fn keep_rects(dst: &mut Vec<u8>, src: &[u8], width: u32, height: u32, rects:
 
 /// Desenfoque gaussiano de una imagen RGBA (en premultiplicado, para no oscurecer bordes).
 pub fn blur_rgba(buf: &mut [u8], width: u32, height: u32, sigma: f64) {
-    if sigma < 0.3 {
+    blur_rgba_xy(buf, width, height, sigma, sigma);
+}
+
+/// Desenfoque con desviaciones distintas en horizontal y en vertical (en píxeles).
+pub fn blur_rgba_xy(buf: &mut [u8], width: u32, height: u32, sigma_x: f64, sigma_y: f64) {
+    if sigma_x < 0.3 && sigma_y < 0.3 {
         return;
     }
     let (w, h) = (width as usize, height as usize);
@@ -182,7 +225,7 @@ pub fn blur_rgba(buf: &mut [u8], width: u32, height: u32, sigma: f64) {
     }
     std::thread::scope(|s| {
         for p in planes.iter_mut() {
-            s.spawn(move || super::text::blur_mask(p, w, h, sigma as f32));
+            s.spawn(move || super::text::blur_mask_xy(p, w, h, sigma_x as f32, sigma_y as f32));
         }
     });
     for (i, px) in buf.chunks_exact_mut(4).enumerate() {
@@ -196,6 +239,74 @@ pub fn blur_rgba(buf: &mut [u8], width: u32, height: u32, sigma: f64) {
         }
         px[3] = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
     }
+}
+
+/// Separación de los canales de color: el rojo se desplaza `d` píxeles a la
+/// izquierda y el azul a la derecha. Se suman en premultiplicado, como los tres
+/// planos que compone el filtro SVG de la vista previa.
+/// La opacidad es la unión de las tres (`1 − ∏(1 − a)`), como al componer los
+/// tres planos con `feComposite` aritmético `k1 = −1, k2 = k3 = 1`: un píxel
+/// semitransparente sin desplazar no se vuelve opaco.
+pub fn rgb_split(buf: &mut [u8], width: u32, height: u32, d: f64) {
+    let d = d.round() as i64;
+    if d == 0 {
+        return;
+    }
+    let w = width as i64;
+    // El desplazamiento es solo horizontal: cada fila se procesa por separado.
+    let _ = height;
+    parallel_rows(buf, width as usize * 4, |_, row| {
+        let src = row.to_vec();
+        let at = |x: i64, c: usize| -> (f32, f32) {
+            if x < 0 || x >= w {
+                return (0.0, 0.0);
+            }
+            let i = (x * 4) as usize;
+            let a = src[i + 3] as f32 / 255.0;
+            (src[i + c] as f32 / 255.0 * a, a)
+        };
+        for x in 0..w {
+            let (r, ar) = at(x + d, 0);
+            let (g, ag) = at(x, 1);
+            let (b, ab) = at(x - d, 2);
+            let a = 1.0 - (1.0 - ar) * (1.0 - ag) * (1.0 - ab);
+            let i = (x * 4) as usize;
+            if a <= 0.0 {
+                row[i..i + 4].copy_from_slice(&[0, 0, 0, 0]);
+                continue;
+            }
+            for (c, v) in [r, g, b].into_iter().enumerate() {
+                row[i + c] = ((v / a).clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+            row[i + 3] = (a * 255.0).round() as u8;
+        }
+    });
+}
+
+/// Suma una luz redonda (fusión «trama») al lienzo: `b + a·c·(1 − b)`, con la
+/// opacidad bajando en línea recta desde el centro hasta el radio.
+pub fn glow(canvas: &mut Canvas, g: &crate::timeline::style::Glow) {
+    if g.alpha <= 0.0 || g.radius <= 0.0 {
+        return;
+    }
+    let (cw, ch) = (canvas.width as f64, canvas.height as f64);
+    let (cx, cy) = (g.cx * cw, g.cy * ch);
+    let col = [g.color.0 as f32, g.color.1 as f32, g.color.2 as f32];
+    let width = canvas.width as usize;
+    parallel_rows(&mut canvas.data, width * 4, |y, row| {
+        let dy = y as f64 + 0.5 - cy;
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let dx = x as f64 + 0.5 - cx;
+            let a = g.alpha_at((dx * dx + dy * dy).sqrt() / ch) as f32;
+            if a <= 0.0 {
+                continue;
+            }
+            for c in 0..3 {
+                let b = px[c] as f32 / 255.0;
+                px[c] = ((b + a * col[c] * (1.0 - b)).clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+    });
 }
 
 /// Voltea una imagen RGBA.
@@ -236,6 +347,8 @@ pub struct Placement {
     pub circle: Option<(f64, f64, f64)>,
     /// Solo dentro de la unión de estos polígonos (en píxeles del lienzo); vacío = nada.
     pub polys: Option<Vec<Polygon>>,
+    /// Borde suave (opacidad en rampa sobre el lienzo).
+    pub soft: Option<crate::timeline::style::SoftEdge>,
     /// Modo de fusión con lo que hay debajo.
     pub blend: BlendMode,
 }
@@ -256,6 +369,7 @@ pub fn draw(canvas: &mut Canvas, src: &[u8], sw: u32, sh: u32, p: &Placement) {
         && p.clip.is_none()
         && p.circle.is_none()
         && p.polys.is_none()
+        && p.soft.is_none()
         && p.blend == BlendMode::Normal;
     if exact {
         canvas.draw(src, sw, sh, x0f.round() as i32, y0f.round() as i32, p.opacity as f32);
@@ -329,6 +443,11 @@ pub fn draw(canvas: &mut Canvas, src: &[u8], sw: u32, sh: u32, p: &Placement) {
     parallel_rows(rows, width * 4, |ry, row| {
         let y = by0 + ry;
         let py = y as f64 + 0.5 - p.cy;
+        // Tramos de la fila dentro de los polígonos (una vez por fila, no por píxel).
+        let spans = p.polys.as_ref().map(|polys| polygon_row_spans(polys, y as f64 + 0.5));
+        if spans.as_ref().is_some_and(|s| s.is_empty()) {
+            return;
+        }
         for x in bx0..bx1 {
             let px = x as f64 + 0.5 - p.cx;
             if let Some((ccx, ccy, r)) = p.circle {
@@ -343,8 +462,9 @@ pub fn draw(canvas: &mut Canvas, src: &[u8], sw: u32, sh: u32, p: &Placement) {
                     continue;
                 }
             }
-            if let Some(polys) = &p.polys {
-                if !inside_polygons(polys, x as f64 + 0.5, y as f64 + 0.5) {
+            if let Some(spans) = &spans {
+                let fx = x as f64 + 0.5;
+                if !spans.iter().any(|&(a, b)| fx >= a && fx < b) {
                     continue;
                 }
             }
@@ -355,7 +475,10 @@ pub fn draw(canvas: &mut Canvas, src: &[u8], sw: u32, sh: u32, p: &Placement) {
                 continue;
             }
             let s = sample((lx + hw) * sx_scale, (ly + hh) * sy_scale);
-            let a = s[3] * op;
+            let a = match &p.soft {
+                Some(soft) => s[3] * op * soft.alpha(x as f64 + 0.5, y as f64 + 0.5, cw, ch) as f32,
+                None => s[3] * op,
+            };
             if a <= 0.0 {
                 continue;
             }
@@ -411,6 +534,74 @@ pub fn fill(canvas: &mut Canvas, color: f64, alpha: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rgb_split_moves_red_left_and_blue_right() {
+        // Una columna blanca en x = 2 de una imagen negra de 5×1.
+        let mut px: Vec<u8> = (0..5).flat_map(|x| if x == 2 { [255, 255, 255, 255] } else { [0, 0, 0, 255] }).collect();
+        rgb_split(&mut px, 5, 1, 1.0);
+        let at = |x: usize| [px[x * 4], px[x * 4 + 1], px[x * 4 + 2]];
+        assert_eq!(at(1), [255, 0, 0], "el rojo, a la izquierda");
+        assert_eq!(at(2), [0, 255, 0]);
+        assert_eq!(at(3), [0, 0, 255], "el azul, a la derecha");
+        // Un blanco semitransparente uniforme no se vuelve opaco (como el filtro SVG:
+        // opacidad unión, y sobre negro se ve igual de claro).
+        let mut soft: Vec<u8> = (0..5).flat_map(|_| [255, 255, 255, 85]).collect();
+        rgb_split(&mut soft, 5, 1, 1.0);
+        let (c, a) = (soft[8] as f64, soft[11] as f64);
+        assert!(a < 255.0 && a > 85.0, "{a}");
+        assert!((c * a / 255.0 - 85.0).abs() < 2.0, "{c} {a}");
+    }
+
+    #[test]
+    fn large_blurs_use_boxes_and_still_look_gaussian() {
+        // Desviación 20: la media y el pico de un punto difuminado, como la gaussiana.
+        let (w, h) = (161usize, 1usize);
+        let mut a = vec![0.0f32; w];
+        a[80] = 1.0;
+        super::super::text::blur_mask_xy(&mut a, w, h, 20.0, 0.0);
+        let sum: f32 = a.iter().sum();
+        assert!((sum - 1.0).abs() < 0.01, "conserva la energía: {sum}");
+        let peak = 1.0 / (20.0 * (2.0 * std::f32::consts::PI).sqrt());
+        assert!((a[80] - peak).abs() / peak < 0.12, "pico {} frente a {peak}", a[80]);
+        assert!(a[80 + 40] < a[80] * 0.2 && a[80 + 40] > 0.0, "a 2σ ya es poco");
+        // En el borde de una imagen opaca la opacidad queda a la mitad, como con la
+        // gaussiana (lo que una pasada saca fuera vuelve en las siguientes).
+        let mut a = vec![1.0f32; 200];
+        super::super::text::blur_mask_xy(&mut a, 200, 1, 20.0, 0.0);
+        assert!((a[199] - 0.5).abs() < 0.03 && (a[0] - 0.5).abs() < 0.03, "borde {} {}", a[0], a[199]);
+        assert!((a[100] - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn glows_screen_onto_the_canvas() {
+        let mut c = Canvas::new(10, 10);
+        for p in c.data.chunks_exact_mut(4) {
+            p.copy_from_slice(&[128, 0, 255, 255]);
+        }
+        let g = crate::timeline::style::Glow { color: (1.0, 0.5, 0.0), alpha: 1.0, cx: 0.55, cy: 0.55, radius: 10.0 };
+        glow(&mut c, &g);
+        // En el centro (5, 5): b + a·c·(1 − b).
+        let i = (5 * 10 + 5) * 4;
+        let b = 128.0 / 255.0;
+        assert_eq!(c.data[i], ((b + (1.0 - b)) * 255.0f64).round() as u8);
+        assert_eq!(c.data[i + 1], (0.5f64 * 255.0).round() as u8);
+        assert_eq!(c.data[i + 2], 255, "el blanco no se pasa");
+    }
+
+    #[test]
+    fn directional_blur_only_spreads_along_its_axis() {
+        // Un punto blanco en el centro de una imagen negra de 21×21.
+        let mut px = vec![0u8; 21 * 21 * 4];
+        for p in px.chunks_exact_mut(4) {
+            p[3] = 255;
+        }
+        let c = (10 * 21 + 10) * 4;
+        px[c..c + 3].copy_from_slice(&[255, 255, 255]);
+        blur_rgba_xy(&mut px, 21, 21, 3.0, 0.0);
+        assert!(px[(10 * 21 + 13) * 4] > 0, "se extiende en horizontal");
+        assert_eq!(px[(13 * 21 + 10) * 4], 0, "no en vertical");
+    }
     use crate::timeline::style::ColorAdjust;
 
     fn at(c: &Canvas, x: u32, y: u32) -> [u8; 4] {
@@ -453,6 +644,15 @@ mod tests {
         let mut c = Canvas::new(8, 8);
         draw(&mut c, &white, 2, 2, &Placement { cx: 4.0, cy: 4.0, w: 8.0, h: 8.0, opacity: 1.0, polys: Some(vec![]), ..Default::default() });
         assert_eq!(at(&c, 4, 4)[0], 0);
+        // Borde suave: opaco a la izquierda, transparente a la derecha y medio en medio.
+        let mut c = Canvas::new(8, 8);
+        let soft = crate::timeline::style::SoftEdge::Linear { angle: 90.0, from: 0.25, to: 0.75 };
+        let big = vec![255u8; 8 * 8 * 4];
+        draw(&mut c, &big, 8, 8, &Placement { cx: 4.0, cy: 4.0, w: 8.0, h: 8.0, opacity: 1.0, soft: Some(soft), ..Default::default() });
+        assert_eq!(at(&c, 0, 4)[0], 255);
+        assert_eq!(at(&c, 7, 4)[0], 0);
+        let mid = at(&c, 3, 4)[0] as i32;
+        assert!((mid - (255.0 * soft.alpha(3.5, 4.0, 8.0, 8.0)).round() as i32).abs() <= 1, "{mid}");
         // Multiplicar: blanco sobre gris deja el gris; negro lo oscurece del todo.
         let mut c = Canvas::new(2, 1);
         fill(&mut c, 0.5, 1.0);

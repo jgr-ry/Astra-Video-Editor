@@ -13,7 +13,7 @@ use super::layer::{self, Placement};
 use super::lut::Lut3d;
 use super::plan::{RenderPlan, VideoSegment, VisualSource};
 use super::text;
-use crate::timeline::style::{animate, transition_frame, ChromaParams, ColorMatrix, Crop, Look};
+use crate::timeline::style::{animate, transition_frame, ChromaParams, Crop, Look};
 use crate::timeline::Frame;
 use super::presets::{audio_args, container_args, video_args, ExportFormat, Quality};
 use crate::cancel::CancelToken;
@@ -169,6 +169,120 @@ fn atempo_chain(speed: f64) -> Option<String> {
     Some(parts.join(","))
 }
 
+/// Cambio de velocidad variable del sonido (como un disco que se acelera y frena:
+/// cambia el tono, igual que la vista previa con `preservesPitch = false`). Recibe el
+/// medio a trozos y entrega las muestras de salida que ya se pueden calcular.
+struct Varispeed {
+    timing: super::plan::CurveTiming,
+    start_us: i64,
+    channels: usize,
+    sample_rate: f64,
+    frames_per_sample: f64,
+    /// Muestras del medio guardadas (intercaladas) y el índice de la primera.
+    src: Vec<f32>,
+    base: usize,
+    /// Muestras de salida ya entregadas.
+    done: u64,
+}
+
+impl Varispeed {
+    /// Posición (en muestras del medio decodificado, con decimales) de la muestra de salida `j`.
+    fn source_pos(&self, j: u64) -> f64 {
+        let us = self.timing.source_us(j as f64 * self.frames_per_sample);
+        (us - self.start_us as f64) / 1e6 * self.sample_rate
+    }
+
+    /// Tramo del medio que representa la muestra de salida `j`: su centro y su anchura
+    /// (más de una muestra cuando va más rápido que el original).
+    fn window(&self, j: u64) -> (f64, f64) {
+        let pos = self.source_pos(j).max(0.0);
+        (pos, (self.source_pos(j + 1) - pos).max(0.0))
+    }
+
+    /// Añade muestras del medio y deja en `out` las de salida que ya se pueden calcular.
+    /// Acelerado, cada muestra es la media de su tramo de la señal interpolada (si no,
+    /// los agudos se doblarían en sonidos que no existen); a velocidad normal o menor,
+    /// se interpola.
+    fn push(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        let ch = self.channels;
+        self.src.extend_from_slice(input);
+        let have = self.base + self.src.len() / ch;
+        out.clear();
+        loop {
+            let (pos, step) = self.window(self.done);
+            if step > 1.0 {
+                // Integral exacta de la recta entre cada par de muestras, con los bordes
+                // del tramo pesados por lo que ocupan.
+                let (a, b) = ((pos - step / 2.0).max(0.0), pos + step / 2.0);
+                let (first, last) = ((a.floor() as usize).max(self.base), b.floor() as usize);
+                if last + 1 >= have || b <= a {
+                    break;
+                }
+                for c in 0..ch {
+                    let at = |i: usize| self.src[(i - self.base) * ch + c] as f64;
+                    let mut acc = 0.0;
+                    for k in first..=last {
+                        let (t0, t1) = ((a - k as f64).max(0.0), (b - k as f64).min(1.0));
+                        if t1 > t0 {
+                            let (s0, s1) = (at(k), at(k + 1));
+                            acc += (t1 - t0) * s0 + (s1 - s0) * (t1 * t1 - t0 * t0) / 2.0;
+                        }
+                    }
+                    out.push((acc / (b - a)) as f32);
+                }
+            } else {
+                let i = pos.floor() as usize;
+                if i + 1 >= have {
+                    break;
+                }
+                let t = (pos - i as f64) as f32;
+                let (a, b) = ((i.max(self.base) - self.base) * ch, (i + 1 - self.base) * ch);
+                for c in 0..ch {
+                    out.push(self.src[a + c] * (1.0 - t) + self.src[b + c] * t);
+                }
+            }
+            self.done += 1;
+        }
+        // Lo que ya no se va a usar se descarta.
+        let (pos, step) = self.window(self.done);
+        let keep_from = ((pos - step.max(1.0) / 2.0).max(0.0).floor() as usize).max(self.base);
+        let drop = (keep_from - self.base).min(self.src.len() / ch);
+        self.src.drain(..drop * ch);
+        self.base += drop;
+    }
+}
+
+/// Ecualización hecha aquí (para los clips con curva de velocidad): biquads en serie,
+/// con su estado por canal.
+struct EqChain {
+    coefs: Vec<[f64; 5]>,
+    /// Estado (x1, x2, y1, y2) de cada filtro y canal.
+    state: Vec<[f64; 4]>,
+    channels: usize,
+}
+
+impl EqChain {
+    fn new(eq: crate::timeline::style::EqPreset, sample_rate: f64, channels: usize) -> Option<Self> {
+        let coefs: Vec<[f64; 5]> = eq.filters().iter().map(|f| f.coefficients(sample_rate)).collect();
+        (!coefs.is_empty()).then(|| Self { state: vec![[0.0; 4]; coefs.len() * channels], coefs, channels })
+    }
+
+    fn process(&mut self, buf: &mut [f32]) {
+        for frame in buf.chunks_exact_mut(self.channels) {
+            for (c, v) in frame.iter_mut().enumerate() {
+                let mut x = *v as f64;
+                for (k, [b0, b1, b2, a1, a2]) in self.coefs.iter().enumerate() {
+                    let s = &mut self.state[k * self.channels + c];
+                    let y = b0 * x + b1 * s[0] + b2 * s[1] - a1 * s[2] - a2 * s[3];
+                    *s = [x, s[0], y, s[2]];
+                    x = y;
+                }
+                *v = x as f32;
+            }
+        }
+    }
+}
+
 /// Mezcla en un archivo de muestras f32 intercaladas, sumando clip a clip.
 struct MixFile {
     file: File,
@@ -229,19 +343,44 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
         if seg.source_channels == Some(1) && ch == 2 {
             filters.push("pan=stereo|c0=c0|c1=c0".into());
         }
-        if let Some(chain) = atempo_chain(seg.speed) {
-            filters.push(chain);
+        if seg.curve.is_none() {
+            if let Some(chain) = atempo_chain(seg.speed) {
+                filters.push(chain);
+            }
         }
-        // Ecualización: los mismos biquads que usa la vista previa con Web Audio.
-        if let Some(chain) = seg.eq.ffmpeg_chain() {
-            filters.push(chain);
+        // Ecualización: los mismos biquads que usa la vista previa con Web Audio. Con
+        // curva de velocidad va después del cambio de velocidad (como en la vista previa,
+        // donde Web Audio filtra lo que sale del <video>), así que se hace aquí abajo.
+        if seg.curve.is_none() {
+            if let Some(chain) = seg.eq.ffmpeg_chain() {
+                filters.push(chain);
+            }
         }
         if !filters.is_empty() {
             cmd.args(["-af", &filters.join(",")]);
         }
         cmd.args(["-ar", &spec.sample_rate.to_string(), "-ac", &ch.to_string()]);
-        cmd.args(["-t", &format!("{:.6}", wanted as f64 / spec.sample_rate as f64)]);
+        // Con curva se lee todo el medio que recorre el tramo, y la velocidad la pone `Varispeed`.
+        let read_secs = match seg.curve {
+            Some(t) => (t.source_us(seg.frames as f64) - seg.source_start_us as f64) / 1e6 + 0.05,
+            None => wanted as f64 / spec.sample_rate as f64,
+        };
+        cmd.args(["-t", &format!("{:.6}", read_secs.max(0.001))]);
         cmd.args(["-f", "f32le", "pipe:1"]);
+        let mut vari = seg.curve.map(|timing| Varispeed {
+            timing,
+            start_us: seg.source_start_us,
+            channels: ch,
+            sample_rate: spec.sample_rate as f64,
+            frames_per_sample: spec.rate.as_f64() / spec.sample_rate as f64,
+            src: Vec::new(),
+            base: 0,
+            done: 0,
+        });
+        let mut decoded: Vec<f32> = Vec::new();
+        let mut eq = if seg.curve.is_some() { EqChain::new(seg.eq, spec.sample_rate as f64, ch) } else { None };
+        // Eco o reverberación: después de la ecualización, como en la vista previa.
+        let mut voice = super::voice::VoiceChain::new(seg.voice, spec.sample_rate as f64, ch);
 
         let mut pending: Vec<u8> = Vec::new();
         let mut written: u64 = 0;
@@ -250,7 +389,28 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
         let varying = seg.fade_in > 0 || seg.fade_out > 0 || !seg.volume_keys.is_empty() || seg.xfade_in.is_some() || seg.xfade_out.is_some();
         let frames_per_sample = spec.rate.as_f64() / spec.sample_rate as f64;
         let frame_bytes = ch * 4;
-        let secs = wanted as f64 / spec.sample_rate as f64;
+        // Suma al mezclador un trozo ya procesado (con la envolvente de volumen).
+        let emit = |chunk: &mut [f32], written: &mut u64, mix: &mut MixFile| -> Result<()> {
+            if *written >= wanted {
+                return Ok(());
+            }
+            let samples = (chunk.len() / ch) as u64;
+            let take = samples.min(wanted - *written) as usize * ch;
+            if varying {
+                // Envolvente (volumen animado y fundidos), muestra a muestra.
+                for (j, frame) in chunk[..take].chunks_exact_mut(ch).enumerate() {
+                    let pos = seg.clip_offset as f64 + (*written + j as u64) as f64 * frames_per_sample;
+                    let g = seg.gain_at(pos) as f32;
+                    for v in frame {
+                        *v *= g;
+                    }
+                }
+            }
+            mix.add(at + *written, &chunk[..take], if varying { 1.0 } else { gain * seg.track_gain as f32 })?;
+            *written += samples.min(wanted - *written);
+            Ok(())
+        };
+        let secs = read_secs.max(wanted as f64 / spec.sample_rate as f64);
         run_streaming(&mut cmd, cancel, Duration::from_secs_f64(secs * 4.0 + 120.0), |bytes| {
             pending.extend_from_slice(bytes);
             let whole = pending.len() / frame_bytes * frame_bytes;
@@ -258,29 +418,39 @@ fn mix_audio(tools: &FfmpegTools, spec: &ExportSpec, path: &Path, cancel: &Cance
                 pending.drain(..whole);
                 return Ok(());
             }
-            floats.clear();
-            floats.extend(pending[..whole].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
-            let samples = (floats.len() / ch) as u64;
-            let take = samples.min(wanted - written) as usize * ch;
-            if varying {
-                // Envolvente (volumen animado y fundidos), muestra a muestra.
-                for (j, frame) in floats[..take].chunks_exact_mut(ch).enumerate() {
-                    let pos = seg.clip_offset as f64 + (written + j as u64) as f64 * frames_per_sample;
-                    let g = seg.gain_at(pos) as f32;
-                    for v in frame {
-                        *v *= g;
-                    }
+            if let Some(v) = vari.as_mut() {
+                decoded.clear();
+                decoded.extend(pending[..whole].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+                v.push(&decoded, &mut floats);
+                pending.drain(..whole);
+                if floats.is_empty() {
+                    return Ok(());
                 }
+                if let Some(eq) = eq.as_mut() {
+                    eq.process(&mut floats);
+                }
+            } else {
+                floats.clear();
+                floats.extend(pending[..whole].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+                pending.drain(..whole);
             }
-            mix.add(at + written, &floats[..take], if varying { 1.0 } else { gain * seg.track_gain as f32 })?;
-            written += samples.min(wanted - written);
-            pending.drain(..whole);
-            Ok(())
+            match voice.as_mut() {
+                Some(v) => {
+                    let mut out = v.process(&floats);
+                    emit(&mut out, &mut written, &mut mix)
+                }
+                None => emit(&mut floats, &mut written, &mut mix),
+            }
         })
         .map_err(|e| match e {
             AstraError::Ffmpeg(msg) => AstraError::Ffmpeg(format!("audio de {}: {msg}", file_name(&seg.path))),
             other => other,
         })?;
+        // El efecto de voz devuelve al final lo que aún tenía pendiente.
+        if let Some(v) = voice.as_mut() {
+            let mut rest = v.finish();
+            emit(&mut rest, &mut written, &mut mix)?;
+        }
         progress((i + 1) as f64 / segments.len() as f64);
     }
     progress(1.0);
@@ -302,6 +472,66 @@ struct FrameStream {
     /// Veces que aún hay que repetir el primer fotograma.
     hold: i64,
     name: String,
+    /// Con curva de velocidad: el medio llega entero (a `rate` fotogramas por segundo
+    /// del medio desde `start_us`) y se elige el que toca en cada fotograma de salida.
+    select: Option<Selector>,
+}
+
+struct Selector {
+    timing: super::plan::CurveTiming,
+    /// Fotogramas por segundo de lo decodificado y número (en el medio) del primero.
+    rate: f64,
+    first: i64,
+    /// Fotogramas del medio recibidos y fotogramas de salida entregados.
+    received: i64,
+    emitted: i64,
+    /// Si FFmpeg ya filtra los que hacen falta: el índice de cada uno de los que llegan.
+    kept: Option<Vec<i64>>,
+}
+
+/// Más tramos que estos y la expresión de `select` sería demasiado larga para la línea
+/// de órdenes: entonces llega todo y se descarta aquí.
+const MAX_SELECT_RUNS: usize = 900;
+
+impl Selector {
+    /// Índice (en lo decodificado) del fotograma del medio que toca en el fotograma de
+    /// salida `n`: el que se ve en su centro, como el `<video>` de la vista previa.
+    fn wanted_at(&self, n: i64) -> i64 {
+        let us = self.timing.source_us(n as f64 + 0.5);
+        ((us / 1e6 * self.rate + 1e-6).floor() as i64 - self.first).max(0)
+    }
+
+    fn wanted(&self) -> i64 {
+        self.wanted_at(self.emitted)
+    }
+
+    /// Índice del último fotograma recibido.
+    fn last_index(&self) -> i64 {
+        match &self.kept {
+            Some(k) => k.get((self.received - 1).max(0) as usize).copied().unwrap_or(i64::MAX),
+            None => self.received - 1,
+        }
+    }
+
+    /// Filtro `select` que deja pasar solo los fotogramas que se van a usar (así no se
+    /// escalan ni se copian los que la curva se salta), en tramos seguidos.
+    fn select_filter(&mut self, frames: i64) -> Option<String> {
+        let mut idx: Vec<i64> = (0..frames).map(|n| self.wanted_at(n)).collect();
+        idx.dedup();
+        let mut runs: Vec<(i64, i64)> = Vec::new();
+        for &i in &idx {
+            match runs.last_mut() {
+                Some(r) if r.1 + 1 == i => r.1 = i,
+                _ => runs.push((i, i)),
+            }
+        }
+        if runs.len() > MAX_SELECT_RUNS {
+            return None;
+        }
+        let expr: Vec<String> = runs.iter().map(|(a, b)| format!("between(n\\,{a}\\,{b})")).collect();
+        self.kept = Some(idx);
+        Some(format!("select={}", expr.join("+")))
+    }
 }
 
 /// Filtros comunes tras escalar: volteos y desenfoque.
@@ -322,20 +552,40 @@ fn finishing_filters(look: &Look, blur_sigma: f64) -> String {
 impl FrameStream {
     fn spawn(tools: &FfmpegTools, path: &Path, seg: &VideoSegment, size: (u32, u32), rate: Rational, blur_sigma: f64) -> Result<Self> {
         let (w, h) = size;
+        let speed = if seg.speed > 0.0 { seg.speed } else { 1.0 };
+        let mut seek_us = seg.source_start_us as f64;
+        let (timing_vf, frames, select) = match seg.curve {
+            Some(timing) => {
+                // Todo el medio que recorre el tramo, a su frecuencia (o a la que haga
+                // falta en el tramo más rápido si no se conoce). Se empieza un poco antes
+                // del primer fotograma para que el corte no se lo salte.
+                let src_rate = seg.source_fps.unwrap_or(rate.as_f64() * speed * 4.0).clamp(1.0, 240.0);
+                let first = (seg.source_start_us as f64 / 1e6 * src_rate + 1e-6).floor() as i64;
+                seek_us = ((first as f64 - 0.25) / src_rate * 1e6).max(0.0);
+                let end_us = timing.source_us(seg.frames as f64);
+                let frames = ((end_us / 1e6 * src_rate).ceil() as i64 - first + 2).max(1);
+                let mut sel = Selector { timing, rate: src_rate, first, received: 0, emitted: 0, kept: None };
+                let mut vf = format!("setpts=PTS-STARTPTS,fps={src_rate:.6}");
+                let mut frames = frames;
+                if let Some(select) = sel.select_filter(seg.frames) {
+                    vf = format!("{vf},{select}");
+                    frames = sel.kept.as_ref().map_or(frames, |k| k.len() as i64);
+                }
+                (vf, frames, Some(sel))
+            }
+            None => (format!("setpts=(PTS-STARTPTS)/{speed:.6},fps={}/{}", rate.num, rate.den), (seg.frames - seg.hold_head).max(1), None),
+        };
         let mut cmd = tools.ffmpeg_cmd();
         cmd.args(["-v", "error", "-nostdin"]);
-        cmd.args(["-ss", &format!("{:.6}", seg.source_start_us as f64 / 1e6)]);
+        cmd.args(["-ss", &format!("{:.6}", seek_us / 1e6)]);
         cmd.arg("-i").arg(path);
         cmd.args(["-an", "-sn", "-dn"]);
-        let speed = if seg.speed > 0.0 { seg.speed } else { 1.0 };
-        let vf = format!(
-            "setpts=(PTS-STARTPTS)/{speed:.6},fps={}/{},scale={w}:{h}:flags=bicubic,setsar=1,format=rgba{}",
-            rate.num,
-            rate.den,
-            finishing_filters(&seg.look, blur_sigma)
-        );
+        let vf = format!("{timing_vf},scale={w}:{h}:flags=bicubic,setsar=1,format=rgba{}", finishing_filters(&seg.look, blur_sigma));
         cmd.args(["-vf", &vf]);
-        let frames = (seg.frames - seg.hold_head).max(1);
+        if select.is_some() {
+            // Los fotogramas que `select` quita no se rellenan con copias.
+            cmd.args(["-fps_mode", "passthrough"]);
+        }
         cmd.args(["-frames:v", &frames.to_string(), "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| {
@@ -362,21 +612,41 @@ impl FrameStream {
                 break;
             }
         });
-        Ok(Self { rx, child: Arc::new(Mutex::new(Some(child))), stderr, last: None, hold: seg.hold_head, name: file_name(path) })
+        Ok(Self { rx, child: Arc::new(Mutex::new(Some(child))), stderr, last: None, hold: seg.hold_head, name: file_name(path), select })
     }
 
     /// Siguiente fotograma; si el medio se acaba antes, repite el último.
     fn next(&mut self, cancel: &CancelToken) -> Result<&[u8]> {
+        if let Some(mut sel) = self.select.take() {
+            // Se descartan los fotogramas del medio que la curva se salta.
+            let want = sel.wanted();
+            let mut ended = false;
+            while (self.last.is_none() || sel.last_index() < want) && !ended {
+                ended = !self.receive(cancel)?;
+                if !ended {
+                    sel.received += 1;
+                }
+            }
+            sel.emitted += 1;
+            self.select = Some(sel);
+            return Ok(self.last.as_deref().expect("fotograma"));
+        }
         if self.last.is_some() && self.hold > 0 {
             self.hold -= 1;
             return Ok(self.last.as_deref().expect("fotograma"));
         }
+        self.receive(cancel)?;
+        Ok(self.last.as_deref().expect("fotograma"))
+    }
+
+    /// Espera el siguiente fotograma del proceso; `false` si ya no hay más (y había alguno).
+    fn receive(&mut self, cancel: &CancelToken) -> Result<bool> {
         let deadline = Instant::now() + Duration::from_secs(120);
         loop {
             match self.rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(buf) => {
                     self.last = Some(buf);
-                    break;
+                    return Ok(true);
                 }
                 Err(RecvTimeoutError::Disconnected) => {
                     if self.last.is_none() {
@@ -385,7 +655,7 @@ impl FrameStream {
                         let msg = stderr_tail(&self.stderr.lock());
                         return Err(AstraError::Ffmpeg(format!("no se pudo decodificar {}: {msg}", self.name)));
                     }
-                    break;
+                    return Ok(false);
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     cancel.check()?;
@@ -395,7 +665,6 @@ impl FrameStream {
                 }
             }
         }
-        Ok(self.last.as_deref().expect("fotograma"))
     }
 }
 
@@ -432,7 +701,7 @@ struct ActiveLayer {
     lut: Option<(Lut3d, f64)>,
     /// Desenfoque estático tras la clave y la LUT (con ellas no se aplica al decodificar).
     post_blur: f64,
-    matrix: Option<ColorMatrix>,
+    grade: Option<layer::Grade>,
     vignette: f64,
     mask: crate::timeline::style::Mask,
     crop: Crop,
@@ -463,7 +732,7 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
     // Con fotogramas clave de escala se decodifica al tamaño mayor que alcanza
     // (hasta 2,5×: más allá no hay más detalle que ganar y la memoria se dispara).
     let scale = look.transform.scale.max(look.max_scale().min(2.5)).max(0.01);
-    let matrix = look.color.has_color().then(|| look.color.matrix());
+    let grade = layer::Grade::of(&look.color);
     let vignette = look.color.vignette;
     let decoded = |base: (f64, f64)| -> (u32, u32) {
         (((base.0 * scale).round() as u32).clamp(1, 8192), ((base.1 * scale).round() as u32).clamp(1, 8192))
@@ -487,11 +756,14 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
     // ¿Alguna de sus transiciones la desenfoca? Entonces hay que guardar la imagen sin acabar.
     let blurs = |w: Option<crate::render::plan::TransitionWindow>| {
         w.is_some_and(|w| {
-            let t = transition_frame(w.kind, 0.5, 1.0);
-            t.out_blur > 0.0 || t.in_blur > 0.0
+            transition_frame(w.kind, 0.5, 1.0).processes_image()
         })
     };
-    let keep_pre = blurs(seg.tr_in) || blurs(seg.tr_out);
+    let keep_pre = blurs(seg.tr_in)
+        || blurs(seg.tr_out)
+        || look.anim_in.kind.processes_image()
+        || look.anim_out.kind.processes_image()
+        || look.effect.is_some_and(|e| e.kind.processes_image());
     // Clave, desenfoque tras la clave y color.
     let prepare_still = |px: &mut Vec<u8>, w: u32, h: u32| {
         if let Some(k) = &chroma {
@@ -503,8 +775,8 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
         if chroma.is_some() || lut.is_some() {
             layer::blur_rgba(px, w, h, post_blur);
         }
-        if let Some(m) = &matrix {
-            layer::apply_color(px, w, m);
+        if let Some(g) = &grade {
+            g.apply(px, w);
         }
     };
     let still = |seg: VideoSegment, mut px: Vec<u8>, w: u32, h: u32, base: (f64, f64)| {
@@ -513,7 +785,7 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
         layer::apply_vignette(&mut px, w, h, vignette);
         layer::apply_mask(&mut px, w, h, &mask);
         layer::apply_crop(&mut px, w, h, &crop);
-        ActiveLayer { seg, source: LayerSource::Still { px, pre }, w, h, base, dscale: scale, chroma: None, lut: None, post_blur: 0.0, matrix: None, vignette, mask, crop, reveal: None, scratch: Vec::new(), reveal_buf: Vec::new() }
+        ActiveLayer { seg, source: LayerSource::Still { px, pre }, w, h, base, dscale: scale, chroma: None, lut: None, post_blur: 0.0, grade: None, vignette, mask, crop, reveal: None, scratch: Vec::new(), reveal_buf: Vec::new() }
     };
     match &seg.source {
         VisualSource::File { path, is_image, display } => {
@@ -525,7 +797,7 @@ fn open_layer(tools: &FfmpegTools, seg: VideoSegment, canvas: (u32, u32), rate: 
             } else {
                 let path = path.clone();
                 let stream = FrameStream::spawn(tools, &path, &seg, (w, h), rate, decode_blur)?;
-                Ok(ActiveLayer { seg, source: LayerSource::Stream(stream), w, h, base, dscale: scale, chroma, lut, post_blur, matrix, vignette, mask, crop, reveal: None, scratch: Vec::new(), reveal_buf: Vec::new() })
+                Ok(ActiveLayer { seg, source: LayerSource::Stream(stream), w, h, base, dscale: scale, chroma, lut, post_blur, grade, vignette, mask, crop, reveal: None, scratch: Vec::new(), reveal_buf: Vec::new() })
             }
         }
         VisualSource::Fill(fill) => {
@@ -594,15 +866,25 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
     let s = &layer.seg;
     let look = &s.look;
     let local = (f - s.clip_start) as f64;
-    let st = animate(local, s.clip_duration as f64, look.fade_in, look.fade_out, look.anim_in, look.anim_out);
+    let mut st = animate(local, s.clip_duration as f64, look.fade_in, look.fade_out, look.anim_in, look.anim_out);
+    if let Some(e) = look.effect {
+        e.apply(&mut st, (local + 0.5) / s.fps);
+    }
     let tf = look.transform_at(local);
     let mut opacity = look.opacity_at(local) * st.opacity;
     let (mut dx, mut dy, mut k) = (st.dx, st.dy, st.scale);
-    let mut rot = 0.0;
+    // Las animaciones de entrada y salida usan las mismas piezas que las transiciones.
+    let mut rot = st.rotation;
     let (mut blur_out, mut blur_in) = (0.0, 0.0);
+    // Estirado, desenfoque de movimiento y separación de colores.
+    let (mut sx, mut sy) = st.stretch;
+    let (mut mbx, mut mby) = st.motion_blur;
+    let mut rgb = st.rgb_split;
+    let mut glows = Vec::new();
     let mut clip = None;
     let mut circle = None;
     let mut polys = None;
+    let mut soft = None;
     let mut dip = None;
     if let Some(p) = s.tr_out.and_then(|w| w.progress(f).map(|p| (w.kind, p))) {
         let t = transition_frame(p.0, p.1, aspect);
@@ -612,6 +894,11 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
         k *= t.out_scale;
         rot += t.out_rotation;
         blur_out = t.out_blur;
+        sx *= t.out_stretch.0;
+        sy *= t.out_stretch.1;
+        mbx = mbx.hypot(t.out_motion_blur.0);
+        mby = mby.hypot(t.out_motion_blur.1);
+        rgb += t.out_rgb_split;
         dip = t.dip;
     }
     if let Some(p) = s.tr_in.and_then(|w| w.progress(f).map(|p| (w.kind, p))) {
@@ -622,6 +909,12 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
         k *= t.in_scale;
         rot += t.in_rotation;
         blur_in = t.in_blur;
+        sx *= t.in_stretch.0;
+        sy *= t.in_stretch.1;
+        mbx = mbx.hypot(t.in_motion_blur.0);
+        mby = mby.hypot(t.in_motion_blur.1);
+        rgb += t.in_rgb_split;
+        glows = t.glows;
         let (x0, y0, x1, y1) = t.in_rect;
         if (x0, y0, x1, y1) != (0.0, 0.0, 1.0, 1.0) {
             clip = Some((x0 * cw, y0 * ch, x1 * cw, y1 * ch));
@@ -630,6 +923,7 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
             circle = Some((cw / 2.0, ch / 2.0, r * (cw * cw + ch * ch).sqrt() / 2.0));
         }
         polys = t.in_polys.map(|ps| ps.into_iter().map(|poly| poly.into_iter().map(|(x, y)| (x * cw, y * ch)).collect()).collect());
+        soft = t.in_soft;
         if t.flash.is_some() {
             dip = t.flash;
         }
@@ -638,27 +932,33 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
     let placement = Placement {
         cx: cw / 2.0 + (tf.x + dx) * cw,
         cy: ch / 2.0 + (tf.y + dy) * ch,
-        w: layer.base.0 * scale,
-        h: layer.base.1 * scale,
+        w: layer.base.0 * scale * sx,
+        h: layer.base.1 * scale * sy,
         rotation: tf.rotation + rot,
         opacity,
         clip,
         circle,
         polys,
+        soft,
         blend: look.blend,
     };
     // Desenfoque de la transición, en píxeles de la capa decodificada (como el estático).
-    let tr_blur = (blur_out * blur_out + blur_in * blur_in).sqrt();
-    let sigma = tr_blur * ch * layer.dscale;
+    let tr_blur = (blur_out * blur_out + blur_in * blur_in + st.blur * st.blur).sqrt();
+    let (sigma_x, sigma_y) = (tr_blur.hypot(mbx) * ch * layer.dscale, tr_blur.hypot(mby) * ch * layer.dscale);
+    let sigma = sigma_x.max(sigma_y);
+    // Separación de colores en píxeles de la capa decodificada (del ancho del cuadro).
+    let rgb_px = rgb * cw * layer.dscale;
+    let effects = sigma >= 0.3 || rgb_px.abs() >= 0.5;
     let (w, h) = (layer.w, layer.h);
     let local_frame = (f - layer.seg.clip_start) as f64;
-    let ActiveLayer { source, chroma, lut, post_blur, matrix, vignette, mask, crop, reveal, scratch, reveal_buf, .. } = layer;
+    let ActiveLayer { source, chroma, lut, post_blur, grade, vignette, mask, crop, reveal, scratch, reveal_buf, .. } = layer;
     // Aparición progresiva del texto: solo las zonas de los caracteres que ya se ven.
     let rects = reveal.as_ref().and_then(|(r, units)| r.progress(local_frame).map(|p| crate::timeline::style::reveal_rects(units, r.kind, p)));
     // Orden de acabado (igual que la vista previa): clave → LUT → color → desenfoque de la
-    // transición → viñeta → máscara → recorte.
+    // transición → separación de colores → viñeta → máscara → recorte.
     let finish = |buf: &mut Vec<u8>| {
-        layer::blur_rgba(buf, w, h, sigma);
+        layer::blur_rgba_xy(buf, w, h, sigma_x, sigma_y);
+        layer::rgb_split(buf, w, h, rgb_px);
         layer::apply_vignette(buf, w, h, *vignette);
         layer::apply_mask(buf, w, h, mask);
         layer::apply_crop(buf, w, h, crop);
@@ -667,7 +967,7 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
         match source {
             LayerSource::Still { px, pre } => {
                 let src: &[u8] = match pre {
-                    Some(pre) if sigma >= 0.3 => {
+                    Some(pre) if effects => {
                         scratch.clear();
                         scratch.extend_from_slice(pre);
                         finish(scratch);
@@ -684,7 +984,7 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
             }
             LayerSource::Stream(stream) => {
                 let px = stream.next(cancel)?;
-                if chroma.is_some() || lut.is_some() || matrix.is_some() || *vignette > 0.0 || !mask.is_none() || !crop.is_none() || sigma >= 0.3 {
+                if chroma.is_some() || lut.is_some() || grade.is_some() || *vignette > 0.0 || !mask.is_none() || !crop.is_none() || effects {
                     scratch.clear();
                     scratch.extend_from_slice(px);
                     if let Some(k) = chroma {
@@ -696,8 +996,8 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
                     if chroma.is_some() || lut.is_some() {
                         layer::blur_rgba(scratch, w, h, *post_blur);
                     }
-                    if let Some(m) = matrix {
-                        layer::apply_color(scratch, w, m);
+                    if let Some(g) = grade {
+                        g.apply(scratch, w);
                     }
                     finish(scratch);
                     layer::draw(canvas, scratch, w, h, &placement);
@@ -712,6 +1012,9 @@ fn draw_layer(canvas: &mut Canvas, layer: &mut ActiveLayer, f: Frame, cancel: &C
     }
     if let Some((color, alpha)) = dip {
         layer::fill(canvas, color, alpha);
+    }
+    for g in &glows {
+        layer::glow(canvas, g);
     }
     Ok(())
 }
@@ -884,6 +1187,66 @@ fn render_video(tools: &FfmpegTools, spec: &ExportSpec, mix: &Path, output: &Pat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn curve_selector(preset: crate::timeline::speed::SpeedPreset, speed: f64) -> Selector {
+        use crate::timeline::{speed::SpeedCurve, TimeBase};
+        let timing = super::super::plan::CurveTiming { curve: SpeedCurve::new(preset), tb: TimeBase::new(Rational::integer(30)), source_in_us: 0, duration: 90, speed, clip_offset: 0 };
+        Selector { timing, rate: 30.0, first: 0, received: 0, emitted: 0, kept: None }
+    }
+
+    #[test]
+    fn varispeed_keeps_a_tone_clean_when_speeding_up() {
+        use crate::timeline::{speed::SpeedCurve, speed::SpeedPreset, TimeBase};
+        // En su primer 42 %, «Salto» va a velocidad constante: 1,3× con esta media.
+        let area = 0.42 + 2.0 * 0.08 * 2.5 + 0.42;
+        let timing = super::super::plan::CurveTiming { curve: SpeedCurve::new(SpeedPreset::JumpCut), tb: TimeBase::new(Rational::integer(30)), source_in_us: 0, duration: 300, speed: 1.3 * area, clip_offset: 0 };
+        let sr = 48_000.0;
+        let src: Vec<f32> = (0..96_000).map(|i| (2.0 * std::f64::consts::PI * 1000.0 * i as f64 / sr).sin() as f32).collect();
+        let mut v = Varispeed { timing, start_us: 0, channels: 1, sample_rate: sr, frames_per_sample: 30.0 / sr, src: Vec::new(), base: 0, done: 0 };
+        let mut out = Vec::new();
+        let mut all = Vec::new();
+        for chunk in src.chunks(4096) {
+            v.push(chunk, &mut out);
+            all.extend_from_slice(&out);
+        }
+        // Medio segundo a 1300 Hz: se ajusta la mejor senoide y se mide lo que sobra.
+        let s = &all[2_000..26_000];
+        let w = 2.0 * std::f64::consts::PI * 1300.0 / sr;
+        let (mut c, mut sn) = (0.0, 0.0);
+        for (i, &x) in s.iter().enumerate() {
+            c += x as f64 * (w * i as f64).cos();
+            sn += x as f64 * (w * i as f64).sin();
+        }
+        let (c, sn) = (2.0 * c / s.len() as f64, 2.0 * sn / s.len() as f64);
+        let (mut sig, mut err) = (0.0, 0.0);
+        for (i, &x) in s.iter().enumerate() {
+            let fit = c * (w * i as f64).cos() + sn * (w * i as f64).sin();
+            sig += fit * fit;
+            err += (x as f64 - fit).powi(2);
+        }
+        let snr = 10.0 * (sig / err).log10();
+        assert!(snr > 40.0, "relación señal/ruido {snr:.1} dB");
+    }
+
+    #[test]
+    fn curved_clips_only_decode_the_frames_they_show() {
+        use crate::timeline::speed::SpeedPreset;
+        let mut sel = curve_selector(SpeedPreset::Bullet, 1.0);
+        let f = sel.select_filter(90).unwrap();
+        let kept = sel.kept.clone().unwrap();
+        // Cada fotograma de salida encuentra el suyo entre los que llegan, en orden.
+        assert!(kept.windows(2).all(|w| w[0] < w[1]));
+        for n in 0..90 {
+            assert!(kept.contains(&sel.wanted_at(n)));
+        }
+        // En el tramo lento se repiten (menos fotogramas que de salida) y van en tramos seguidos.
+        assert!(kept.len() < 90 && f.starts_with("select=between(n\\,"), "{f}");
+        // Acelerado (de media 12×) se salta la mayoría de los fotogramas del medio.
+        let mut fast = curve_selector(SpeedPreset::SpeedUp, 12.0);
+        fast.select_filter(90).unwrap();
+        let k = fast.kept.unwrap();
+        assert!(k.len() <= 90 && *k.last().unwrap() > 900, "{} fotogramas, último {}", k.len(), k.last().unwrap());
+    }
 
     #[test]
     fn samples_and_tempo_are_exact() {

@@ -78,7 +78,7 @@ function visibleClips(track: Track): Clip[] {
 function shown(clip: Clip): Clip {
   if (!dragging.value) return clip;
   const d = ix.displayed(clip);
-  return d.start === clip.start && d.duration === clip.duration && d.sourceInUs === clip.sourceInUs ? clip : { ...clip, ...d };
+  return d.start === clip.start && d.duration === clip.duration && d.sourceInUs === clip.sourceInUs && (d.speed ?? clip.speed) === clip.speed ? clip : { ...clip, ...d };
 }
 
 const movingIds = computed(() => (ix.drag.s.kind === "move" && ix.drag.s.started ? new Set(ix.drag.s.ids) : new Set<Uuid>()));
@@ -281,6 +281,7 @@ function clipMenu(e: MouseEvent, clip: Clip) {
     },
     { id: "scenes", label: "Dividir por cambios de plano", disabled: m?.kind !== "video" || !!clip.freeze, run: () => void flows.splitScenes(clip.id) },
     { id: "silence", label: "Quitar silencios", disabled: !m?.info.audio || !!clip.freeze, run: () => void flows.removeSilences(clip.id) },
+    { id: "beats", label: "Marcar el ritmo", disabled: !m?.info.audio || !!clip.freeze, run: () => void flows.markBeats(clip.id) },
     { id: "normalize", label: "Normalizar volumen", disabled: !m?.info.audio, run: () => void flows.normalizeAudio(ids, -16) },
     {
       id: "denoise",

@@ -23,7 +23,7 @@ const selected = computed(() => {
 const box = computed(() => {
   const l = selected.value;
   if (!l) return null;
-  return { cx: l.center[0], cy: l.center[1], w: l.box.width * l.scale, h: l.box.height * l.scale, rot: l.tf.rotation };
+  return { cx: l.center[0], cy: l.center[1], w: l.box.width * l.scale * l.stretch[0], h: l.box.height * l.scale * l.stretch[1], rot: l.drawnRotation };
 });
 
 type Mode = "move" | "scale" | "rotate";
@@ -41,12 +41,12 @@ function hit(x: number, y: number): LayerView | null {
   const sorted = [...props.layers].sort((a, b) => b.z - a.z);
   for (const l of sorted) {
     if (l.opacity <= 0.02) continue;
-    const rad = (-l.tf.rotation * Math.PI) / 180;
+    const rad = (-l.drawnRotation * Math.PI) / 180;
     const dx = x - l.center[0];
     const dy = y - l.center[1];
     const lx = dx * Math.cos(rad) - dy * Math.sin(rad);
     const ly = dx * Math.sin(rad) + dy * Math.cos(rad);
-    if (Math.abs(lx) <= (l.box.width * l.scale) / 2 && Math.abs(ly) <= (l.box.height * l.scale) / 2) return l;
+    if (Math.abs(lx) <= (l.box.width * l.scale * Math.abs(l.stretch[0])) / 2 && Math.abs(ly) <= (l.box.height * l.scale * Math.abs(l.stretch[1])) / 2) return l;
   }
   return null;
 }

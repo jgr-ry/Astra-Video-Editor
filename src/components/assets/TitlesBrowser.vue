@@ -6,11 +6,12 @@ import type { TextSpec } from "@/lib/types";
 import { useTimeline } from "@/stores/timeline";
 import { useProject } from "@/stores/project";
 import { startDrag } from "@/components/library/useMediaDrag";
+import PreviewScene from "./PreviewScene.vue";
 
 const tl = useTimeline();
 const project = useProject();
 
-const PREVIEW_H = 240;
+const PREVIEW_H = 520; // se rasteriza grande: la miniatura lo amplía
 const specOf = (p: (typeof TITLE_PRESETS)[number]): TextSpec => ({ ...DEFAULT_TEXT, ...p.text });
 
 async function add(p: (typeof TITLE_PRESETS)[number]) {
@@ -37,11 +38,18 @@ function dragFill(e: PointerEvent, p: FillPreset) {
   startDrag(e, { type: "fill", fill: { ...p.fill }, label: p.label }, p.label);
 }
 
-/** Posición aproximada del texto en la miniatura según su desplazamiento. */
-const pos = (p: (typeof TITLE_PRESETS)[number]) => ({
-  left: `${50 + (p.look.transform?.x ?? 0) * 100}%`,
-  top: `${50 + (p.look.transform?.y ?? 0) * 100}%`,
-});
+/** Texto de la miniatura: con su estilo, ampliado para que se lea (a tamaño real queda
+ *  diminuto en una miniatura) y en su sitio del cuadro, sin salirse por los lados. */
+function textStyle(p: (typeof TITLE_PRESETS)[number]) {
+  const prev = textPreview(specOf(p), PREVIEW_H, `preset-${p.id}`);
+  if (!prev) return null;
+  const natural = (prev.width / PREVIEW_H) * 100 * (9 / 16); // % del ancho del cuadro
+  const w = Math.min(84, natural * 2.2);
+  const half = w / 2 + 4;
+  const x = Math.min(100 - half, Math.max(half, 50 + (p.look.transform?.x ?? 0) * 100));
+  const y = Math.min(88, Math.max(12, 50 + (p.look.transform?.y ?? 0) * 100));
+  return { url: prev.url, style: { left: `${x}%`, top: `${y}%`, width: `${w}%` } };
+}
 </script>
 
 <template>
@@ -49,7 +57,7 @@ const pos = (p: (typeof TITLE_PRESETS)[number]) => ({
     <p class="intro faint">Arrastra un título a la línea de tiempo o pulsa <kbd>+</kbd> para añadirlo en el cabezal. Después, escribe tu texto en el inspector.</p>
     <div class="grid">
       <div
-        v-for="p in TITLE_PRESETS"
+        v-for="(p, i) in TITLE_PRESETS"
         :key="p.id"
         class="card"
         role="button"
@@ -60,17 +68,9 @@ const pos = (p: (typeof TITLE_PRESETS)[number]) => ({
         @keydown.enter="add(p)"
       >
         <span class="stage">
-          <img
-            v-if="textPreview(specOf(p), PREVIEW_H, `preset-${p.id}`)"
-            :src="textPreview(specOf(p), PREVIEW_H, `preset-${p.id}`)!.url"
-            alt=""
-            draggable="false"
-            class="t"
-            :style="{
-              ...pos(p),
-              width: `${(textPreview(specOf(p), PREVIEW_H, `preset-${p.id}`)!.width / PREVIEW_H) * 100 * (9 / 16)}%`,
-            }"
-          />
+          <PreviewScene :variant="i % 2 ? 'b' : 'a'" />
+          <span class="shade" />
+          <img v-if="textStyle(p)" :src="textStyle(p)!.url" alt="" draggable="false" class="t" :style="textStyle(p)!.style" />
           <button type="button" class="add" title="Añadir en el cabezal" aria-label="Añadir en el cabezal" @click.stop="add(p)"><Plus :size="14" :stroke-width="2.5" /></button>
         </span>
         <span class="name">{{ p.label }}</span>
@@ -137,18 +137,40 @@ const pos = (p: (typeof TITLE_PRESETS)[number]) => ({
   display: block;
   aspect-ratio: 16 / 9;
   overflow: hidden;
-  border-radius: 6px;
-  background: radial-gradient(circle at 30% 20%, #3b4a6b, #151a26 70%);
-  box-shadow: inset 0 0 0 1px var(--line);
+  border-radius: 7px;
+  background: #05060a;
+  transition:
+    transform var(--dur-fast),
+    box-shadow var(--dur-fast);
+}
+
+.stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.08);
+  pointer-events: none;
+}
+
+/* La escena, apagada para que el texto destaque como en un vídeo real. */
+.shade {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgb(0 0 0 / 0.25), rgb(0 0 0 / 0.45));
 }
 
 .card:hover .stage,
 .card:focus-visible .stage {
-  box-shadow: 0 0 0 2px var(--accent);
+  transform: translateY(-1px);
+  box-shadow:
+    0 0 0 2px var(--accent),
+    0 6px 16px rgb(0 0 0 / 0.4);
 }
 
 .t {
   position: absolute;
+  z-index: 1;
   max-width: 96%;
   transform: translate(-50%, -50%);
   pointer-events: none;
@@ -156,6 +178,7 @@ const pos = (p: (typeof TITLE_PRESETS)[number]) => ({
 
 .add {
   position: absolute;
+  z-index: 2;
   top: 5px;
   right: 5px;
   display: grid;

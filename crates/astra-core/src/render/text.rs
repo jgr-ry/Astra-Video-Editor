@@ -99,37 +99,139 @@ impl Mask {
 
 /// Desenfoque gaussiano separable de una máscara (bordes recortados a cero).
 pub fn blur_mask(a: &mut [f32], w: usize, h: usize, sigma: f32) {
-    if sigma < 0.3 || w == 0 || h == 0 {
-        return;
+    blur_mask_xy(a, w, h, sigma, sigma);
+}
+
+/// Núcleo gaussiano normalizado de desviación `sigma` (vacío si no hace falta desenfocar).
+fn gaussian(sigma: f32) -> (i32, Vec<f32>) {
+    if sigma < 0.3 {
+        return (0, Vec::new());
     }
     let r = (sigma * 3.0).ceil() as i32;
     let kernel: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
     let sum: f32 = kernel.iter().sum();
-    let kernel: Vec<f32> = kernel.iter().map(|k| k / sum).collect();
-    let mut tmp = vec![0.0f32; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let mut acc = 0.0;
-            for (k, kv) in kernel.iter().enumerate() {
-                let sx = x as i32 + k as i32 - r;
-                if sx >= 0 && (sx as usize) < w {
-                    acc += a[y * w + sx as usize] * kv;
-                }
+    (r, kernel.iter().map(|k| k / sum).collect())
+}
+
+/// A partir de esta desviación se usan tres pasadas de caja (como hacen los
+/// navegadores con `feGaussianBlur`): el coste ya no crece con el radio.
+const BOX_SIGMA: f32 = 6.0;
+
+/// Radios de tres desenfoques de caja seguidos que equivalen a una gaussiana de `sigma`.
+fn box_radii(sigma: f32) -> [usize; 3] {
+    let n = 3.0f32;
+    let ideal = (12.0 * sigma * sigma / n + 1.0).sqrt();
+    let mut wl = ideal.floor() as i32;
+    if wl % 2 == 0 {
+        wl -= 1;
+    }
+    let wu = wl + 2;
+    let m = ((12.0 * sigma * sigma - n * (wl * wl) as f32 - 4.0 * n * wl as f32 - 3.0 * n) / (-4.0 * wl as f32 - 4.0)).round() as i32;
+    let mut out = [0usize; 3];
+    for (i, r) in out.iter_mut().enumerate() {
+        let size = if (i as i32) < m { wl } else { wu };
+        *r = ((size.max(1) - 1) / 2) as usize;
+    }
+    out
+}
+
+/// Media móvil de radio `r` a lo largo de una fila o columna (lo de fuera cuenta como 0).
+fn box_line(src: &[f32], dst: &mut [f32], r: usize) {
+    let n = src.len();
+    let norm = 1.0 / (2 * r + 1) as f32;
+    let mut acc: f32 = src.iter().take(r.min(n)).sum();
+    for i in 0..n {
+        if i + r < n {
+            acc += src[i + r];
+        }
+        if i > r {
+            acc -= src[i - r - 1];
+        }
+        dst[i] = acc * norm;
+    }
+}
+
+fn box_blur_axis(a: &mut [f32], w: usize, h: usize, sigma: f32, horizontal: bool) {
+    let radii = box_radii(sigma);
+    let (len, count) = if horizontal { (w, h) } else { (h, w) };
+    // Margen de ceros con todo el alcance de las tres cajas: lo que la primera pasada
+    // deja fuera de la imagen vuelve en las siguientes, como en una gaussiana (y como
+    // en el navegador, que recorta el resultado y no cada pasada).
+    let pad: usize = radii.iter().sum();
+    let mut line = vec![0.0f32; len + 2 * pad];
+    let mut tmp = vec![0.0f32; len + 2 * pad];
+    for k in 0..count {
+        line.fill(0.0);
+        for i in 0..len {
+            line[pad + i] = if horizontal { a[k * w + i] } else { a[i * w + k] };
+        }
+        for &r in &radii {
+            box_line(&line, &mut tmp, r);
+            std::mem::swap(&mut line, &mut tmp);
+        }
+        for i in 0..len {
+            if horizontal {
+                a[k * w + i] = line[pad + i];
+            } else {
+                a[i * w + k] = line[pad + i];
             }
-            tmp[y * w + x] = acc;
         }
     }
-    for y in 0..h {
-        for x in 0..w {
-            let mut acc = 0.0;
-            for (k, kv) in kernel.iter().enumerate() {
-                let sy = y as i32 + k as i32 - r;
-                if sy >= 0 && (sy as usize) < h {
-                    acc += tmp[sy as usize * w + x] * kv;
-                }
-            }
-            a[y * w + x] = acc;
+}
+
+/// Desenfoque gaussiano con una desviación distinta en horizontal y en vertical
+/// (desenfoque de movimiento, como `feGaussianBlur stdDeviation="x y"` de SVG).
+pub fn blur_mask_xy(a: &mut [f32], w: usize, h: usize, sigma_x: f32, sigma_y: f32) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    if sigma_x >= BOX_SIGMA || sigma_y >= BOX_SIGMA {
+        // Cada eje por su lado: el pequeño, exacto; el grande, con cajas.
+        if sigma_x >= BOX_SIGMA {
+            box_blur_axis(a, w, h, sigma_x, true);
+        } else {
+            blur_mask_xy(a, w, h, sigma_x, 0.0);
         }
+        if sigma_y >= BOX_SIGMA {
+            box_blur_axis(a, w, h, sigma_y, false);
+        } else {
+            blur_mask_xy(a, w, h, 0.0, sigma_y);
+        }
+        return;
+    }
+    let (rx, kx) = gaussian(sigma_x);
+    if !kx.is_empty() {
+        let mut tmp = vec![0.0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let mut acc = 0.0;
+                for (k, kv) in kx.iter().enumerate() {
+                    let sx = x as i32 + k as i32 - rx;
+                    if sx >= 0 && (sx as usize) < w {
+                        acc += a[y * w + sx as usize] * kv;
+                    }
+                }
+                tmp[y * w + x] = acc;
+            }
+        }
+        a.copy_from_slice(&tmp);
+    }
+    let (ry, ky) = gaussian(sigma_y);
+    if !ky.is_empty() {
+        let mut tmp = vec![0.0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let mut acc = 0.0;
+                for (k, kv) in ky.iter().enumerate() {
+                    let sy = y as i32 + k as i32 - ry;
+                    if sy >= 0 && (sy as usize) < h {
+                        acc += a[sy as usize * w + x] * kv;
+                    }
+                }
+                tmp[y * w + x] = acc;
+            }
+        }
+        a.copy_from_slice(&tmp);
     }
 }
 

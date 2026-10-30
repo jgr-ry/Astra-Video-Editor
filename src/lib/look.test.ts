@@ -1,5 +1,6 @@
+import type { ColorWheels, EffectKind } from "./types";
 import { describe, expect, it } from "vitest";
-import { animate, layoutPresets, DEFAULT_FILL, fillCss, fillT, revealProgress, revealRects, applyChroma, blendChannel, chromaParams, DEFAULT_CHROMA, BLINDS, evalKeys, transformAt, upsertKey, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame } from "./look";
+import { animate, BARS, TRANSITION_GROUPS, layoutPresets, DEFAULT_FILL, fillCss, fillT, revealProgress, revealRects, applyChroma, blendChannel, chromaParams, DEFAULT_CHROMA, BLINDS, evalKeys, transformAt, upsertKey, colorMatrix, DEFAULT_MASK, fitSize, insidePolygons, lookOf, maskAlpha, NEUTRAL_COLOR, polygonsPath, TRANSITIONS, transitionFrame, type TransitionFrame, wheelTransfer, wheelApply, wheelsNeutral, NEUTRAL_WHEELS, applyEffect, CLIP_EFFECTS, mergeLook, type AnimatedState, softAlpha, softMaskCss, SOFT_WIDTH } from "./look";
 
 const apply = (m: number[][], rgb: [number, number, number]) => [0, 1, 2].map((i) => m[i]![0]! * rgb[0] + m[i]![1]! * rgb[1] + m[i]![2]! * rgb[2] + m[i]![4]!);
 
@@ -42,8 +43,11 @@ describe("animaciones y transiciones", () => {
     expect(transitionFrame("wipeRight", 0.25).inRect).toEqual([0, 0, 0.25, 1]);
   });
 
-  it("el catálogo incluye las 32 transiciones del núcleo, sin repetir", () => {
-    expect(new Set(TRANSITIONS.map((t) => t.kind)).size).toBe(32);
+  it("el catálogo incluye las 59 transiciones del núcleo, sin repetir", () => {
+    expect(TRANSITIONS).toHaveLength(59);
+    // Todos los grupos están en el orden de los catálogos.
+    expect(TRANSITIONS.every((t) => TRANSITION_GROUPS.includes(t.group))).toBe(true);
+    expect(new Set(TRANSITIONS.map((t) => t.kind)).size).toBe(59);
   });
 
   it("cada transición empieza en el saliente y termina en el entrante", () => {
@@ -55,7 +59,8 @@ describe("animaciones y transiciones", () => {
       const asp = 16 / 9;
       const inIris = f.inIris == null || Math.hypot((x - 0.5) * asp, y - 0.5) <= (f.inIris * Math.hypot(asp, 1)) / 2;
       const inPolys = f.inPolys == null || insidePolygons(f.inPolys, x, y);
-      return f.inOpacity > 0 && inRect && inIris && inPolys;
+      const inSoft = f.inSoft == null || softAlpha(f.inSoft, x * asp, y, asp, 1) > 0;
+      return f.inOpacity > 0 && inRect && inIris && inPolys && inSoft;
     };
     // -0 y 0 son lo mismo aquí.
     const z = (v: number) => v + 0;
@@ -67,7 +72,57 @@ describe("animaciones y transiciones", () => {
       const b = transitionFrame(kind, 1);
       expect([b.inOpacity, b.inOffset.map(z), b.inScale, z(b.inRotation), b.inBlur], kind).toEqual([1, [0, 0], 1, 0, 0]);
       expect(grid.every(([x, y]) => visible(b, x, y)), kind).toBe(true);
+      // Sin efectos en los extremos.
+      expect([a.outStretch, a.outMotionBlur.map(z), z(a.outRgbSplit)], kind).toEqual([[1, 1], [0, 0], 0]);
+      expect([b.inStretch, b.inMotionBlur.map(z), z(b.inRgbSplit)], kind).toEqual([[1, 1], [0, 0], 0]);
+      expect([...a.glows, ...b.glows].every((g) => g.alpha === 0), kind).toBe(true);
     }
+  });
+
+  it("transiciones al estilo CapCut: mismos valores de referencia que el núcleo", () => {
+    // Los mismos casos están en capcut_style_transitions_match_shared_reference_values (style.rs).
+    const sw = transitionFrame("swipeLeft", 0.5);
+    expect(sw.outOffset).toEqual([-0.5, 0]);
+    expect(sw.inOffset).toEqual([0.5, 0]);
+    expect(sw.outMotionBlur[0]).toBeCloseTo(0.1, 9);
+    const gl = transitionFrame("glitch", 0.3);
+    expect(gl.inOffset[0]).toBeCloseTo(-0.01701787453598047, 9);
+    expect(gl.inOffset[1]).toBeCloseTo(0.0001256461140015889, 9);
+    expect(gl.inStretch[0]).toBeCloseTo(0.9934188396602036, 9);
+    expect(gl.inRgbSplit).toBeCloseTo(0.015, 9);
+    expect([gl.outOpacity, gl.inOpacity]).toEqual([1, 0]);
+    const sh = transitionFrame("shake", 0.4);
+    expect(sh.outOffset[0]).toBeCloseTo(0.02526133823288354, 9);
+    expect(sh.outOffset[1]).toBeCloseTo(0.021352394385651008, 9);
+    expect(sh.outRotation).toBeCloseTo(-0.014935092467102, 9);
+    expect(transitionFrame("bounceUp", 0.5).inOffset[1]).toBeCloseTo(-0.08769749999999998, 9);
+    // Formas (sin deformarse con el formato del cuadro).
+    const star = transitionFrame("star", 0.4, 16 / 9).inPolys![0]![0]!;
+    expect(star[0]).toBeCloseTo(0.23217430292190383, 12);
+    expect(star[1]).toBeCloseTo(0.14855268036953984, 12);
+    const heart = transitionFrame("heart", 0.5, 16 / 9).inPolys![0]![12]!;
+    expect(heart[0]).toBeCloseTo(1.0619661148169128, 12);
+    expect(heart[1]).toBeCloseTo(0.03793897226164933, 12);
+    const cross = transitionFrame("cross", 0.6, 9 / 16).inPolys![0]![3]!;
+    expect(cross[0]).toBeCloseTo(3.2130473027946773, 12);
+    expect(cross[1]).toBeCloseTo(1.1252092999441101, 12);
+    const fl = transitionFrame("flipV", 0.25);
+    expect(fl.outStretch[0]).toBe(1);
+    expect(fl.outStretch[1]).toBeCloseTo(Math.SQRT1_2, 9);
+    expect(fl.outScale).toBeCloseTo(0.925, 9);
+    const ll = transitionFrame("lightLeak", 0.25).glows;
+    expect(ll).toHaveLength(2);
+    expect(ll[0]!.alpha).toBeCloseTo(0.675, 9);
+    expect(ll[0]!.cx).toBeCloseTo(0.15, 9);
+    expect(ll[1]!.cx).toBeCloseTo(0.9, 9);
+    const bars = transitionFrame("bars", 0.5).inPolys!;
+    expect(bars).toHaveLength(BARS);
+    const io = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+    expect(bars[0]![2]![1]).toBeCloseTo(io(0.5 / 0.7), 9);
+    expect(bars[1]![0]![1]).toBeCloseTo(1 - io(0.44 / 0.7), 9);
+    const pz = transitionFrame("punchZoom", 0.75);
+    expect(pz.inScale).toBeCloseTo(1.25 - 0.25 * 0.875, 9);
+    expect(pz.outScale).toBeCloseTo(1.25, 9);
   });
 
   it("transiciones nuevas: mismos valores de referencia que el núcleo", () => {
@@ -207,5 +262,102 @@ describe("composiciones", () => {
     // Lo que queda visible (la mitad central) se centra en la mitad izquierda.
     expect(l.patch.transform!.x).toBe(-0.25);
     expect(l.patch.keyframes).toEqual({ x: [], y: [], scale: [] });
+  });
+});
+
+describe("animaciones de entrada y salida (mismos casos que el núcleo)", () => {
+  const kinds = ["rotate", "bounce", "blurIn", "swing", "drop", "swipeIn", "stretchIn", "flip", "spiral", "shake", "glitch"] as const;
+  it("terminan con el clip en su sitio y empiezan sin verse", () => {
+    for (const kind of kinds) {
+      const look = lookOf({ animIn: { kind, frames: 30 } });
+      const s = animate(40, 100, look);
+      expect([s.opacity, s.dx + 0, s.dy + 0, s.scale, s.rotation + 0, s.blur], kind).toEqual([1, 0, 0, 1, 0, 0]);
+      expect([s.motionBlur.map((v) => v + 0), s.stretch, s.rgbSplit + 0], kind).toEqual([[0, 0], [1, 1], 0]);
+      const first = animate(-0.5, 100, look);
+      const hidden = first.opacity <= 0 || Math.abs(first.dx) >= 1 || Math.abs(first.dy) >= 1 || first.stretch[0] <= 0;
+      expect(hidden, kind).toBe(true);
+      const out = animate(99.5, 100, lookOf({ animOut: { kind, frames: 30 } }));
+      expect(out.opacity <= 0 || Math.abs(out.dx) >= 1 || Math.abs(out.dy) >= 1 || out.stretch[0] <= 0, kind).toBe(true);
+    }
+  });
+
+  it("coinciden con los valores de referencia", () => {
+    const at = (kind: (typeof kinds)[number]) => animate(9, 100, lookOf({ animIn: { kind, frames: 30 } }));
+    expect(at("rotate").rotation).toBeCloseTo(-57.43416666666667, 9);
+    expect(at("rotate").scale).toBeCloseTo(0.8404606481481481, 9);
+    expect(at("bounce").scale).toBeCloseTo(0.9527686783981482, 9);
+    expect(at("swing").rotation).toBeCloseTo(-9.223911669669036, 9);
+    expect(at("drop").dy).toBeCloseTo(-0.24164930555555564, 9);
+    expect(at("glitch").dx).toBeCloseTo(-0.012064361505770251, 9);
+    expect(at("glitch").rgbSplit).toBeCloseTo(0.0205, 9);
+  });
+});
+
+describe("ruedas de color", () => {
+  it("coinciden con los valores de referencia del núcleo (ColorWheels)", () => {
+    const w: ColorWheels = { lift: [0.1, 0, -0.05], gamma: [1.2, 1, 0.8], gain: [1.1, 0.9, 1] };
+    const [s, i, e] = wheelTransfer(w, 0);
+    expect(s).toBeCloseTo(0.9900000000000001, 12);
+    expect(i).toBeCloseTo(0.11000000000000001, 12);
+    expect(e).toBeCloseTo(0.8333333333333334, 12);
+    expect(wheelApply(w, 0, 0.3)).toBeCloseTo(0.47278316937950327, 12);
+    expect(wheelApply(w, 1, 0.7)).toBeCloseTo(0.63, 12);
+    expect(wheelApply(w, 2, 0.02)).toBe(0);
+    expect(wheelApply(w, 2, 0.5)).toBeCloseTo(0.3943365313847017, 12);
+    expect(wheelsNeutral(undefined)).toBe(true);
+    expect(wheelsNeutral(NEUTRAL_WHEELS)).toBe(true);
+    expect(wheelsNeutral(w)).toBe(false);
+  });
+});
+
+describe("efectos de vídeo", () => {
+  const neutral = (): AnimatedState => ({ opacity: 1, dx: 0, dy: 0, scale: 1, rotation: 0, blur: 0, motionBlur: [0, 0], stretch: [1, 1], rgbSplit: 0 });
+  const at = (kind: EffectKind, t: number) => {
+    const st = neutral();
+    applyEffect(st, { kind, intensity: 0.8, speed: 1 }, t);
+    return st;
+  };
+  it("coinciden con los valores de referencia del núcleo (ClipEffect::apply)", () => {
+    const s = at("shake", 0.37);
+    expect(s.dx).toBeCloseTo(0.005870721907204586, 12);
+    expect(s.dy).toBeCloseTo(-0.004282502540314004, 12);
+    expect(s.rotation).toBeCloseTo(1.0171010204956459, 12);
+    expect(s.scale).toBeCloseTo(1.032, 12);
+    const g = at("glitch", 0.05);
+    expect(g.dx).toBeCloseTo(-0.00846206063877689, 12);
+    expect(g.stretch[0]).toBeCloseTo(0.9887172524816308, 12);
+    expect(g.rgbSplit).toBeCloseTo(0.010441373759184594, 12);
+    expect(at("glitch", 0.3)).toEqual(neutral());
+    expect(at("zoomPulse", 0.6).scale).toBeCloseTo(1.0129213771516579, 12);
+    expect(at("heartbeat", 0.1).scale).toBeCloseTo(1.040902969624544, 12);
+    expect(at("flicker", 0.3).opacity).toBeCloseTo(0.8863104404264819, 12);
+    const f = at("float", 1.3);
+    expect(f.dy).toBeCloseTo(-0.0015039988027716516, 12);
+    expect(f.rotation).toBeCloseTo(0.6442463085688974, 12);
+    expect(CLIP_EFFECTS).toHaveLength(9);
+  });
+});
+
+describe("parches de las ruedas de color", () => {
+  it("cambiar una rueda conserva las otras de cada clip", () => {
+    const base = { color: { wheels: { lift: [0.1, 0, 0] as [number, number, number], gain: [1, 1, 0.8] as [number, number, number] } } };
+    const merged = mergeLook(base, { color: { wheels: { gamma: [1.2, 1, 1] } } });
+    expect(merged.color!.wheels).toEqual({ lift: [0.1, 0, 0], gain: [1, 1, 0.8], gamma: [1.2, 1, 1] });
+    expect(wheelsNeutral({ gamma: [1, 1, 1] })).toBe(true);
+    expect(wheelsNeutral({ gamma: [1.1, 1, 1] })).toBe(false);
+  });
+});
+
+describe("bordes suaves", () => {
+  it("coinciden con los valores de referencia del núcleo (SoftEdge::alpha)", () => {
+    const lin = { kind: "linear" as const, angle: 90, from: 0.3, to: 0.6 };
+    expect(softAlpha(lin, 0.45 * 16, 4, 16, 9)).toBeCloseTo(0.5, 12);
+    expect(softAlpha(lin, 1, 4, 16, 9)).toBe(1);
+    expect(softAlpha(lin, 15, 4, 16, 9)).toBe(0);
+    expect(softAlpha({ kind: "linear", angle: 135, from: 0.2, to: 0.7 }, 5, 3, 16, 9)).toBeCloseTo(0.76, 12);
+    expect(softAlpha({ kind: "radial", from: 0.1, to: 0.5 }, 11, 2, 16, 9)).toBeCloseTo(0.18637147556950326, 12);
+    expect(transitionFrame("softWipeRight", 0.5).inSoft).toEqual({ kind: "linear", angle: 90, from: 0.5 - SOFT_WIDTH / 2, to: 0.5 + SOFT_WIDTH / 2 });
+    expect(transitionFrame("softIris", 1).inSoft).toBeNull();
+    expect(softMaskCss(lin)).toBe("linear-gradient(90deg, #000 30%, transparent 60%)");
   });
 });

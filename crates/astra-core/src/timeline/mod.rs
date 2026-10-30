@@ -12,6 +12,7 @@
 //! - los clips de vídeo e imagen van en pistas de vídeo y los de audio en pistas de audio.
 
 pub mod ops;
+pub mod speed;
 pub mod style;
 #[cfg(test)]
 mod tests;
@@ -156,6 +157,41 @@ pub struct Clip {
     /// Ecualización del sonido.
     #[serde(default, skip_serializing_if = "is_no_eq")]
     pub eq: style::EqPreset,
+    /// Curva de velocidad (rampa); `speed` es entonces la velocidad media.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_curve: Option<speed::SpeedCurve>,
+    /// Efecto de voz (eco o reverberación).
+    #[serde(default, skip_serializing_if = "is_no_voice")]
+    pub voice: style::VoiceFx,
+}
+
+fn is_no_voice(v: &style::VoiceFx) -> bool {
+    *v == style::VoiceFx::None
+}
+
+/// Mayor `n ≥ 0` con `ok(n)` (suponiendo que `ok` es cierto hasta un punto y falso después).
+fn largest(ok: impl Fn(i64) -> bool) -> i64 {
+    if !ok(0) {
+        return 0;
+    }
+    let mut hi = 1i64;
+    while ok(hi) && hi < (1 << 40) {
+        hi *= 2;
+    }
+    let mut lo = hi / 2;
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2;
+        if ok(mid) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    if ok(hi) {
+        hi
+    } else {
+        lo
+    }
 }
 
 fn is_no_eq(e: &style::EqPreset) -> bool {
@@ -187,6 +223,109 @@ impl Clip {
         } else {
             tb.source_span_us(frames, self.speed)
         }
+    }
+
+    /// Punto del medio (µs) que se ve a `local` fotogramas del inicio del clip (con
+    /// decimales; puede salirse del clip, en las transiciones). Tiene en cuenta la
+    /// curva de velocidad; sin ella, avanza a la velocidad del clip.
+    pub fn source_at(&self, tb: TimeBase, local: f64) -> f64 {
+        if self.freeze {
+            return self.source_in_us as f64;
+        }
+        let frame_us = tb.frames_to_us(1_000_000) as f64 / 1e6;
+        match &self.speed_curve {
+            Some(c) if self.duration > 0 => speed::source_us(c, tb, self.source_in_us, self.duration, self.speed, local),
+            _ => self.source_in_us as f64 + local * frame_us * self.speed,
+        }
+    }
+
+    /// Fotograma (desde el inicio del clip, con decimales) en el que se ve el punto que
+    /// está `offset_us` después del punto de entrada: la inversa de `source_at`.
+    pub fn local_at_source(&self, tb: TimeBase, offset_us: f64) -> f64 {
+        let frame_us = tb.frames_to_us(1_000_000) as f64 / 1e6;
+        if self.freeze || self.speed <= 0.0 {
+            return 0.0;
+        }
+        if self.speed_curve.is_none() || self.duration <= 0 {
+            return offset_us / (frame_us * self.speed);
+        }
+        // La curva siempre avanza: se acota y se busca por bisección.
+        let target = self.source_in_us as f64 + offset_us;
+        let d = self.duration as f64;
+        let (mut lo, mut hi) = (-d, 2.0 * d);
+        while self.source_at(tb, lo) > target {
+            lo -= d;
+        }
+        while self.source_at(tb, hi) < target {
+            hi += d;
+        }
+        for _ in 0..60 {
+            let mid = (lo + hi) / 2.0;
+            if self.source_at(tb, mid) < target {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        (lo + hi) / 2.0
+    }
+
+    /// Velocidad instantánea a `local` fotogramas del inicio (la media sin curva).
+    pub fn speed_at(&self, local: f64) -> f64 {
+        match &self.speed_curve {
+            Some(c) if self.duration > 0 => self.speed * c.relative_speed(local / self.duration as f64),
+            _ => self.speed,
+        }
+    }
+
+    /// Fotogramas que el clip puede alargarse por el principio sin pedir material
+    /// anterior al inicio del medio (con curva, a la velocidad que tenga allí).
+    pub fn room_before(&self, tb: TimeBase) -> Frame {
+        if self.freeze {
+            return Frame::MAX / 4;
+        }
+        if self.speed_curve.is_none() {
+            return tb.us_to_frames_floor((self.source_in_us as f64 / self.speed).floor() as i64);
+        }
+        largest(|e| self.source_at(tb, -(e as f64)) >= -0.5)
+    }
+
+    /// Fotogramas que el clip puede alargarse por el final sin pasarse de `total_us`.
+    pub fn room_after(&self, tb: TimeBase, total_us: i64) -> Frame {
+        if self.freeze {
+            return Frame::MAX / 4;
+        }
+        if self.speed_curve.is_none() {
+            let end = self.source_in_us + self.source_advance(tb, self.duration);
+            return tb.us_to_frames_floor(((total_us - end).max(0) as f64 / self.speed).floor() as i64);
+        }
+        let d = self.duration as f64;
+        largest(|e| self.source_at(tb, d + e as f64) <= total_us as f64 + 0.5)
+    }
+
+    /// Conserva solo el tramo `[a, b)` del clip (en fotogramas desde su inicio, puede
+    /// salirse por los lados): ajusta el punto de entrada, la duración y, con curva de
+    /// velocidad, su ventana y la velocidad media, para que el contenido no se mueva.
+    /// No cambia `start` (lo decide quien llama).
+    pub fn reshape(&mut self, tb: TimeBase, a: Frame, b: Frame) {
+        if self.freeze {
+            self.duration = b - a;
+            return;
+        }
+        match self.speed_curve {
+            Some(c) if self.duration > 0 => {
+                let d = self.duration as f64;
+                let (sa, sb) = (self.source_at(tb, a as f64), self.source_at(tb, b as f64));
+                self.speed_curve = Some(c.window(a as f64 / d, b as f64 / d));
+                self.source_in_us = sa.round() as i64;
+                let span_us = tb.frames_to_us(b - a) as f64;
+                if span_us > 0.0 {
+                    self.speed = (sb - sa) / span_us;
+                }
+            }
+            _ => self.source_in_us += self.source_advance(tb, a),
+        }
+        self.duration = b - a;
     }
 
     pub fn text(&self) -> Option<&TextSpec> {
@@ -441,8 +580,16 @@ impl Timeline {
             // Una imagen congelada no consume material: no se limita a lo que queda del medio.
             if !c.freeze {
                 if let Some(total) = c.media_id().and_then(|id| media.get(&id)).and_then(|l| l.duration_us) {
-                    let max = to.us_to_frames_floor((((total - c.source_in_us).max(0)) as f64 / c.speed).floor() as i64).max(1);
-                    c.duration = c.duration.min(max);
+                    if c.speed_curve.is_some() {
+                        // Con curva se recorta conservando su trozo de curva.
+                        let max = (c.local_at_source(to, (total - c.source_in_us).max(0) as f64).floor() as Frame).max(1);
+                        if max < c.duration {
+                            c.reshape(to, 0, max);
+                        }
+                    } else {
+                        let max = to.us_to_frames_floor((((total - c.source_in_us).max(0)) as f64 / c.speed).floor() as i64).max(1);
+                        c.duration = c.duration.min(max);
+                    }
                 }
             }
             // Fundidos, animaciones y fotogramas clave conservan su duración real.
@@ -510,6 +657,13 @@ impl Timeline {
                 };
                 if !fits {
                     return bad(format!("Este tipo de medio no puede ir en la pista «{}».", t.name));
+                }
+                if let Some(curve) = &c.speed_curve {
+                    let (lo, hi) = curve.range();
+                    let window_ok = curve.from.is_finite() && curve.to.is_finite() && curve.to > curve.from && curve.from.abs() < 1e6 && curve.to.abs() < 1e6;
+                    if !window_ok || !lo.is_finite() || !hi.is_finite() || lo * c.speed < 0.05 || hi * c.speed > 32.0 {
+                        return bad("La curva de velocidad deja el clip demasiado lento o demasiado rápido.".into());
+                    }
                 }
                 if let Some(total) = limits.duration_us {
                     // Margen de medio fotograma por la conversión fotogramas ↔ µs.

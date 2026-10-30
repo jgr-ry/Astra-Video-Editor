@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { ChevronLeft, ChevronRight, FlipHorizontal2, FlipVertical2, RotateCcw } from "@lucide/vue";
-import type { AnimKind, BlendMode, ChromaKey, Clip, Ease, KeyProp, LookData, MaskShape, Track } from "@/lib/types";
-import { ANIMATIONS, BLEND_MODES, chromaParams, DEFAULT_CHROMA, DEFAULT_MASK, keyAt, lookOf, NEUTRAL_TRANSFORM, opacityAt, transformAt, upsertKey } from "@/lib/look";
+import type { AnimKind, BlendMode, ChromaKey, Clip, Ease, KeyProp, LookData, MaskShape, SpeedPreset, Track } from "@/lib/types";
+import { curveRange as rangeOf, SPEED_PRESETS } from "@/lib/speed";
+import SpeedCurveGraph from "./SpeedCurveGraph.vue";
+import { ANIMATIONS, CLIP_EFFECTS, BLEND_MODES, chromaParams, DEFAULT_CHROMA, DEFAULT_MASK, keyAt, lookOf, NEUTRAL_TRANSFORM, opacityAt, transformAt, upsertKey } from "@/lib/look";
 import { mediaIdOf, textOf } from "@/lib/timeline";
 import { formatTimecode } from "@/lib/timecode";
 import { useTimeline } from "@/stores/timeline";
@@ -64,6 +66,13 @@ function setEase(ease: Ease) {
   void commit({ keyframes }, "Curva de animación");
 }
 
+// --- Efecto de vídeo ---
+function setEffect(kind: string) {
+  const e = CLIP_EFFECTS.find((x) => x.kind === kind);
+  const cur = look.value.effect;
+  void commit({ effect: e ? { kind: e.kind, intensity: cur?.intensity ?? 0.8, speed: cur?.speed ?? 1 } : null }, e ? `Efecto: ${e.label}` : "Quitar efecto");
+}
+
 // --- Velocidad ---
 const SPEEDS = [0.25, 0.5, 1, 1.5, 2, 4];
 const speed = computed(() => speedable.value[0]?.clip.speed ?? 1);
@@ -75,6 +84,38 @@ const speedDuration = computed(() => {
   const c = speedable.value[0]?.clip;
   return c ? formatTimecode(c.duration / tl.fps, tl.rate) : "";
 });
+/** Clips a los que se puede poner curva (los congelados no avanzan). */
+const curvable = computed(() => speedable.value.filter((x) => !x.clip.freeze));
+const curve = computed(() => curvable.value[0]?.clip.speedCurve ?? null);
+async function setCurve(preset: SpeedPreset | null) {
+  await tl.edit({ op: "setSpeedCurve", clipIds: curvable.value.map((x) => x.clip.id), preset }, { select: false });
+}
+/** Cabezal dentro del primer clip con curva (0–1), para marcarlo en el dibujo. */
+const curveAt = computed(() => {
+  const c = curvable.value[0]?.clip;
+  if (!c || !c.speedCurve || tl.playhead < c.start || tl.playhead >= c.start + c.duration) return null;
+  return (tl.playhead - c.start + 0.5) / c.duration;
+});
+const fmtSpeed = (v: number) => (v >= 10 ? v.toFixed(0) : v.toFixed(v >= 1 ? 1 : 2)).replace(".", ",");
+/** Velocidades mínima y máxima del clip con su curva. */
+const curveRange = computed(() => {
+  const c = curvable.value[0]?.clip;
+  if (!c?.speedCurve) return "";
+  const [lo, hi] = rangeOf(c.speedCurve);
+  return `${fmtSpeed(lo * c.speed)}× – ${fmtSpeed(hi * c.speed)}×`;
+});
+/** Velocidades medias que admite la curva (de 0,05× a 32× en su punto más lento y más rápido). */
+const speedLimits = computed<[number, number]>(() => {
+  let [lo, hi] = [0.1, 16];
+  for (const { clip } of curvable.value) {
+    if (!clip.speedCurve) continue;
+    const [a, b] = rangeOf(clip.speedCurve);
+    lo = Math.max(lo, 0.05 / a);
+    hi = Math.min(hi, 32 / b);
+  }
+  return [lo, hi];
+});
+const speedAllowed = (s: number) => s >= speedLimits.value[0] - 1e-9 && s <= speedLimits.value[1] + 1e-9;
 
 // --- Duraciones en segundos ↔ fotogramas ---
 const secToFrames = (s: number) => Math.round(s * tl.fps);
@@ -349,22 +390,58 @@ function resetComposition() {
     <section v-if="speedable.length" class="group">
       <h3>Velocidad</h3>
       <div class="segmented speeds" role="radiogroup" aria-label="Velocidad">
-        <button v-for="s in SPEEDS" :key="s" type="button" class="num" :aria-pressed="Math.abs(speed - s) < 0.001" @click="setSpeed(s)">{{ String(s).replace(".", ",") }}×</button>
+        <button
+          v-for="s in SPEEDS"
+          :key="s"
+          type="button"
+          class="num"
+          :aria-pressed="Math.abs(speed - s) < 0.001"
+          :disabled="!speedAllowed(s)"
+          :title="speedAllowed(s) ? undefined : 'Con esta curva, el clip iría demasiado lento o demasiado rápido'"
+          @click="setSpeed(s)"
+        >
+          {{ String(s).replace(".", ",") }}×
+        </button>
       </div>
       <SliderField
         label="Personalizada"
         :model-value="Math.log2(speed)"
-        :min="Math.log2(0.1)"
-        :max="Math.log2(16)"
+        :min="Math.log2(speedLimits[0])"
+        :max="Math.log2(speedLimits[1])"
         :step="0.01"
         :neutral="0"
         :to-display="(v) => Math.pow(2, v)"
-        :from-display="(v) => Math.log2(Math.max(0.1, v))"
+        :from-display="(v) => Math.log2(Math.min(speedLimits[1], Math.max(speedLimits[0], v)))"
         :decimals="2"
         unit="×"
         @commit="(v) => setSpeed(Math.pow(2, v))"
       />
-      <p class="hint faint num">Duración resultante: {{ speedDuration }}. El sonido mantiene su tono.</p>
+      <template v-if="curvable.length">
+        <div class="g-head">
+          <span class="row-label">Curva</span>
+          <button v-if="curve" type="button" class="link" @click="setCurve(null)"><RotateCcw :size="11" /> Quitar</button>
+        </div>
+        <div class="curves" role="radiogroup" aria-label="Curva de velocidad">
+          <button
+            v-for="p in SPEED_PRESETS"
+            :key="p.kind"
+            type="button"
+            class="curve"
+            role="radio"
+            :aria-checked="curve?.preset === p.kind"
+            :title="p.hint"
+            @click="setCurve(p.kind)"
+          >
+            <SpeedCurveGraph :curve="{ preset: p.kind }" />
+            <span>{{ p.label }}</span>
+          </button>
+        </div>
+        <div v-if="curve" class="curve-now">
+          <SpeedCurveGraph :curve="curve" :at="curveAt" :width="252" :height="44" />
+          <p class="hint faint num">De {{ curveRange }} (media {{ fmtSpeed(speed) }}×). El tono sube y baja con la velocidad.</p>
+        </div>
+      </template>
+      <p class="hint faint num">Duración resultante: {{ speedDuration }}.{{ curve ? "" : " El sonido mantiene su tono." }}</p>
     </section>
 
     <section class="group">
@@ -430,6 +507,47 @@ function resetComposition() {
         @commit="(v) => commit({ animOut: { frames: secToFrames(v) } }, 'Animación')"
       />
     </section>
+
+    <section class="group">
+      <h3>Efecto</h3>
+      <div class="row">
+        <span class="row-label">Tipo</span>
+        <select class="select" aria-label="Efecto de vídeo" :value="look.effect?.kind ?? ''" @change="setEffect(($event.target as HTMLSelectElement).value)">
+          <option value="">Sin efecto</option>
+          <option v-for="e in CLIP_EFFECTS" :key="e.kind" :value="e.kind" :title="e.hint">{{ e.label }}</option>
+        </select>
+      </div>
+      <template v-if="look.effect">
+        <SliderField
+          label="Intensidad"
+          :model-value="look.effect.intensity"
+          :min="0"
+          :max="1"
+          :step="0.01"
+          :neutral="0.8"
+          :to-display="(v) => v * 100"
+          :from-display="(v) => v / 100"
+          unit=" %"
+          @preview="(v) => preview({ effect: { ...look.effect!, intensity: v } })"
+          @commit="(v) => commit({ effect: { ...look.effect!, intensity: v } }, 'Intensidad del efecto')"
+        />
+        <SliderField
+          label="Rapidez"
+          :model-value="Math.log2(look.effect.speed)"
+          :min="-2"
+          :max="2"
+          :step="0.01"
+          :neutral="0"
+          :to-display="(v) => Math.pow(2, v)"
+          :from-display="(v) => Math.log2(Math.min(4, Math.max(0.25, v)))"
+          :decimals="2"
+          unit="×"
+          @preview="(v) => preview({ effect: { ...look.effect!, speed: Math.pow(2, v) } })"
+          @commit="(v) => commit({ effect: { ...look.effect!, speed: Math.round(Math.pow(2, v) * 100) / 100 } }, 'Rapidez del efecto')"
+        />
+      </template>
+      <p class="hint faint">Dura todo el clip y se suma a la animación y a las transiciones.</p>
+    </section>
   </div>
 </template>
 
@@ -494,6 +612,53 @@ h3 {
 .flips {
   display: flex;
   gap: 6px;
+}
+
+.curves {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.curve {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  align-items: center;
+  justify-items: center;
+  gap: 3px;
+  padding: 5px 2px 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: var(--fs-11);
+  cursor: pointer;
+}
+
+.curve span {
+  max-width: 100%;
+  line-height: 1.15;
+  text-align: center;
+}
+
+.curve:hover {
+  color: var(--text);
+  border-color: var(--text-3);
+}
+
+.curve[aria-checked="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.curve-now {
+  display: grid;
+  gap: 4px;
+}
+
+.curve-now :deep(svg) {
+  width: 100%;
+  height: auto;
 }
 
 .flips .btn {

@@ -12,6 +12,7 @@ pub mod pipeline;
 pub mod plan;
 pub mod presets;
 pub mod text;
+pub mod voice;
 
 use crate::ffmpeg::EncoderCatalog;
 use crate::media::MediaItem;

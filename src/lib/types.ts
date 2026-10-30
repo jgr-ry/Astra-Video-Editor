@@ -117,6 +117,13 @@ export interface Transform {
   flipV: boolean;
 }
 
+/** Ruedas de color por canal (R, G, B): elevación, gamma y ganancia. */
+export interface ColorWheels {
+  lift: [number, number, number];
+  gamma: [number, number, number];
+  gain: [number, number, number];
+}
+
 export interface ColorAdjust {
   brightness: number;
   contrast: number;
@@ -127,9 +134,30 @@ export interface ColorAdjust {
   sepia: number;
   blur: number;
   vignette: number;
+  /** Ruedas de color (se omite si son neutras; un parche puede traer solo alguna). */
+  wheels?: Partial<ColorWheels>;
 }
 
-export type AnimKind = "none" | "fade" | "slideLeft" | "slideRight" | "slideUp" | "slideDown" | "zoom" | "kenBurns";
+export type AnimKind =
+  | "none"
+  | "fade"
+  | "slideLeft"
+  | "slideRight"
+  | "slideUp"
+  | "slideDown"
+  | "zoom"
+  | "kenBurns"
+  | "rotate"
+  | "bounce"
+  | "blurIn"
+  | "swing"
+  | "drop"
+  | "swipeIn"
+  | "stretchIn"
+  | "flip"
+  | "spiral"
+  | "shake"
+  | "glitch";
 
 export interface Animation {
   kind: AnimKind;
@@ -206,6 +234,16 @@ export interface LutTable {
   rgb: number[];
 }
 
+/** Efectos de vídeo que duran todo el clip (style.rs, `EffectKind`). */
+export type EffectKind = "shake" | "glitch" | "rgbPulse" | "zoomPulse" | "heartbeat" | "blurPulse" | "flicker" | "float" | "swing";
+
+/** Efecto aplicado a un clip: intensidad (0–1) y rapidez (1 = normal). */
+export interface ClipEffect {
+  kind: EffectKind;
+  intensity: number;
+  speed: number;
+}
+
 export interface LookData {
   lut?: LutRef | null;
   crop?: Partial<Crop>;
@@ -221,6 +259,7 @@ export interface LookData {
   animIn?: Partial<Animation>;
   animOut?: Partial<Animation>;
   mask?: Partial<Mask>;
+  effect?: ClipEffect | null;
 }
 
 /** Aspecto con todos los valores (ver `lookOf`). */
@@ -239,6 +278,7 @@ export interface Look {
   animIn: Animation;
   animOut: Animation;
   mask: Mask;
+  effect: ClipEffect | null;
 }
 
 export type TextAlign = "left" | "center" | "right";
@@ -313,7 +353,34 @@ export type TransitionKind =
   | "doorsOpenV"
   | "boxIn"
   | "wipeDiagonal"
-  | "flash";
+  | "flash"
+  | "swipeLeft"
+  | "swipeRight"
+  | "swipeUp"
+  | "swipeDown"
+  | "glitch"
+  | "rgbSplit"
+  | "shake"
+  | "lightLeak"
+  | "filmBurn"
+  | "bounceUp"
+  | "bounceLeft"
+  | "stretch"
+  | "flipH"
+  | "flipV"
+  | "zoomSpin"
+  | "bars"
+  | "punchZoom"
+  | "star"
+  | "heart"
+  | "hexagon"
+  | "cross"
+  | "softWipeRight"
+  | "softWipeLeft"
+  | "softWipeUp"
+  | "softWipeDown"
+  | "softWipeDiagonal"
+  | "softIris";
 
 export interface Transition {
   id: Uuid;
@@ -344,6 +411,19 @@ export interface TextPreview {
   units: RevealUnit[];
 }
 
+/** Efectos de voz (style.rs, `VoiceFx`). */
+export type VoiceFx = "none" | "echo" | "room" | "hall";
+
+/** Curvas de velocidad predefinidas (timeline/speed.rs). */
+export type SpeedPreset = "montage" | "hero" | "bullet" | "jumpCut" | "flashIn" | "flashOut" | "slowDown" | "speedUp";
+
+/** Curva aplicada a un clip: cuál y qué trozo de ella usa. */
+export interface SpeedCurve {
+  preset: SpeedPreset;
+  from?: number;
+  to?: number;
+}
+
 export interface Clip {
   id: Uuid;
   source: ClipSource;
@@ -362,6 +442,10 @@ export interface Clip {
   freeze?: boolean;
   /** Ecualización del sonido (se omite si no hay). */
   eq?: EqPreset;
+  /** Efecto de voz (se omite si no hay). */
+  voice?: VoiceFx;
+  /** Curva de velocidad; `speed` es entonces la velocidad media. */
+  speedCurve?: SpeedCurve;
 }
 
 export interface Track {
@@ -429,9 +513,11 @@ export type TimelineOp =
       audioFadeIn?: Frame;
       audioFadeOut?: Frame;
       eq?: EqPreset;
+      voice?: VoiceFx;
     }
   | { op: "updateLook"; clipIds: Uuid[]; patch: unknown; label?: string }
   | { op: "setSpeed"; clipIds: Uuid[]; speed: number }
+  | { op: "setSpeedCurve"; clipIds: Uuid[]; preset: SpeedPreset | null }
   | { op: "addText"; text: TextSpec; trackId?: Uuid | null; start: Frame; duration?: Frame | null; look?: LookData | null }
   | { op: "updateText"; clipId: Uuid; patch: Partial<TextSpec> }
   | { op: "addTransition"; leftClipId: Uuid; rightClipId: Uuid; kind: TransitionKind; frames: Frame }
@@ -450,6 +536,7 @@ export type TimelineOp =
   | { op: "updateTrack"; trackId: Uuid; name?: string; locked?: boolean; hidden?: boolean; muted?: boolean; height?: TrackHeight; volume?: number; solo?: boolean }
   | { op: "moveTrack"; trackId: Uuid; index: number }
   | { op: "addMarker"; frame: Frame; name?: string; color?: string }
+  | { op: "addMarkers"; frames: Frame[]; name?: string; color?: string; label?: string }
   | { op: "updateMarker"; markerId: Uuid; frame?: Frame; name?: string; color?: string }
   | { op: "removeMarker"; markerId: Uuid };
 
@@ -523,6 +610,8 @@ export interface AppSettings {
   autosaveIntervalSecs: number;
   autoProxy: boolean;
   reduceMotion: boolean;
+  /** Transiciones, animaciones y efectos favoritos (p. ej. `transition:dissolve`). */
+  favorites?: string[];
 }
 
 export interface ProxyEncoder {

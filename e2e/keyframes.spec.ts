@@ -162,6 +162,23 @@ test("ecualizador del clip", async ({ page }) => {
   await expect.poll(async () => (await audioClip()).eq ?? "none").toBe("none");
 });
 
+test("efectos de voz del clip", async ({ page }) => {
+  await addWithPlus(page, "Tono.wav");
+  await page.locator(".row.audio .clip").first().click();
+  const inspector = page.locator(".inspector");
+  const audioClip = async () => {
+    const s = (await (await fetch(`${CORE}/invoke/project_snapshot`, { method: "POST", body: "{}" })).json()) as ProjectSnapshot;
+    return s.project.timeline.tracks.find((t) => t.kind === "audio")!.clips[0]!;
+  };
+  await inspector.getByRole("radio", { name: "Sala grande" }).click();
+  await expect.poll(async () => (await audioClip()).voice).toBe("hall");
+  await expect(inspector.getByRole("radio", { name: "Sala grande" })).toHaveAttribute("aria-checked", "true");
+  await inspector.getByRole("radio", { name: "Eco" }).click();
+  await expect.poll(async () => (await audioClip()).voice).toBe("echo");
+  await inspector.getByRole("radio", { name: "Sin efecto" }).click();
+  await expect.poll(async () => (await audioClip()).voice ?? "none").toBe("none");
+});
+
 test("bajar la música con la voz", async ({ page }) => {
   await addWithPlus(page, "Plano VP9.webm");
   // El tono, al principio (con + se añade en el cabezal, que queda al final del vídeo).
