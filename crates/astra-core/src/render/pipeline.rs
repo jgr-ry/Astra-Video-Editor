@@ -82,6 +82,13 @@ pub fn temp_output_path(output: &Path) -> PathBuf {
     output.with_file_name(format!(".{stem}.astra-parcial.{ext}"))
 }
 
+/// «Vídeo (2).mp4», el primer nombre libre junto a `output`.
+fn free_sibling(output: &Path) -> Option<PathBuf> {
+    let stem = output.file_stem()?.to_string_lossy().into_owned();
+    let ext = output.extension()?.to_string_lossy().into_owned();
+    (2..1000).map(|n| output.with_file_name(format!("{stem} ({n}).{ext}"))).find(|p| !p.exists())
+}
+
 /// Exporta. `progress(fracción, mensaje)` informa del avance real.
 pub fn run_export(tools: &FfmpegTools, spec: &ExportSpec, cancel: &CancelToken, progress: &dyn Fn(f64, Option<String>)) -> Result<ExportReport> {
     let started = Instant::now();
@@ -122,7 +129,18 @@ pub fn run_export(tools: &FfmpegTools, spec: &ExportSpec, cancel: &CancelToken, 
     if bytes == 0 {
         return Err(AstraError::Ffmpeg("el archivo exportado está vacío".into()));
     }
-    std::fs::rename(&temp_output, &spec.output)?;
+    if let Err(e) = std::fs::rename(&temp_output, &spec.output) {
+        // El archivo anterior está en uso (p. ej. abierto en un reproductor): lo exportado, que
+        // puede haber costado horas, se deja al lado con otro nombre.
+        let Some(kept) = free_sibling(&spec.output).filter(|p| std::fs::rename(&temp_output, p).is_ok()) else { return Err(e.into()) };
+        cleanup.keep_output = true;
+        let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        return Err(AstraError::InvalidInput(format!(
+            "No se pudo reemplazar «{}»: puede que esté abierto en otro programa. Lo exportado está al lado, en «{}».",
+            name(&spec.output),
+            name(&kept)
+        )));
+    }
     cleanup.keep_output = true;
     progress(1.0, Some("Exportación terminada".into()));
     Ok(ExportReport { path: spec.output.clone(), bytes, frames: total, seconds: started.elapsed().as_secs_f64() })

@@ -438,3 +438,58 @@ fn recovery_copy_is_written_for_every_project_even_with_equal_revisions() {
     assert_eq!(offers.len(), 1);
     assert_eq!(offers[0].project_name, "Segundo");
 }
+
+#[test]
+fn recovering_the_open_project_keeps_the_copy_until_it_is_saved() {
+    let env = TestEnv::new();
+    let path = env.workdir("p").join("p.astra");
+    env.editor.new_project("P", ProjectSettings::default()).unwrap();
+    env.editor.save_project_as(&path).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    env.editor.create_bin("Sin guardar", None).unwrap();
+    env.editor.autosave_if_needed(0).unwrap().unwrap();
+
+    // Tras un cierre inesperado se abre el archivo, se ofrece la copia y se acepta.
+    let again = env.restart();
+    let info = again.open_project(&path).unwrap().recovery.expect("se ofrece la copia");
+    again.recover(info.project_id).unwrap();
+
+    // Y si vuelve a cerrarse antes de guardar, la copia sigue ahí.
+    assert_eq!(env.restart().recoveries().len(), 1);
+}
+
+#[test]
+fn opening_another_project_does_not_cancel_an_export() {
+    use astra_core::jobs::{JobKind, JobState};
+    use std::time::Duration;
+
+    let env = TestEnv::new();
+    env.editor.new_project("Uno", ProjectSettings::default()).unwrap();
+    let slow = |ctx: &astra_core::jobs::JobContext| {
+        for _ in 0..40 {
+            ctx.check()?;
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    };
+    let jobs = env.editor.job_manager();
+    let export = jobs.spawn(JobKind::Export, "Exportar", None, slow);
+    let import = jobs.spawn(JobKind::Import, "Importar", None, slow);
+    std::thread::sleep(Duration::from_millis(50));
+    env.editor.new_project("Dos", ProjectSettings::default()).unwrap();
+    env.editor.close_project(false).unwrap();
+    assert!(env.editor.clear_cache().is_err(), "la exportación usa la caché");
+    env.wait();
+    assert_eq!(jobs.info(export).unwrap().state, JobState::Succeeded);
+    assert_eq!(jobs.info(import).unwrap().state, JobState::Cancelled);
+}
+
+#[test]
+fn a_second_window_does_not_delete_an_export_in_progress() {
+    let env = TestEnv::new();
+    let work = env.root.path().join("cache").join("export-tmp").join("en-curso");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("mezcla.f32"), b"audio").unwrap();
+    let _second = env.restart();
+    assert!(work.join("mezcla.f32").is_file());
+}

@@ -55,6 +55,8 @@ pub struct ExportCheck {
     /// Mensaje que impide exportar, si lo hay.
     pub error: Option<String>,
     pub path: PathBuf,
+    /// Ya hay un archivo ahí: la interfaz pregunta antes de reemplazarlo.
+    pub exists: bool,
     pub frames: i64,
     pub duration_seconds: f64,
     pub estimated_bytes: u64,
@@ -95,7 +97,7 @@ pub fn normalized_png(path: &Path) -> PathBuf {
 
 const KNOWN_EXTENSIONS: &[&str] = &["mp4", "mov", "webm", "mkv", "m4v", "avi", "m4a", "mp3", "wav", "aac", "flac", "ogg"];
 
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(x), Ok(y)) => x == y,
         _ => a == b,
@@ -162,6 +164,7 @@ pub fn prepare(project: &Project, settings: &ExportSettings, catalog: &EncoderCa
     let check = ExportCheck {
         error,
         path: output.clone(),
+        exists: output.is_file(),
         frames: plan.range.len(),
         duration_seconds: seconds,
         estimated_bytes: estimated,

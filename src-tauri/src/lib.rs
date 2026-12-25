@@ -87,8 +87,8 @@ pub fn run() {
                     return;
                 }
                 let dirty = state.editor.snapshot().map(|s| s.dirty).unwrap_or(false);
-                if dirty {
-                    // La interfaz pregunta si guardar, descartar o cancelar.
+                if dirty || state.editor.job_manager().is_exporting() {
+                    // La interfaz pregunta si guardar, descartar o cancelar (y si se corta la exportación).
                     api.prevent_close();
                     let _ = window.emit(sink::EVENT_CLOSE_REQUESTED, ());
                 } else {

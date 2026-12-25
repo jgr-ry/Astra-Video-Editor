@@ -154,8 +154,7 @@ impl Editor {
     }
 
     pub fn with_tools(paths: AppPaths, sink: Arc<dyn EventSink>, tools: Option<FfmpegTools>, tools_error: Option<String>) -> Self {
-        // Restos de exportaciones interrumpidas (cierre inesperado).
-        let _ = std::fs::remove_dir_all(paths.cache_dir.join("export-tmp"));
+        remove_old_export_leftovers(&paths.cache_dir.join("export-tmp"));
         let settings_store = SettingsStore::new(&paths.config_dir);
         let settings = settings_store.load();
         let editor = Self(Arc::new(Shared {
@@ -281,14 +280,15 @@ impl Editor {
 
     /// Sustituye la sesión actual, cancelando los trabajos de la anterior.
     fn install_session(&self, mut session: Session) -> ProjectSnapshot {
-        self.0.jobs.cancel_all();
+        self.0.jobs.cancel_all_but_exports();
         session.refresh_runtime(&self.0.cache);
         let previous = self.0.session.lock().replace(session);
-        if let Some(prev) = previous {
-            // Cierre limpio del proyecto anterior: su copia de recuperación ya no hace falta.
+        let snapshot = self.snapshot().expect("sesión recién instalada");
+        // Cierre limpio del proyecto anterior: su copia de recuperación ya no hace falta. Si es el
+        // mismo proyecto (se acaba de recuperar), la copia se conserva hasta que se guarde.
+        if let Some(prev) = previous.filter(|p| p.project.id != snapshot.project.id) {
             self.0.recovery.remove(prev.project.id);
         }
-        let snapshot = self.snapshot().expect("sesión recién instalada");
         self.emit_changed(snapshot.revision);
         snapshot
     }
@@ -357,6 +357,9 @@ impl Editor {
 
     /// Vacía la caché y regenera las miniaturas y formas de onda del proyecto abierto.
     pub fn clear_cache(&self) -> Result<CacheInfo> {
+        if self.0.jobs.is_exporting() {
+            return Err(AstraError::InvalidInput("Hay una exportación en marcha: espera a que termine para vaciar la caché.".into()));
+        }
         self.0.jobs.cancel_all();
         self.0.jobs.wait_idle(Duration::from_secs(10));
         self.0.cache.clear()?;
@@ -542,7 +545,7 @@ impl Editor {
         }
         *guard = None;
         drop(guard);
-        self.0.jobs.cancel_all();
+        self.0.jobs.cancel_all_but_exports();
         self.emit_changed(0);
         Ok(())
     }
@@ -1142,7 +1145,7 @@ impl Editor {
         if !matches!(every, 1 | 2 | 4 | 8) {
             return Err(AstraError::InvalidInput("Elige marcar cada 1, 2, 4 u 8 pulsos.".into()));
         }
-        let (clip, _track_id, item, tb) = self.clip_source(clip_id)?;
+        let (clip, track_id, item, tb) = self.clip_source(clip_id)?;
         if item.info.audio.is_none() || clip.freeze {
             return Err(AstraError::InvalidInput("Este clip no tiene sonido.".into()));
         }
@@ -1154,6 +1157,9 @@ impl Editor {
                 editor.notice(NoticeLevel::Info, "No se ha encontrado un ritmo claro", Some("Funciona mejor con música con percusión.".into()));
                 return Ok(());
             };
+            if !editor.clip_unchanged(&clip, track_id) {
+                return Ok(());
+            }
             let to_frame = |sec: f64| -> timeline::Frame {
                 if clip.speed_curve.is_some() {
                     clip.start + clip.local_at_source(tb, sec * 1e6).round() as timeline::Frame
@@ -1550,7 +1556,7 @@ impl Editor {
         let tools = self.tools()?;
         let project = self.with_session(|s| Ok(s.project.clone()))?;
         let out = render::normalized_png(path);
-        if project.media.iter().any(|m| m.path == out) {
+        if project.media.iter().any(|m| render::same_file(&m.path, &out)) {
             return Err(AstraError::InvalidInput("Astra nunca sobrescribe los originales: elige otro nombre.".into()));
         }
         let range = render::plan::FrameRange { start: frame.max(0), end: frame.max(0) + 1 };
@@ -2111,6 +2117,17 @@ impl Editor {
 // ---------------------------------------------------------------------------
 // Funciones auxiliares
 // ---------------------------------------------------------------------------
+
+/// Borra los restos de exportaciones interrumpidas (cierre inesperado). Solo los antiguos:
+/// otra ventana de Astra puede estar exportando ahora mismo.
+fn remove_old_export_leftovers(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e > Duration::from_secs(2 * 24 * 3600)));
+        if old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
 
 fn collection_mut(p: &mut Project, id: Uuid) -> Result<&mut Collection> {
     p.collections

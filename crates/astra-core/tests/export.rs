@@ -255,3 +255,42 @@ fn export_validates_destination_and_content() {
     let err = env.editor.export(settings(m.out.join("y.mp4"), ExportFormat::Mp4H264)).unwrap_err().to_string();
     assert!(err.contains("vacía"), "{err}");
 }
+
+#[test]
+fn an_existing_file_is_announced_before_exporting() {
+    let m = montage();
+    let path = m.out.join("Montaje.wav");
+    let check = |p: &Path| m.env.editor.export_check(&settings(p.to_path_buf(), ExportFormat::Wav)).unwrap();
+    assert!(!check(&path).exists);
+    std::fs::write(&path, b"la exportacion de ayer").unwrap();
+    assert!(check(&path).exists);
+}
+
+/// Un reproductor que tiene abierto el archivo anterior impide sustituirlo en Windows.
+#[cfg(windows)]
+#[test]
+fn a_finished_export_is_kept_when_the_old_file_is_in_use() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let m = montage();
+    let path = m.out.join("Montaje.wav");
+    std::fs::write(&path, b"la exportacion de ayer").unwrap();
+    let open = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+    let r = m.env.editor.export(settings(path.clone(), ExportFormat::Wav)).unwrap();
+    m.env.wait();
+    assert_eq!(m.env.editor.job_manager().info(r.job_id).unwrap().state, JobState::Failed);
+    drop(open);
+    assert_eq!(std::fs::read(&path).unwrap(), b"la exportacion de ayer");
+    let kept = m.out.join("Montaje (2).wav");
+    assert!(std::fs::metadata(&kept).is_ok_and(|x| x.len() > 100_000), "{:?}", std::fs::read_dir(&m.out).unwrap().flatten().map(|e| e.path()).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_captured_frame_never_replaces_an_original() {
+    let m = montage();
+    let original = m.env.root.path().join("media").join("still.png");
+    let before = std::fs::read(&original).unwrap();
+    // En Windows es el mismo archivo aunque cambien las mayúsculas.
+    let same = original.with_file_name(if cfg!(windows) { "STILL.png" } else { "still.png" });
+    assert!(m.env.editor.capture_frame(0, &same).is_err());
+    assert_eq!(std::fs::read(&original).unwrap(), before);
+}

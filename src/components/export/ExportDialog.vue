@@ -14,6 +14,7 @@ import { useProject } from "@/stores/project";
 import { useTimeline } from "@/stores/timeline";
 import { useJobs } from "@/stores/jobs";
 import { useNotices } from "@/stores/notices";
+import { useDialogs } from "@/stores/dialogs";
 
 const emit = defineEmits<{ close: [] }>();
 const project = useProject();
@@ -170,6 +171,7 @@ async function chooseLocation() {
     filters: [{ name: option.value?.label ?? ext.toUpperCase(), extensions: [ext] }],
   });
   if (!picked) return;
+  replaceConfirmed.value = picked;
   form.folder = dirName(picked);
   form.name = baseName(picked).replace(/\.[^.]+$/, "") || form.name;
 }
@@ -196,10 +198,30 @@ const remaining = computed(() => {
 
 const canExport = computed(() => !!option.value?.available && !!exportSettings.value.path && !checkError.value && !checking.value && !starting.value);
 
+/** Archivo que ya se aceptó reemplazar en el diálogo del sistema. */
+const replaceConfirmed = ref("");
+
+/** Pregunta antes de reemplazar un archivo que ya existe. */
+async function mayWrite(): Promise<boolean> {
+  const { exists, path } = await api.exportCheck(exportSettings.value);
+  if (!exists || path === replaceConfirmed.value) return true;
+  const choice = await useDialogs().ask({
+    title: `Ya existe «${baseName(path)}»`,
+    message: "Si continúas, se reemplazará por la exportación nueva.",
+    buttons: [
+      { id: "cancel", label: "Cancelar" },
+      { id: "replace", label: "Reemplazar", kind: "danger" },
+    ],
+    cancelId: "cancel",
+  });
+  return choice === "replace";
+}
+
 async function start() {
   if (!canExport.value) return;
   starting.value = true;
   try {
+    if (!(await mayWrite())) return;
     const r = await api.startExport(exportSettings.value);
     remember({ format: form.format, quality: form.quality, hardware: form.hardware, folder: form.folder });
     jobId.value = r.jobId;

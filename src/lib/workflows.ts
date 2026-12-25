@@ -189,7 +189,20 @@ export async function closeProject(): Promise<void> {
 
 /** Respuesta al botón de cerrar de la ventana con cambios sin guardar. */
 export async function handleCloseRequested(): Promise<void> {
+  if (useJobs().active.some((j) => j.kind === "export")) {
+    const go = await useDialogs().ask({
+      title: "Hay una exportación en marcha",
+      message: "Si sales ahora se cancelará y tendrás que empezarla de nuevo.",
+      buttons: [
+        { id: "exit", label: "Cancelar la exportación y salir", kind: "danger" },
+        { id: "stay", label: "Seguir exportando", kind: "primary" },
+      ],
+      cancelId: "stay",
+    });
+    if (go !== "exit") return;
+  }
   const snap = useProject().snapshot;
+  if (!snap?.dirty) return api.quitApp(false);
   const choice = await useDialogs().ask({
     title: `¿Guardar los cambios de «${snap?.project.name ?? "proyecto"}» antes de salir?`,
     message: "Si no los guardas, se perderán.",

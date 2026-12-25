@@ -718,6 +718,8 @@ export interface ExportOption {
 export interface ExportCheck {
   error: string | null;
   path: string;
+  /** Ya hay un archivo ahí: se pregunta antes de reemplazarlo. */
+  exists: boolean;
   frames: number;
   durationSeconds: number;
   estimatedBytes: number;

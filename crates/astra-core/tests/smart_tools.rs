@@ -523,6 +523,17 @@ fn mark_beats_puts_markers_on_the_rhythm() {
 }
 
 #[test]
+fn beats_are_not_marked_if_the_clip_moved_meanwhile() {
+    let (env, ids) = setup(&["beat_120.wav"]);
+    let clip = add(&env, ids[0], 0);
+    let job = env.editor.mark_beats(clip, 1).unwrap();
+    // Mientras se analiza, se recorta: los pulsos calculados ya no están en su sitio.
+    env.editor.timeline_edit(TimelineOp::Split { frame: 100, clip_ids: Some(vec![clip]) }).unwrap();
+    finish(&env, job);
+    assert!(env.editor.snapshot().unwrap().project.timeline.markers.is_empty());
+}
+
+#[test]
 fn voice_effects_are_exported() {
     use astra_core::timeline::style::VoiceFx;
     // Tono de 0 a 1 s, silencio hasta 2,5 s y tono otra vez.

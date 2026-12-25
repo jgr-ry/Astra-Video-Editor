@@ -309,6 +309,19 @@ impl JobManager {
         }
     }
 
+    /// Cancela lo que depende del proyecto abierto. Las exportaciones siguen: usan el
+    /// proyecto tal y como estaba al empezar y pueden llevar mucho rato en marcha.
+    pub fn cancel_all_but_exports(&self) {
+        for rec in self.inner.jobs.lock().values().filter(|r| r.info.kind != JobKind::Export) {
+            rec.cancel.cancel();
+        }
+    }
+
+    /// Hay alguna exportación en marcha o en cola.
+    pub fn is_exporting(&self) -> bool {
+        self.inner.jobs.lock().values().any(|r| r.info.kind == JobKind::Export && matches!(r.info.state, JobState::Queued | JobState::Running))
+    }
+
     /// Cancela los trabajos pendientes de un medio concreto.
     pub fn cancel_for_media(&self, media_id: Uuid) {
         for rec in self.inner.jobs.lock().values() {
