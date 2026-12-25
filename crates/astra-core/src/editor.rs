@@ -978,7 +978,7 @@ impl Editor {
             std::io::ErrorKind::NotFound => AstraError::NotFound(path.to_path_buf()),
             _ => AstraError::Io(e),
         })?;
-        let cues = crate::subtitles::parse(&String::from_utf8_lossy(&bytes))?;
+        let cues = crate::subtitles::parse(&crate::subtitles::decode(&bytes))?;
         let rate = self.with_session(|s| Ok(s.project.settings.frame_rate))?;
         let tb = TimeBase::new(rate);
         let style = TextSpec {

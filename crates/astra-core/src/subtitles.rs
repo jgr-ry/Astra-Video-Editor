@@ -53,19 +53,44 @@ mod overflow_tests {
 /// Quita etiquetas de formato sencillas (`<i>`, `<b>`, `<font …>`, `{\an8}`).
 fn strip_tags(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    let mut depth_angle = false;
-    let mut depth_brace = false;
-    for c in s.chars() {
-        match c {
-            '<' => depth_angle = true,
-            '>' if depth_angle => depth_angle = false,
-            '{' => depth_brace = true,
-            '}' if depth_brace => depth_brace = false,
-            _ if depth_angle || depth_brace => {}
-            _ => out.push(c),
+    let mut rest = s;
+    while let Some(i) = rest.find(['<', '{']) {
+        let (before, tag) = rest.split_at(i);
+        out.push_str(before);
+        // Un «<» suelto («te quiero <3») es texto: solo es etiqueta si sigue un nombre y se cierra.
+        let close = if tag.starts_with('<') { '>' } else { '}' };
+        // Etiquetas de WebVTT con tiempo: «<00:00:01.500>».
+        let is_tag = |inner: &str| close == '}' || inner.starts_with(|c: char| c.is_ascii_alphabetic() || c == '/') || parse_time(inner).is_some();
+        let end = tag.find(close).filter(|&e| is_tag(&tag[1..e]));
+        match end {
+            Some(end) => rest = &tag[end + 1..],
+            None => {
+                out.push_str(&tag[..1]);
+                rest = &tag[1..];
+            }
         }
     }
+    out.push_str(rest);
     out.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ")
+}
+
+/// Texto de un archivo de subtítulos: UTF-8, UTF-16 con marca o, si no, Windows-1252 (muchos
+/// SRT en español se guardan así).
+pub fn decode(bytes: &[u8]) -> String {
+    let utf16 = |unit: fn([u8; 2]) -> u16| String::from_utf16_lossy(&bytes[2..].chunks_exact(2).map(|b| unit([b[0], b[1]])).collect::<Vec<_>>());
+    match bytes {
+        [0xff, 0xfe, ..] => return utf16(u16::from_le_bytes),
+        [0xfe, 0xff, ..] => return utf16(u16::from_be_bytes),
+        _ => {}
+    }
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}', '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ',
+        '\u{9d}', 'ž', 'Ÿ',
+    ];
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => bytes.iter().map(|&b| if (0x80..0xa0).contains(&b) { HIGH[usize::from(b) - 0x80] } else { char::from(b) }).collect(),
+    }
 }
 
 /// Lee subtítulos SRT o WebVTT. Tolera BOM, CRLF, numeración ausente y líneas en blanco extra.
@@ -104,7 +129,9 @@ fn fmt_time(ms: i64) -> String {
 pub fn to_srt(cues: &[Cue]) -> String {
     let mut out = String::new();
     for (i, c) in cues.iter().enumerate() {
-        out.push_str(&format!("{}\r\n{} --> {}\r\n{}\r\n\r\n", i + 1, fmt_time(c.start_ms), fmt_time(c.end_ms), c.text.replace('\n', "\r\n")));
+        // Una línea en blanco dentro del texto cortaría el subtítulo ahí.
+        let text = c.text.lines().filter(|l| !l.trim().is_empty()).collect::<Vec<_>>().join("\r\n");
+        out.push_str(&format!("{}\r\n{} --> {}\r\n{}\r\n\r\n", i + 1, fmt_time(c.start_ms), fmt_time(c.end_ms), text));
     }
     out
 }
@@ -133,5 +160,29 @@ mod tests {
         assert!(srt.starts_with("1\r\n00:00:01,200 --> 00:00:02,000\r\nCorto"));
         assert_eq!(parse(&srt).unwrap(), cues);
         assert!(parse("nada útil").is_err());
+    }
+
+    #[test]
+    fn files_that_are_not_utf8_keep_their_accents() {
+        let srt = "1\n00:00:01,000 --> 00:00:02,000\n¿Año? – «sí» 5 €\n";
+        // Windows-1252, como lo guardan muchos programas en España.
+        let ansi: Vec<u8> = srt.chars().map(|c| match c { '€' => 0x80, '–' => 0x96, c => u8::try_from(u32::from(c)).unwrap() }).collect();
+        let utf16: Vec<u8> = [0xff, 0xfe].into_iter().chain(srt.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        for bytes in [srt.as_bytes(), &ansi, &utf16] {
+            assert_eq!(parse(&decode(bytes)).unwrap()[0].text, "¿Año? – «sí» 5 €");
+        }
+    }
+
+    #[test]
+    fn a_loose_angle_bracket_is_text() {
+        let cues = parse("1\n00:00:01,000 --> 00:00:02,000\n<i>Te quiero</i> <3 mucho\n").unwrap();
+        assert_eq!(cues[0].text, "Te quiero <3 mucho");
+        assert_eq!(strip_tags("<00:00:01.500><c.rojo>a</c> {b"), "a {b");
+    }
+
+    #[test]
+    fn blank_lines_do_not_cut_an_exported_subtitle() {
+        let cue = Cue { start_ms: 0, end_ms: 1000, text: "Uno\n\nDos".into() };
+        assert_eq!(parse(&to_srt(&[cue])).unwrap()[0].text, "Uno\nDos");
     }
 }
