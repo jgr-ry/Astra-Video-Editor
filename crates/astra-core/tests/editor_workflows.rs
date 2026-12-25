@@ -419,3 +419,22 @@ fn luts_travel_with_the_project() {
     std::fs::write(&junk, "hola").unwrap();
     assert!(env.editor.relink_lut(cold, &junk).is_err());
 }
+
+#[test]
+fn recovery_copy_is_written_for_every_project_even_with_equal_revisions() {
+    let env = TestEnv::new();
+    env.editor.new_project("Primero", ProjectSettings::default()).unwrap();
+    env.editor.create_bin("A", None).unwrap();
+    let last = env.editor.autosave_if_needed(0).unwrap().expect("copia del primero");
+    env.editor.close_project(true).unwrap();
+
+    // El segundo proyecto llega al mismo número de revisión que el último copiado.
+    env.editor.new_project("Segundo", ProjectSettings::default()).unwrap();
+    env.editor.create_bin("B", None).unwrap();
+    assert_eq!(env.editor.snapshot().unwrap().revision, last);
+    env.editor.autosave_if_needed(last).unwrap();
+
+    let offers = env.restart().recoveries();
+    assert_eq!(offers.len(), 1);
+    assert_eq!(offers[0].project_name, "Segundo");
+}

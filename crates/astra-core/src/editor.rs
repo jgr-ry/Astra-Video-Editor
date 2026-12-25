@@ -618,7 +618,12 @@ impl Editor {
         let pending = {
             let guard = self.0.session.lock();
             match guard.as_ref() {
-                Some(s) if s.is_dirty() && s.revision() != last_revision => {
+                // La revisión empieza de nuevo en cada proyecto: si coincide con la última copiada
+                // pero este no tiene copia, es que la última era de otro.
+                Some(s)
+                    if s.is_dirty()
+                        && (s.revision() != last_revision || self.0.recovery.get(s.project.id).is_none()) =>
+                {
                     Some((s.project.clone(), s.path.clone(), s.revision()))
                 }
                 _ => None,
@@ -628,6 +633,15 @@ impl Editor {
             return Ok(None);
         };
         self.0.recovery.write(&project, path.as_deref())?;
+        // Si mientras se escribía se guardó o se cerró el proyecto, la copia ya no vale: al volver a
+        // abrir Astra se ofrecería una versión anterior a la guardada (o algo que se descartó).
+        {
+            let guard = self.0.session.lock();
+            if !guard.as_ref().is_some_and(|s| s.project.id == project.id && s.is_dirty()) {
+                self.0.recovery.remove(project.id);
+                return Ok(None);
+            }
+        }
         log::debug!("Copia de recuperación escrita (revisión {revision})");
         Ok(Some(revision))
     }

@@ -1,7 +1,7 @@
 {
   "name": "astra-video-editor",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "Astra Video Editor: editor de vídeo de escritorio para Windows.",
   "scripts": {
@@ -32,10 +32,10 @@
     "@tauri-apps/cli": "^2.12.4",
     "@types/node": "^22.20.5",
     "@vitejs/plugin-vue": "^6.0.10",
-    "@vue/test-utils": "^2.5.1",
+    "@vue/test-utils": "^2.6.0",
     "jsdom": "^30.1.3",
     "typescript": "~5.9.3",
-    "vite": "^8.3.5",
+    "vite": "^8.4.6",
     "vitest": "^5.0.5",
     "vue-tsc": "^3.3.13"
   },

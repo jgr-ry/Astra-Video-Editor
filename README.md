@@ -131,8 +131,9 @@ pnpm typecheck
 ```
 
 Publicar una versión: sube la versión en `package.json`, `src-tauri/tauri.conf.json` y
-`src-tauri/Cargo.toml`, y crea una etiqueta `vX.Y.Z`. GitHub Actions compila los
-instaladores y deja un borrador de la versión listo para revisar y publicar.
+`Cargo.toml`, compila con `pnpm app:build` y sube los instaladores de `target/release/bundle` a
+una Release con la etiqueta `vX.Y.Z`. También se puede lanzar a mano «Publicar versión» en
+GitHub Actions, que deja un borrador.
 
 ## Documentación
 
