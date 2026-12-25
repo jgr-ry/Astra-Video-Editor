@@ -105,7 +105,7 @@ YouTube, redes, WhatsApp o ProRes, con tu <b>tarjeta gráfica</b> si lo admite, 
 > [!NOTE]
 > El instalador aún no está firmado, así que Windows SmartScreen puede avisar la primera vez: elige **Más información → Ejecutar de todas formas**.
 
-**Actualizaciones:** búscalas cuando quieras en *Ayuda › Buscar actualizaciones*. La app no se conecta por su cuenta.
+**Actualizaciones:** se instalan solas, como en Astra. Busca versiones nuevas en GitHub al abrirse y cada 6 horas, las descarga de fondo y las instala cuando no estás usando el PC, nunca con cambios sin guardar ni una exportación en marcha; después vuelve a abrir tu proyecto. Puedes desactivarlo en *Preferencias › Actualizaciones*.
 
 **¿Es tu primera vez?** La [guía de uso](docs/USER_GUIDE.md) va del primer clip al vídeo terminado, y `F1` muestra todos los atajos.
 
@@ -161,7 +161,7 @@ YouTube, redes, WhatsApp o ProRes, con tu <b>tarjeta gráfica</b> si lo admite, 
 ## 🔒 Privacidad
 
 - **Tus vídeos se quedan en tu PC.** Todo, también las herramientas automáticas, funciona en local.
-- **Sin cuentas ni telemetría.** La app se conecta solo cuando le pides buscar actualizaciones.
+- **Sin cuentas ni telemetría.** La app solo se conecta para buscar actualizaciones en este repositorio, y se puede desactivar.
 - **Nunca modifica tus originales**, y una exportación no puede pisar ninguno.
 - Una exportación sustituye a un archivo que ya existe solo cuando la nueva está completa.
 

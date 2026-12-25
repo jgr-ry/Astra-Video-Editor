@@ -10,6 +10,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   autosaveIntervalSecs: 120,
   autoProxy: true,
   reduceMotion: false,
+  checkUpdates: true,
+  autoUpdate: true,
   favorites: [],
 };
 

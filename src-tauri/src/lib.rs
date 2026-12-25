@@ -1,7 +1,10 @@
 //! Aplicación de escritorio: conecta `astra-core` con la ventana mediante Tauri.
 
 mod commands;
+mod quiet;
+mod release;
 mod sink;
+mod updates;
 
 use astra_core::{AppPaths, Editor};
 use std::path::PathBuf;
@@ -71,13 +74,17 @@ pub fn run() {
             std::fs::create_dir_all(&paths.cache_dir)?;
             app.asset_protocol_scope().allow_directory(&paths.cache_dir, true)?;
 
+            // Tras una actualización se vuelve a abrir el proyecto que había.
+            let reopen = updates::arrived(&paths.data_dir);
+
             let sink = Arc::new(sink::TauriSink::new(app.handle().clone()));
             let editor = Editor::new(paths, sink);
             app.manage(AppState {
                 editor,
                 allow_close: AtomicBool::new(false),
-                startup_file: Mutex::new(startup_project_from_args()),
+                startup_file: Mutex::new(startup_project_from_args().or(reopen)),
             });
+            updates::start(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -161,6 +168,10 @@ pub fn run() {
             commands::delete_collection,
             commands::add_to_collection,
             commands::remove_from_collection,
+            updates::update_info,
+            updates::update_check,
+            updates::update_install,
+            updates::update_hold,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar Astra Video Editor");

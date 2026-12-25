@@ -11,6 +11,7 @@ import { useJobs } from "@/stores/jobs";
 import { useNotices } from "@/stores/notices";
 import { useProject } from "@/stores/project";
 import { useUi } from "@/stores/ui";
+import { useUpdates } from "@/stores/updates";
 import TitleBar from "@/components/shell/TitleBar.vue";
 import WelcomeScreen from "@/components/welcome/WelcomeScreen.vue";
 import Workspace from "@/components/workspace/Workspace.vue";
@@ -30,6 +31,7 @@ const project = useProject();
 const jobs = useJobs();
 const notices = useNotices();
 const ui = useUi();
+const updates = useUpdates();
 
 const dropActive = ref(false);
 const unlisten: UnlistenFn[] = [];
@@ -107,6 +109,7 @@ onMounted(async () => {
     }
     const startup = await api.takeStartupFile();
     if (startup) await flows.openProjectPath(startup);
+    unlisten.push(await updates.start());
   } catch (e) {
     notices.error(e, "Astra no pudo iniciarse correctamente");
   }

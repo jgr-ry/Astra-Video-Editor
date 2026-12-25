@@ -27,7 +27,7 @@ export const useUi = defineStore("ui", () => {
   const shortcutsOpen = ref(false);
   const gettingStartedOpen = ref(false);
   const settingsOpen = ref(false);
-  const settingsSection = ref<"appearance" | "projects" | "storage" | "about">("appearance");
+  const settingsSection = ref<"appearance" | "projects" | "storage" | "updates" | "about">("appearance");
   const missingDialog = ref<{ open: boolean; ids: Uuid[] }>({ open: false, ids: [] });
   const contextMenu = shallowRef<ContextMenuState | null>(null);
   const safeAreas = ref(false);

@@ -212,8 +212,15 @@ PNG. La imagen se añade también a la biblioteca.
 
 - Todo el procesamiento ocurre en tu equipo.
 - Astra no envía estadísticas ni datos de uso.
-- Solo se conecta a internet si pulsas **Buscar actualizaciones** (en **Ayuda**) o abres un
-  enlace de ayuda; esa consulta a GitHub es anónima.
+- Solo se conecta a internet para buscar y descargar versiones nuevas en GitHub, de forma
+  anónima, y si abres un enlace de ayuda.
+
+## Actualizaciones
+
+Astra busca versiones nuevas al abrirse y cada 6 horas, las descarga de fondo y las instala
+cuando no estás usando el equipo: nunca con cambios sin guardar ni una exportación en marcha.
+Después se vuelve a abrir sola con tu proyecto. En **Preferencias › Actualizaciones** puedes
+instalarlas al momento, desactivar **Instalar solas** o no buscarlas.
 
 ## Problemas frecuentes
 

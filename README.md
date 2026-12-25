@@ -105,7 +105,7 @@ YouTube, social media, WhatsApp or ProRes, using your <b>graphics card</b> when 
 > [!NOTE]
 > The installer is not code-signed yet, so Windows SmartScreen may warn the first time: choose **More info → Run anyway**.
 
-**Updates:** check whenever you like from *Ayuda › Buscar actualizaciones*. The app doesn’t go online by itself.
+**Updates:** they install themselves, like in Astra. The app looks for new versions on GitHub at start and every 6 hours, downloads them in the background and installs them when you’re not using the PC, never with unsaved changes or an export running; then it reopens your project. You can turn that off in *Preferencias › Actualizaciones*.
 
 **New to editing?** The [user guide](docs/USER_GUIDE.md) (in Spanish) goes from the first clip to the finished video, and `F1` shows every shortcut.
 
@@ -161,7 +161,7 @@ YouTube, social media, WhatsApp or ProRes, using your <b>graphics card</b> when 
 ## 🔒 Privacy
 
 - **Your videos stay on your PC.** Everything, automatic tools included, runs locally.
-- **No account, no telemetry.** The app goes online only when you ask it to check for updates.
+- **No account, no telemetry.** The app goes online only to look for updates in this repository, and you can turn that off.
 - **Your originals are never modified**, and an export can’t overwrite one of them.
 - An export replaces an existing file only once the new one is complete.
 

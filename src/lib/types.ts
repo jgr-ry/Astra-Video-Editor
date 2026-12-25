@@ -610,6 +610,8 @@ export interface AppSettings {
   autosaveIntervalSecs: number;
   autoProxy: boolean;
   reduceMotion: boolean;
+  checkUpdates: boolean;
+  autoUpdate: boolean;
   /** Transiciones, animaciones y efectos favoritos (p. ej. `transition:dissolve`). */
   favorites?: string[];
 }

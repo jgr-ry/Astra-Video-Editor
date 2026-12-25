@@ -1,7 +1,7 @@
 {
   "name": "astra-video-editor",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.2.0",
   "type": "module",
   "description": "Astra Video Editor: editor de vídeo de escritorio para Windows.",
   "scripts": {

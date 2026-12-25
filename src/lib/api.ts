@@ -28,6 +28,7 @@ import type {
   ExportStarted,
   Uuid,
 } from "./types";
+import type { UpdateAvailable, UpdateInfo, UpdateProgress } from "./updates";
 
 /** Error devuelto por el núcleo, con un código estable y un mensaje para el usuario. */
 export class AstraError extends Error {
@@ -43,12 +44,19 @@ function isPayload(e: unknown): e is ErrorPayload {
   return typeof e === "object" && e !== null && "code" in e && "message" in e;
 }
 
+/** Órdenes en marcha: la aplicación no debe reiniciarse mientras el núcleo trabaja. */
+let running = 0;
+export const runningCalls = () => running;
+
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  running++;
   try {
     return await invoke<T>(cmd, args);
   } catch (e) {
     if (isPayload(e)) throw new AstraError(e);
     throw new AstraError({ code: "internal", message: String(e) });
+  } finally {
+    running--;
   }
 }
 
@@ -72,6 +80,10 @@ export const api = {
   cacheInfo: () => call<CacheInfo>("cache_info"),
   clearCache: () => call<CacheInfo>("clear_cache"),
   quitApp: (discard: boolean) => call<void>("quit_app", { discard }),
+  updateInfo: () => call<UpdateInfo>("update_info"),
+  updateCheck: () => call<UpdateAvailable | null>("update_check"),
+  updateInstall: () => call<void>("update_install"),
+  updateHold: (hold: boolean) => call<void>("update_hold", { hold }),
 
   // Proyecto
   snapshot: () => call<ProjectSnapshot | null>("project_snapshot"),
@@ -146,5 +158,9 @@ export const events = {
   onProjectChanged: (cb: (revision: number) => void): Promise<UnlistenFn> =>
     listen<{ revision: number }>("astra://project-changed", (e) => cb(e.payload.revision)),
   onNotice: (cb: (n: Notice) => void): Promise<UnlistenFn> => listen<Notice>("astra://notice", (e) => cb(e.payload)),
+  onUpdateAvailable: (cb: (u: UpdateAvailable & { auto: boolean }) => void): Promise<UnlistenFn> =>
+    listen<UpdateAvailable & { auto: boolean }>("astra://update-available", (e) => cb(e.payload)),
+  onUpdateProgress: (cb: (p: UpdateProgress) => void): Promise<UnlistenFn> =>
+    listen<UpdateProgress>("astra://update-progress", (e) => cb(e.payload)),
   onCloseRequested: (cb: () => void): Promise<UnlistenFn> => listen("astra://close-requested", () => cb()),
 };

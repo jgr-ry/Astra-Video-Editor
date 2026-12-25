@@ -24,3 +24,23 @@ serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 log.workspace = true
+parking_lot.workspace = true
+# Actualizaciones: la última versión publicada en GitHub (release.rs).
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+semver = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["sync", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+# Cuándo no hay nadie usando el equipo (quiet.rs) y si hay otra ventana del editor (updates.rs).
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_SystemInformation",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+] }
+winreg = "0.55"
+
+[dev-dependencies]
+tempfile.workspace = true

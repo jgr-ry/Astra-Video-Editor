@@ -203,10 +203,15 @@ software (`libopenh264`/`libvpx-vp9` con la compilación LGPL).
 
 ## Privacidad y seguridad
 
-- Sin telemetría. La única conexión a internet es la comprobación manual de
-  actualizaciones (GET anónimo a la API de GitHub) y los enlaces de ayuda, ambos tras un
-  clic de la persona. La CSP solo permite `connect-src` hacia `api.github.com` además del
-  IPC, y el permiso de abrir enlaces está limitado al repositorio del proyecto.
+- Sin telemetría. La única conexión a internet es la de las actualizaciones (peticiones
+  anónimas a GitHub desde Rust, `src-tauri/src/updates.rs`), que se puede desactivar, y los
+  enlaces de ayuda. La interfaz no puede conectarse a nada (`connect-src` solo permite el
+  IPC) y el permiso de abrir enlaces está limitado al repositorio del proyecto.
+- Una actualización solo se instala si su instalador es de una versión publicada en este
+  repositorio y su tamaño y SHA-256 son los que da GitHub. Por su cuenta, solo tras 5 minutos
+  sin nadie en el equipo, sin nada a pantalla completa ni cámara o micrófono en uso, sin
+  cambios sin guardar, sin trabajos en marcha y sin otra ventana del editor abierta. Un
+  intento fallido no se repite solo.
 - El protocolo `asset` empieza con el ámbito vacío; el núcleo solo autoriza los archivos
   de medios del proyecto abierto y la caché.
 - Los originales nunca se abren para escritura; la exportación rechaza un destino que

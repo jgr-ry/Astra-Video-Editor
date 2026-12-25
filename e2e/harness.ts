@@ -57,9 +57,17 @@ async function boot() {
             dataDir: "/tmp",
           };
         case "get_settings":
-          return { theme: "dark", accentColor: "#5b8cff", autosaveEnabled: true, autosaveIntervalSecs: 120, autoProxy: true, reduceMotion: true };
+          return { theme: "dark", accentColor: "#5b8cff", autosaveEnabled: true, autosaveIntervalSecs: 120, autoProxy: true, reduceMotion: true, checkUpdates: true, autoUpdate: true };
         case "update_settings":
           return args.settings;
+        case "update_info":
+          return { current: "0.1.0", supported: true, updatedTo: null };
+        case "update_check":
+          return { version: "0.9.0", notes: "Primera novedad\nSegunda novedad", date: null };
+        case "update_install":
+          throw "unsaved";
+        case "update_hold":
+          return null;
         case "take_startup_file":
           return null;
         case "media_waveform": {

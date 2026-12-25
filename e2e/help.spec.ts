@@ -30,11 +30,25 @@ test("primeros pasos recorre los cinco pasos", async ({ page }) => {
   await expect(dialog).toBeHidden();
 });
 
-test("acerca de muestra la versión y el botón de actualizaciones", async ({ page }) => {
+test("acerca de muestra la versión", async ({ page }) => {
   await page.getByRole("button", { name: "Ayuda" }).click();
   await page.getByRole("menuitem", { name: "Acerca de Astra" }).click();
   const dialog = page.getByRole("dialog", { name: "Preferencias" });
   await expect(dialog.getByText(/Astra Video Editor \d+\.\d+\.\d+/)).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Buscar actualizaciones" })).toBeEnabled();
-  await expect(dialog.getByText("Astra solo se conecta a internet cuando pulsas este botón.")).toBeVisible();
+});
+
+test("buscar actualizaciones enseña la versión nueva y explica por qué no puede instalarla", async ({ page }) => {
+  await page.getByRole("button", { name: "Ayuda" }).click();
+  await page.getByRole("menuitem", { name: "Buscar actualizaciones…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Preferencias" });
+  await expect(dialog.getByText("Hay una versión nueva: 0.9.0.")).toBeVisible();
+  await expect(dialog.getByText("Segunda novedad")).toBeVisible();
+  const alone = dialog.getByRole("checkbox", { name: /Instalar solas/ });
+  await expect(alone).toBeChecked();
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+  await dialog.getByRole("button", { name: "Instalar ahora" }).click();
+  await expect(dialog.getByText(/Guarda el proyecto/)).toBeVisible();
+  // Sin buscar, tampoco se instalan solas.
+  await dialog.getByRole("checkbox", { name: /Buscar actualizaciones/ }).uncheck();
+  await expect(alone).toBeDisabled();
 });

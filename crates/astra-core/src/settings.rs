@@ -27,6 +27,10 @@ pub struct AppSettings {
     pub auto_proxy: bool,
     /// Reducir animaciones de la interfaz.
     pub reduce_motion: bool,
+    /// Buscar versiones nuevas al abrir y cada 6 horas.
+    pub check_updates: bool,
+    /// Descargarlas de fondo e instalarlas cuando nadie usa el equipo.
+    pub auto_update: bool,
     /// Transiciones, animaciones y efectos marcados como favoritos (p. ej. `transition:dissolve`).
     pub favorites: Vec<String>,
 }
@@ -40,6 +44,8 @@ impl Default for AppSettings {
             autosave_interval_secs: 120,
             auto_proxy: true,
             reduce_motion: false,
+            check_updates: true,
+            auto_update: true,
             favorites: Vec::new(),
         }
     }
