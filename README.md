@@ -142,3 +142,8 @@ GitHub Actions, que deja un borrador.
 - [Arquitectura](docs/ARCHITECTURE.md): módulos, flujo de datos, decisiones y riesgos.
 - [Formato de proyecto](docs/PROJECT_FORMAT.md): estructura de `.astra`, versiones y migraciones.
 - [Licencias de terceros](docs/LICENSES.md): FFmpeg y dependencias, obligaciones de distribución.
+
+## Licencia
+
+© 2026 JoseGR. Todos los derechos reservados: puedes instalarla y usarla gratis, pero no copiar ni
+repartir su código. Ver [LICENSE](LICENSE).

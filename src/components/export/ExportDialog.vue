@@ -204,7 +204,10 @@ const replaceConfirmed = ref("");
 /** Pregunta antes de reemplazar un archivo que ya existe. */
 async function mayWrite(): Promise<boolean> {
   const { exists, path } = await api.exportCheck(exportSettings.value);
-  if (!exists || path === replaceConfirmed.value) return true;
+  const confirmed = path === replaceConfirmed.value;
+  // Vale para una sola exportación: la siguiente al mismo sitio vuelve a preguntar.
+  replaceConfirmed.value = "";
+  if (!exists || confirmed) return true;
   const choice = await useDialogs().ask({
     title: `Ya existe «${baseName(path)}»`,
     message: "Si continúas, se reemplazará por la exportación nueva.",

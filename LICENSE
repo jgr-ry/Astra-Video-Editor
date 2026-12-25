@@ -1,0 +1,55 @@
+Astra Video Editor — Licencia de uso / End-user licence
+© 2026 JoseGR. Todos los derechos reservados. All rights reserved.
+
+========================================================================
+ESPAÑOL
+========================================================================
+
+1. Quién la hizo. Astra Video Editor es una obra de JoseGR (https://github.com/jgr-ry).
+   El programa, su diseño, su nombre y su logotipo son de JoseGR.
+
+2. Qué puedes hacer. Instalar y usar Astra Video Editor, gratis, en tus propios
+   equipos, para uso personal o profesional.
+
+3. Qué no puedes hacer sin permiso por escrito de JoseGR:
+   - copiar o repartir el código fuente de Astra Video Editor;
+   - venderla, alquilarla o sublicenciarla;
+   - modificarla, descompilarla o desensamblarla, salvo lo que la ley te
+     permita aunque esta licencia lo prohíba;
+   - quitar o cambiar sus avisos de autoría o de licencia.
+
+4. Sin garantías. Astra Video Editor se entrega "tal cual". En la medida en que la
+   ley lo permita, JoseGR no responde de daños ni de pérdidas de datos que
+   vengan de usarla. Guarda copias de lo que te importe.
+
+5. Tus datos. Astra Video Editor no tiene servidor ni cuentas: todo se procesa en tu
+   equipo. Solo se conecta a GitHub para buscar actualizaciones, si lo activas.
+
+6. Componentes de terceros. Incluye componentes de código abierto que
+   conservan sus propias licencias, entre ellos FFmpeg (LGPL,
+   https://ffmpeg.org).
+
+========================================================================
+ENGLISH
+========================================================================
+
+1. Author. Astra Video Editor is a work by JoseGR (https://github.com/jgr-ry). The
+   program, its design, name and logo belong to JoseGR.
+
+2. You may install and use Astra Video Editor for free on your own computers, for
+   personal or professional use.
+
+3. Without written permission from JoseGR you may not: copy or distribute
+   its source code; sell, rent or sublicense it; modify, decompile or
+   disassemble it (except where the law allows it regardless); remove or
+   change its authorship or licence notices.
+
+4. No warranty. Astra Video Editor is provided "as is". To the extent the law
+   allows, JoseGR is not liable for damage or data loss arising from its use.
+
+5. Your data. Astra Video Editor has no server and no accounts: everything is
+   processed on your computer. It only contacts GitHub to look for updates,
+   if you turn that on.
+
+6. Third-party components keep their own licences, among them FFmpeg
+   (LGPL, https://ffmpeg.org).
